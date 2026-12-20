@@ -9,6 +9,12 @@ override grating: bool;
 @group(0) @binding(1) var<storage, read> factors: array<vec2f>;
 @group(0) @binding(2) var<storage, read_write> results: array<Result>;
 
+// Inspect the stored bits before any arithmetic can assume finite inputs.
+fn nonfinite(bits: vec2u) -> bool {
+    let exponent = vec2u(0x7f800000u);
+    return any((bits & exponent) == exponent);
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let j = id.x;
@@ -17,13 +23,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let base = stride*j;
     var field = Result();
     if (!grating || any(factor != vec2f(0))) {
-        let sign_im = vec2f(1, select(1.0, -1.0, grating));
-        field.s = sign_im * product(bitcast<vec2f>(raw[base+s]), factor);
-        field.p = sign_im * product(bitcast<vec2f>(raw[base+p]), factor);
         // TT stores a u32 status in the first word, gratings a float.
         if (raw[base+flag].x != 0u || all(factor == vec2f(0)) ||
-            (grating && max(dot(field.s, field.s), dot(field.p, field.p)) > 1.00001)) {
+            nonfinite(raw[base+s]) || nonfinite(raw[base+p])) {
             field = Result(vec2f(0), vec2f(0), 3u);
+        } else {
+            let sign_im = vec2f(1, select(1.0, -1.0, grating));
+            field.s = sign_im * product(bitcast<vec2f>(raw[base+s]), factor);
+            field.p = sign_im * product(bitcast<vec2f>(raw[base+p]), factor);
+            if (grating && max(dot(field.s, field.s), dot(field.p, field.p)) > 1.00001) {
+                field = Result(vec2f(0), vec2f(0), 3u);
+            }
         }
     }
     results[j] = field;

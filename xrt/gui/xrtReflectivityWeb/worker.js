@@ -4,6 +4,7 @@ import {cpu} from './cpu.js';
 
 let gpu, catalog, canvas, resident, running = false;
 let queue = [];
+const gratingPlans = new Map();
 
 function correctSign(fields, conjugate) {
     if (conjugate) {
@@ -30,13 +31,22 @@ async function calculate({id, config, view}) {
         }
     }
     if (gpuOnly && !accelerated) throw new Error('Crystal and grating calculations require WebGPU. ' + reason);
-    const backend = accelerated ? 'WebGPU FP32' : 'CPU FP64';
+    let plan;
+    if (['laminar','blazed','etched'].includes(config.optic)) {
+        plan = gratingPlans.get(config.optic);
+        if (!plan) {
+            const {checkGrating} = await import('./gratingCheck.js');
+            plan = await checkGrating(gpu, catalog, config.optic);
+            gratingPlans.set(config.optic, plan);
+        }
+        if (plan.failures.length) reason = gpu.adapterName + ' · ' + plan.failures.join(' · ');
+    }
+    const backend = accelerated ? 'WebGPU FP32' + (plan?.label ?? '') : 'CPU FP64';
     let fields = accelerated ? null : new Float64Array(4 * count);
     const pairs = config.optic === 'multilayer' ? config.pairs : 1;
     // GPU output offsets are 256-byte aligned. Only the last chunk can
     // be short. At 1024² cells the resident result binding is 24 MiB.
-    const matrix = ['laminar','blazed','etched'].includes(config.optic);
-    const size = matrix ? 256 : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
+    const size = plan ? plan.size : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
                              : Math.min(8192, Math.floor(50000 / pairs));
     let lastUpdate = started;
     for (let first = 0; first < count; first += size) {
@@ -44,9 +54,9 @@ async function calculate({id, config, view}) {
         const n = Math.min(size, count - first);
         const input = batch(first, n, accelerated ? Float32Array : Float64Array);
         if (accelerated) {
-            await gpu.dispatch(input, first, count);
+            await gpu.dispatch(plan ? plan.apply(input) : input, first, count);
             // Bound queued uploads and allow cancellation between submissions.
-            if (matrix || (first / size) % 8 === 7) await gpu.done();
+            if (plan || (first / size) % 8 === 7) await gpu.done();
         } else {
             fields.set(cpu(input), first * 4);
         }

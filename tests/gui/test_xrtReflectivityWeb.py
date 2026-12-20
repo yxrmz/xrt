@@ -159,7 +159,7 @@ class Capture(mywgpu.XRT_WGPU):
             'max-buffer-size': 2**28, 'max-storage-buffer-binding-size': 2**27,
             'max-compute-workgroups-per-dimension': 65535,
             'max-compute-workgroup-storage-size': 16384})
-        self.workgroup_size, self._matrix_lanes, self.batch_size = 64, 256, 1024
+        self.workgroup_size, self._matrix_lanes, self.batch_size = 64, 64, 1024
 
     def _pipeline(self, name, **constants):
         self.kernel, self.constants = name, constants
@@ -187,6 +187,45 @@ for (const config of cases) {
     const {inputs, kernel, constants, factors} = batch(0, x.length*(y?.length ?? 1));
     results.push({kernel, constants, factors:[...factors],
                   inputs:inputs.map(a => [...new Float32Array(a.buffer)])});
+}
+console.log(JSON.stringify(results));
+"""
+
+
+GRATING_CHECK = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {checkGrating, checks, checkConfig} from './gratingCheck.js';
+import {prepare} from './materials.js';
+globalThis.fetch = async url => ({ok:true, json:async () => JSON.parse(await readFile(url))});
+const catalog = JSON.parse(await readFile('data/catalog.json'));
+const results = [];
+for (const [optic, {fields}] of Object.entries(checks)) {
+    const config = checkConfig(optic);
+    results.push({config, fields});
+    const {batch} = await prepare(catalog, config);
+    const baseline = batch(0, 2);
+    // Simulate successful dispatches with silent zero and failed-cell results.
+    const attempts = [];
+    const gpu = {
+        adapterName:'test',
+        probe(job) {
+            attempts.push(job);
+            if (attempts.length === 1) return new Float64Array(8).fill(optic === 'blazed' ? NaN : 0);
+            return Float64Array.from(fields);
+        },
+        readRaw(job) { return new Float32Array(4*job.layout.stride); }
+    };
+    const plan = await checkGrating(gpu, catalog, optic);
+    assert.deepEqual(attempts.map(job => job.constants.workgroup_size_x), [64, 64]);
+    const retry = plan.apply(batch(0, 1));
+    assert.deepEqual(retry.constants, attempts[1].constants);
+    assert.ok(retry.constants.workspace < baseline.constants.workspace);
+    assert.equal(2*retry.scratch, attempts[1].scratch);
+    assert.equal(retry.scratch, {laminar:6144, blazed:8320, etched:18360}[optic]);
+    assert.equal(plan.size*24 % 256, 0);
+    gpu.probe = () => new Float64Array(8);
+    await assert.rejects(checkGrating(gpu, catalog, optic), /zero solver output/);
 }
 console.log(JSON.stringify(results));
 """
@@ -251,8 +290,19 @@ class TestWebReflectivity(unittest.TestCase):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
-                     'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl'):
+                     'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
+                     'gratingCheck.js'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the GPU checks')
+    def test_grating_checks(self):
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=GRATING_CHECK, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for check in json.loads(result.stdout):
+            with self.subTest(optic=check['config']['optic']):
+                expected = reference(check['config']).T.copy().view(float).ravel()
+                np.testing.assert_allclose(check['fields'], expected, atol=1e-7, rtol=0)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js to pack browser rays')
     def test_diffraction_uploads(self):
