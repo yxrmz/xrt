@@ -92,6 +92,14 @@ console.log(JSON.stringify(results));
 SURFACE = """
 import assert from 'node:assert/strict';
 import {home, cameraFor, drawSoftware} from './surface.js';
+import {colors, names} from './palette.js';
+assert.ok(names.includes('viridis') && names.includes('twilight'));
+assert.notDeepEqual(colors({phase: true}), colors({phase: false}));
+for (const colormap of names) {
+    const rgba = colors({colormap});
+    assert.equal(rgba.length, 256 * 4);
+    assert.ok(rgba.every((v, i) => i % 4 !== 3 || v === 255));
+}
 const crop = {c0:1, c1:3, r0:1, r1:2};
 for (const yaw of [0, 25, 90, 135, 180, 270]) {
     const frame = cameraFor({...home(), yaw}, crop, 650, 400, 1);
@@ -114,6 +122,10 @@ grid.fill(0.99, 6, 9);
 grid.fill(0.01, 11, 14);
 drawSoftware(canvas, frame, {phase: false}, grid, 5);
 assert.ok(canvas.pixels.some(Boolean));
+const original = canvas.pixels;
+drawSoftware(canvas, frame, {phase: false, colormap: 'inferno'}, grid, 5);
+assert.notDeepEqual(canvas.pixels, original);
+assert.deepEqual(canvas.pixels.filter((v,i) => i % 4 === 3), original.filter((v,i) => i % 4 === 3));
 // Every visible triangle crosses the phase wrap. No artificial ramps.
 drawSoftware(canvas, frame, {phase: true}, grid, 5);
 assert.ok(!canvas.pixels.some(Boolean));
@@ -133,7 +145,7 @@ class TestWebReflectivity(unittest.TestCase):
         for name in ('fresnel.wgsl', 'planar.wgsl', 'multilayer.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
-                     'map.js', 'map.wgsl', 'palette.js', 'surface.js'):
+                     'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js'):
             self.assertTrue((self.site / name).is_file())
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the surface renderer')

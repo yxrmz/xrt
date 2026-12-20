@@ -67,6 +67,10 @@ label > :is(input[type=number],select) { display:block; margin-top:6px; }
 .tools { gap:18px; margin:20px 0 6px; min-height:24px; }
 #curveTools, #mapTools { display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
 #mapTools select { margin:0; width:auto; height:30px; padding:0 7px; font-size:13px; }
+#mapTools #colormap {
+    padding-left:48px; background-image:var(--ramp);
+    background-size:34px 12px; background-position:7px center; background-repeat:no-repeat;
+}
 #unzoom { color:var(--accent); height:30px; font-size:12px; }
 #map, #viewport { position:absolute; inset:0; }
 #viewport { overflow:hidden; background:#140f37; }
@@ -158,7 +162,7 @@ footer { padding:13px 2px 22px; font-size:12px; }
     .chart-title h2 { font-size:20px; }
     .settings { grid-template-columns:1fr 1fr; }
     .settings:has(#curveSettings[hidden]) { grid-template-columns:repeat(2,1fr); }
-    #mapTools { gap:5px; }
+    #mapTools { gap:8px; }
     #mapTools select { font-size:12px; }
     #curveTools { gap:9px; }
     .tools label, #readout, output { font-size:12px; }

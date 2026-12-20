@@ -4,12 +4,16 @@ import json
 from pathlib import Path
 import shutil
 
+from matplotlib import colormaps
+
 from xrt.backends.raycing.materials import element
 from xrt.backends.raycing.physconsts import AVOGADRO, CH, CHBAR, PI2, R0
 from xrt.gui.commons.opticalmaterials import CATALOGUE, medium
 
 SOURCE = Path(__file__).resolve().parent
 SHADERS = Path(element.dataDir) / 'wgpu'
+COLORMAPS = ('viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo',
+             'jet', 'gray', 'coolwarm', 'twilight', 'hsv')
 
 
 def write_json(path, data):
@@ -26,6 +30,15 @@ def build(target):
             shutil.copyfile(asset, target / asset.name)
     for shader in ('fresnel', 'planar', 'multilayer'):
         shutil.copyfile(SHADERS / (shader + '.wgsl'), target / (shader + '.wgsl'))
+
+    # Sample the same Matplotlib tables for rendering and the color key.
+    tables = {}
+    for name in COLORMAPS:
+        cmap = colormaps[name].resampled(256)
+        tables[name] = cmap(range(256), bytes=True).ravel().tolist()
+    (target / 'colormaps.js').write_text(
+        'export default ' + json.dumps(tables, separators=(',', ':')) + ';\n',
+        encoding='utf-8')
 
     presets = {}
     for name, (_, density) in CATALOGUE.items():
