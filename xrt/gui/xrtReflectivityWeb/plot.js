@@ -23,10 +23,11 @@ export function chart(ui) {
     const canvas = ui('plot'), ctx = canvas.getContext('2d');
     const style = getComputedStyle(canvas);
     const keys = ['s', 'p', 'mean'];
-    let x, fields, data, phase, log, angle, offset, transmit, lo, hi, cursor, drag, bounds, active;
+    let x, fields, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
     function setScan(result, config) {
-        ({x, fields, offset, transmit} = result);
-        angle = config.axis === 'angle';
+        ({x, fields, transmit} = result);
+        [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
+            ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
         lo = 0;
         hi = x.length - 1;
         drag = null;
@@ -109,8 +110,7 @@ export function chart(ui) {
         line(left, bottom, right, bottom, '#95adbc');
         ctx.textAlign = 'center';
         ctx.font = '13px "Segoe UI", sans-serif';
-        ctx.fillText(angle ? (offset ? 'Bragg offset Δθ (µrad)' : 'Grazing angle (°)') :
-            'Photon energy (eV)', (left + right) / 2, h - 10);
+        ctx.fillText(`${axis} (${unit})`, (left + right) / 2, h - 10);
         ctx.save();
         ctx.translate(13, (top + bottom) / 2);
         ctx.rotate(-Math.PI / 2);
@@ -141,7 +141,7 @@ export function chart(ui) {
             ctx.fillRect(xp(drag), top, xp(cursor) - xp(drag), bottom - top);
         }
         ctx.restore();
-        ui('position').textContent = (+x[cursor].toPrecision(8)) + (angle ? (offset ? ' µrad' : '°') : ' eV');
+        ui('position').textContent = (+x[cursor].toPrecision(8)) + (unit === '°' ? unit : ' ' + unit);
         for (const key of keys) {
             const value = ui(key + 'Value');
             value.textContent = '';

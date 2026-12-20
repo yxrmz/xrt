@@ -1,4 +1,5 @@
 import {readAsset} from './materials.js';
+import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {heatmap} from './map.js';
 
@@ -12,6 +13,10 @@ const optic = () => ui('family').value === 'planar' ? form.elements.optic.value 
 const crystal = () => ['crystal', 'bent'].includes(optic());
 const grating = () => ['laminar', 'blazed', 'etched'].includes(optic());
 const number = id => ui(id).valueAsNumber;
+const cell = () => catalog.crystals[ui('crystal').value];
+const cut = () => reflection(cell(), ui('hkl').value);
+const laue = () => ui('geometry').value.startsWith('Laue');
+const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
 const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9'};
 let catalog, revision = 0, config, timer, result;
 
@@ -81,6 +86,10 @@ function layout() {
     document.querySelector('.sample').classList.toggle('single', !stack);
     show(ui('crystalSettings'), crystal());
     show(ui('bending'), optic() === 'bent');
+    show(ui('rotationLabel'), optic() === 'bent' && Boolean(cell().compliance));
+    const braggTransmission = ui('geometry').options[1];
+    braggTransmission.disabled = optic() === 'bent';
+    if (braggTransmission.disabled && braggTransmission.selected) ui('geometry').selectedIndex = 0;
     show(ui('gratingSettings'), grating());
     show(ui('aspectLabel'), ['laminar', 'etched'].includes(optic()));
     show(ui('depthLabel'), optic() === 'laminar');
@@ -89,16 +98,25 @@ function layout() {
     ui('backend').querySelector('[value=cpu]').disabled = !planar;
     if (!planar && ui('backend').value === 'cpu') ui('backend').value = 'gpu';
     if (crystal()) {
-        const cut = catalog.crystals[ui('crystal').value][ui('hkl').value];
-        ui('spacing').textContent = `Symmetric cut · d = ${cut.d.toFixed(6)} Å. ` +
-            `Bragg cutoff at ${(catalog.ch/(2*cut.d)).toFixed(1)} eV.`;
+        for (const option of ui('crystal').options) {
+            const material = catalog.crystals[option.value];
+            option.disabled = optic() === 'bent' && !material.compliance && material.nu == null;
+        }
+        try {
+            const {d} = cut();
+            ui('spacing').textContent = `d = ${d.toFixed(6)} Å · Bragg cutoff ${(catalog.ch/(2*d)).toFixed(1)} eV. ` +
+                (laue() ? 'Grazing angle = 90° − θ − α.' : 'Grazing angle = θ + α.') +
+                ' α is the signed asymmetry.';
+        } catch (error) { ui('spacing').textContent = error.message; }
     }
     ui('profile').textContent = optic() === 'blazed' ?
         'Triangular grooves · Reduced basis 8+4+4' :
         optic() === 'etched' ? 'Multilayer ridges on a flat substrate · 15 Fourier orders' :
         'Rectangular grooves · Reduced basis 8+4+4';
     ui('convention').textContent = crystal() && (grid || ui('axis').value === 'angle') ?
-        'Δθ is measured from the Bragg angle at each energy.' : grating() ?
+        'Δθ is measured from the Bragg angle at each energy.' :
+        crystal() && ui('axis').value === 'energyOffset' ? 'ΔE is relative to the reference photon energy at fixed incidence.' :
+        crystal() && fixedAngle(ui('axis').value) ? 'Use auto to center the Bragg condition on the scan midpoint.' : grating() ?
         'In-plane reflection · Negative orders decrease the tangential wave number.' :
         'Grazing angles are measured from the surface.';
     if (grid && !planar) ui('convention').textContent += ' Magenta marks failed cells.';
@@ -117,31 +135,31 @@ function layout() {
     if (planar) diagram();
 }
 
-function centerEnergyScan() {
-    const cut = catalog.crystals[ui('crystal').value][ui('hkl').value];
-    const center = Math.max(8050, Math.ceil(catalog.ch/(1.6*cut.d)/100)*100);
-    const theta = Math.asin(catalog.ch/(2*cut.d*center))*180/Math.PI;
-    ui('start').value = center-5;
-    ui('stop').value = center+5;
-    ui('fixed').value = (ui('geometry').value.startsWith('Laue') ? 90-theta : theta).toFixed(8);
-}
+const crystalAxes = {
+    angle: ['Bragg angle offset', 'µrad', -80, 120, 9000],
+    energy: ['Photon energy', 'eV', 8998, 9002, 'auto'],
+    energyOffset: ['Bragg energy offset', 'eV', -2, 2, 9000],
+    grazing: ['Grazing angle', '°', 12.68, 12.70, 9000],
+    wavelength: ['Wavelength', 'nm', .13773, .13779, 'auto']
+};
 
 function swapAxis() {
-    const angle = ui('axis').value === 'angle';
-    const unit = angle ? (crystal() ? 'µrad' : '°') : 'eV';
+    const axis = ui('axis').value;
+    const angle = axis === 'angle';
+    const unit = crystal() ? crystalAxes[axis][1] : (angle ? '°' : 'eV');
     ui('from').textContent = `Start (${unit})`;
     ui('to').textContent = `Stop (${unit})`;
-    ui('fixedTitle').textContent = angle ? 'Energy (eV)' : 'Grazing angle (°)';
-    for (const id of ['start', 'stop', 'fixed']) {
-        const isAngle = (id === 'fixed') !== angle;
-        const offset = angle && crystal() && isAngle;
+    ui('fixedTitle').textContent = fixedAngle(axis) ? 'Grazing angle (°)' : 'Photon energy (eV)';
+    ui('fixed').type = crystal() && fixedAngle(axis) ? 'text' : 'number';
+    for (const id of ['start', 'stop','fixed']) {
+        const isAngle = id === 'fixed' ? fixedAngle(axis) : (crystal() ? axis === 'grazing' : angle);
+        const offset = crystal() && id !== 'fixed' && (angle || axis === 'energyOffset');
         if (offset) ui(id).removeAttribute('min');
         else ui(id).min = 0;
-        if (isAngle && !offset) ui(id).max = 90;
+        if (isAngle) ui(id).max = 90;
         else ui(id).removeAttribute('max');
     }
-    if (crystal() && !angle) return centerEnergyScan();
-    const defaults = crystal() ? [-120, 160, 8050] :
+    const defaults = crystal() ? crystalAxes[axis].slice(2) :
         optic() === 'blazed' ? (angle ? [.5, 4, 1000] : [500, 1200, 3]) :
         grating() ? (angle ? [0.5, 6, 1000] : [300, 2000, 3]) :
         angle ? [0.05, 3, 8050] : [200, 2000, 4.5];
@@ -156,8 +174,11 @@ function changeFamily() {
     families.set(previousFamily, keys.map(id => ui(id).value));
     previousFamily = ui('family').value;
     const saved = families.get(previousFamily);
-    if (saved) ui('axis').value = saved[0];
-    ui('axis').options[0].textContent = crystal() ? 'Bragg offset' : 'Grazing angle';
+    const axis = ui('axis').value;
+    const axes = crystal() ? Object.entries(crystalAxes).map(([id, [name]]) => new Option(name, id)) :
+        [new Option('Grazing angle','angle'), new Option('Photon energy','energy')];
+    ui('axis').replaceChildren(...axes);
+    ui('axis').value = saved?.[0] ?? (axes.some(o => o.value === axis) ? axis : 'angle');
     ui('aminTitle').textContent = crystal() ? 'Min (µrad)' : 'Min (°)';
     ui('amaxTitle').textContent = crystal() ? 'Max (µrad)' : 'Max (°)';
     for (const id of ['amin','amax']) {
@@ -168,7 +189,7 @@ function changeFamily() {
         optic() === 'blazed' ? [500, 1200, .5, 4, 96, 64] :
         grating() ? [500, 2000, .5, 6, 96, 64] : [4000, 15000, .05, 4, 640, 384];
     ['emin','emax','amin','amax','columns','rows'].forEach((id, i) => ui(id).value = grid[i]);
-    ui('points').value = grating() ? 301 : 2001;
+    ui('points').value = crystal() ? 901 : grating() ? 301 : 2001;
     ui('substrate').value = ['blazed','laminar'].includes(optic()) ? 'Au' : 'Si';
     ui('substrate').onchange();
     swapAxis();
@@ -177,13 +198,46 @@ function changeFamily() {
 }
 
 function checkBraggRange() {
-    const cut = catalog.crystals[ui('crystal').value][ui('hkl').value];
-    const cutoff = catalog.ch/(2*cut.d);
+    let d;
+    try { d = cut().d; } catch { return; } // parameters() reports invalid indices.
+    const cutoff = catalog.ch/(2*d);
     const min = Math.ceil(cutoff/.95/100)*100;
-    if (ui('axis').value === 'energy') centerEnergyScan();
-    else if (number('fixed') <= cutoff) ui('fixed').value = min;
+    const axis = ui('axis').value;
+    if (!fixedAngle(axis) && number('fixed') <= cutoff) ui('fixed').value = min;
+    if (axis === 'energy' && number('start') <= cutoff) {
+        ui('start').value = min-2;
+        ui('stop').value = min+2;
+    }
+    if (axis === 'grazing') {
+        const theta = Math.asin(cutoff/number('fixed'))*180/Math.PI + number('asymmetry');
+        const center = laue() ? 90-theta : theta;
+        ui('start').value = (center-.01).toFixed(7);
+        ui('stop').value = (center+.01).toFixed(7);
+    }
     if (number('emin') <= cutoff) ui('emin').value = min;
     if (number('emax') <= number('emin')) ui('emax').value = min + 5000;
+}
+
+function radius(id) {
+    const value = ui(id).value.trim();
+    if (/^[+-]?(inf(inity)?|∞)$/i.test(value)) return null;
+    const r = Number(value);
+    if (!Number.isFinite(r) || !r) throw new Error('Enter nonzero bending radii in metres or inf.');
+    return r;
+}
+
+function grazingAngle(cfg) {
+    const value = ui('fixed').value.trim();
+    if (value.toLowerCase() !== 'auto') {
+        const angle = Number(value);
+        if (!(angle > 0 && angle <= 90)) throw new Error('Use auto or a grazing angle in (0°, 90°].');
+        return angle;
+    }
+    const energy = cfg.axis === 'energy' ? (cfg.start+cfg.stop)/2 :
+        catalog.ch*(1/cfg.start+1/cfg.stop)/20;
+    const theta = Math.asin(catalog.ch/(2*cut().d*energy))*180/Math.PI + number('asymmetry');
+    if (!Number.isFinite(theta)) throw new Error('Scan center below the Bragg cutoff for this reflection.');
+    return laue() ? 90-theta : theta;
 }
 
 function parameters() {
@@ -195,7 +249,9 @@ function parameters() {
     else Object.assign(cfg, {
         axis: ui('axis').value, start: number('start'), stop: number('stop'),
         fixed: number('fixed'), points: number('points')});
-    if (!((cfg.start > 0 || (crystal() && cfg.axis === 'angle')) && cfg.stop > cfg.start && (mapping()
+    if (crystal() && fixedAngle(cfg.axis)) cfg.fixed = grazingAngle(cfg);
+    const offset = crystal() && ['angle','energyOffset'].includes(cfg.axis);
+    if (!((cfg.start > 0 || offset) && cfg.stop > cfg.start && (mapping()
         ? (crystal() || cfg.angleStart > 0) && cfg.angleStop > cfg.angleStart : cfg.fixed > 0)))
         throw new Error('Use positive energies and angles, with stop greater than start.');
     const narrow = (a,b,n) => (b-a)/(n-1) <= Number.EPSILON*Math.max(Math.abs(a), Math.abs(b));
@@ -210,14 +266,17 @@ function parameters() {
         cfg[key] = layer;
     }
     if (crystal()) {
-        Object.assign(cfg, {crystal:ui('crystal').value, hkl:ui('hkl').value,
-            geometry:ui('geometry').value, thickness:number('thickness')});
+        cut();
+        Object.assign(cfg, {crystal:ui('crystal').value, hkl:ui('hkl').value.trim(),
+            geometry:ui('geometry').value, thickness:number('thickness'), asymmetry:number('asymmetry')});
+        if (cfg.thickness <= 0) throw new Error('Thickness must be positive.');
         if (optic() === 'bent') {
-            cfg.rm = number('rm');
-            cfg.rs = number('rs');
+            if (!cell().compliance && cell().nu == null)
+                throw new Error('No elastic data for this material. Choose another crystal or switch to Flat crystal.');
+            cfg.rm = radius('rm');
+            cfg.rs = radius('rs');
+            if (cell().compliance) cfg.rotation = number('rotation');
             if (!cfg.rm && !cfg.rs) throw new Error('Set a bending radius or choose Flat crystal.');
-            if ([cfg.rm, cfg.rs].some(r => r && Math.abs(r) < .01))
-                throw new Error('Use bending radii of at least 0.01 m in magnitude.');
         }
     }
     if (grating()) {
@@ -237,17 +296,19 @@ function parameters() {
 
 function describe(cfg) {
     let name = cfg.crystal ? `${cfg.crystal} (${cfg.hkl}) · ${cfg.geometry}` : cfg.substrate.name;
+    if (cfg.crystal) name += ` · α = ${cfg.asymmetry}°`;
     if (cfg.top) name = `(${cfg.top.name} / ${cfg.bottom.name}) × ${cfg.pairs} on ${name}`;
     else if (cfg.bottom) name = `${cfg.bottom.name} on ${name}`;
     if (cfg.order != null) name += ` · order ${cfg.order}`;
     const fixed = cfg.axis === 'map' ? (cfg.crystal ? 'Energy × Δθ' : 'Energy × angle') :
-        cfg.axis === 'angle' ? cfg.fixed + ' eV' : cfg.fixed + '° grazing';
+        fixedAngle(cfg.axis) ? +cfg.fixed.toPrecision(8) + '° grazing' : cfg.fixed + ' eV';
     return `${name}  ·  ${fixed}  ·  ${cfg.table}`;
 }
 
 function exportCsv({x, y, fields, backend}, config) {
     const angle = config.crystal ? 'bragg_offset_urad' : 'angle_deg';
-    const header = y ? 'energy_eV,' + angle : config.axis === 'angle' ? angle : 'energy_eV';
+    const header = y ? 'energy_eV,' + angle :
+        {angle, grazing:'angle_deg', energyOffset:'bragg_offset_eV', wavelength:'wavelength_nm', energy:'energy_eV'}[config.axis];
     const fieldsHeader = config.geometry?.endsWith('transmitted') ?
         'Ts,Tp,T_unpolarized,ts_real,ts_imag,tp_real,tp_imag' : 'Rs,Rp,R_unpolarized,rs_real,rs_imag,rp_real,rp_imag';
     const parts = ['# xrtReflectivity ' + backend, '# ' + JSON.stringify(config),
@@ -314,6 +375,7 @@ worker.onmessage = ({data}) => {
     }
     result = data;
     data.offset = Boolean(config.crystal);
+    if (config.crystal && !data.y) data.axisLabel = crystalAxes[config.axis].slice(0, 2);
     data.transmit = config.geometry?.endsWith('transmitted');
     if (data.y) map.set(data);
     else plot(data, config);
@@ -340,7 +402,8 @@ async function init() {
     addLayer('bottom', 'W', 2);
     addLayer('substrate', 'Si');
     for (const key of Object.keys(catalog.crystals)) ui('crystal').add(new Option(key, key));
-    for (const hkl of Object.keys(catalog.crystals.Si)) ui('hkl').add(new Option(hkl, hkl));
+    for (const hkl of ['111','220','311','400','331','333','422','440','444'])
+        ui('reflections').append(new Option(hkl, hkl));
     for (const a of catalog.gratings.aspects) ui('aspect').add(new Option(a, a));
     for (const a of catalog.gratings.angles) ui('blaze').add(new Option(a, a));
     ui('aspect').value = '0.5';
@@ -361,7 +424,7 @@ async function init() {
         if (event.target.closest('.chart')) return;
         if (event.target.id === 'family') changeFamily();
         if (event.target.id === 'axis') swapAxis();
-        if (['crystal', 'hkl','geometry','axis'].includes(event.target.id) && crystal()) checkBraggRange();
+        if (['crystal','hkl','geometry','axis','asymmetry'].includes(event.target.id) && crystal()) checkBraggRange();
         layout();
         revision++;
         ui('download').disabled = true;

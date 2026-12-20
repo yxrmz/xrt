@@ -11,7 +11,8 @@ import numpy as np
 
 from xrt.backends.raycing import materials as rm, mywgpu
 from xrt.backends.raycing.materials import crystals, pytte_reduced
-from xrt.gui.commons.crystalscan import direction_cosines
+from xrt.gui.commons.crystalscan import direction_cosines, parse_hkl
+from xrt.backends.raycing.physconsts import CH
 from xrt.gui.commons.opticalmaterials import medium
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
 
@@ -45,7 +46,7 @@ def diffraction_cases():
     grid = dict(axis='map', start=8049., stop=8051., points=7, rows=5,
                 angleStart=-40., angleStop=60., table='Chantler total')
     for geom in ('Bragg reflected', 'Laue reflected', 'Laue transmitted'):
-        base = dict(grid, geometry=geom, crystal='Si', hkl='111', thickness=100.)
+        base = dict(grid, geometry=geom, crystal='Si', hkl='111', thickness=.1)
         yield dict(base, optic='crystal')
         yield dict(base, optic='bent', rm=3., rs=-8.)
     base = dict(grid, start=950., stop=1050., angleStart=2., angleStop=5.,
@@ -67,24 +68,32 @@ def reference(case, gpu=None):
     if case['axis'] == 'map':
         y = np.linspace(case['angleStart'], case['angleStop'], case['rows'])
         energy, angle = np.tile(x, len(y)), np.repeat(y, len(x))
-    elif case['axis'] == 'angle':
+    elif case['axis'] in ('angle', 'grazing'):
         energy, angle = case['fixed'], x
+    elif case['axis'] == 'energyOffset':
+        energy = case['fixed'] + x
+    elif case['axis'] == 'wavelength':
+        energy, angle = CH/(10*x), case['fixed']
     else:
         energy, angle = x, case['fixed']
     if case['optic'] in ('bent', 'crystal'):
         c = getattr(crystals, case['crystal'])(
-            geom=case['geometry'], t=case['thickness']/1000,
-            hkl=tuple(map(int, case['hkl'])), table=case['table'])
+            geom=case['geometry'], t=case['thickness'],
+            hkl=parse_hkl(case['hkl']), table=case['table'])
         energy = np.broadcast_to(energy, x.shape) if np.ndim(energy) == 0 else energy
-        if case['axis'] == 'energy':
-            theta = np.deg2rad(90-angle if c.geom.startswith('Laue') else angle)
-            theta = np.full_like(energy, theta)
+        alpha = np.deg2rad(case.get('asymmetry', 0.))
+        if case['axis'] in ('energy', 'wavelength', 'grazing'):
+            theta = np.deg2rad(90-angle if c.geom.startswith('Laue') else angle) - alpha
+            theta = np.broadcast_to(theta, energy.shape)
+        elif case['axis'] == 'energyOffset':
+            theta = np.full_like(energy, c.get_Bragg_angle(case['fixed']))
         else:
             theta = c.get_Bragg_angle(energy) + angle*1e-6
-        args = (energy, *direction_cosines(c.geom, theta, 0))
+        args = (energy, *direction_cosines(c.geom, theta, alpha))
         if case['optic'] == 'crystal':
             return np.asarray(c.get_amplitude(*args))
-        radii = dict(Ry=case['rm']*1000 or None, Rx=case['rs']*1000 or None)
+        radii = dict(Ry=(case['rm'] or 0)*1000 or None, Rx=(case['rs'] or 0)*1000 or None,
+                     alphaAsym=alpha, inPlaneRotation=np.deg2rad(case.get('rotation', 0.)))
         if gpu:
             return np.asarray(c.get_amplitude_pytte_wgpu(*args, **radii, ucl=gpu))
         return np.asarray(c.get_amplitude_pytte_numpy(*args, **radii))
@@ -175,7 +184,7 @@ const cases = JSON.parse(await readFile('diffraction.json'));
 const results = [];
 for (const config of cases) {
     const {batch, x, y} = await prepare(catalog, config);
-    const {inputs, kernel, constants, factors} = batch(0, x.length*y.length);
+    const {inputs, kernel, constants, factors} = batch(0, x.length*(y?.length ?? 1));
     results.push({kernel, constants, factors:[...factors],
                   inputs:inputs.map(a => [...new Float32Array(a.buffer)])});
 }
@@ -242,7 +251,7 @@ class TestWebReflectivity(unittest.TestCase):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
-                     'diffraction.js', 'collect.wgsl'):
+                     'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl'):
             self.assertTrue((self.site / name).is_file())
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js to pack browser rays')
@@ -250,6 +259,20 @@ class TestWebReflectivity(unittest.TestCase):
         cases = list(diffraction_cases())
         cases.extend(dict(c, start=999., stop=1001., angleStart=3.14,
                           angleStop=3.15, order=1) for c in cases[-3:])
+        for angle in (-5., 8.):
+            cases.extend(dict(c, asymmetry=angle, rotation=27., hkl='1, -1, 1')
+                         for c in cases[:6])
+        cases.extend(dict(c, asymmetry=3., rotation=-13., crystal='GaAs', hkl='220',
+                          axis='energyOffset', fixed=9000., start=-2., stop=2.)
+                     for c in cases[:6])
+        cases.extend([
+            dict(cases[0], geometry='Bragg transmitted', asymmetry=-4.),
+            dict(cases[0], axis='grazing', start=17.68, stop=17.70,
+                 asymmetry=5., fixed=9000.),
+            dict(cases[2], axis='wavelength', start=.13773, stop=.13779,
+                 asymmetry=5., fixed=72.31),
+            dict(cases[1], crystal='Diamond', hkl='311', asymmetry=7.,
+                 rotation=-32., rm=-3., rs=None)])
         (self.site / 'diffraction.json').write_text(json.dumps(cases))
         result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
                                 input=PACK, capture_output=True, text=True, timeout=30)
@@ -257,15 +280,26 @@ class TestWebReflectivity(unittest.TestCase):
         jobs = json.loads(result.stdout)
         self.assertEqual(len(cases), len(jobs))
         for case, job in zip(cases, jobs):
-            with self.subTest(optic=case['optic'], geom=case.get('geometry')):
+            with self.subTest(optic=case['optic'], geom=case.get('geometry'),
+                              asymmetry=case.get('asymmetry')):
                 factors = np.asarray(job['factors'], float).view(np.complex128)
                 if case['optic'] == 'crystal':
                     # The zero-gradient limit must reproduce the analytical
                     # phase as well as intensity, including Laue diffraction.
                     rays = np.asarray(job['inputs'][0]).reshape(-1, 10)
                     d0, cb, ch = rays[:, :6].copy().view(np.complex128).T
+                    if case['geometry'] == 'Bragg transmitted':
+                        self.assertEqual(job['kernel'], 'bragg_transmit')
+                        t = 1000*case['thickness']
+                        trace = rays[:, 8] + 1j*rays[:, 9]
+                        for pol, ref in zip((1., rays[:, 7]), reference(case)):
+                            a = -.5j*t*d0
+                            z = np.sqrt(cb*ch*(pol*t)**2 + a*a)
+                            actual = np.exp(trace)/(np.cosh(z) + a*np.sinh(z)/z)
+                            np.testing.assert_allclose(actual, ref, atol=5e-6, rtol=0)
+                        continue
                     actual = pytte_reduced.numpy(
-                        d0, rays[:, 6], cb, ch, rays[:, 7], case['thickness'],
+                        d0, rays[:, 6], cb, ch, rays[:, 7], case['thickness']*1000,
                         **job['constants'])
                     np.testing.assert_allclose(np.asarray(actual)*factors, reference(case),
                                                atol=5e-6, rtol=0)

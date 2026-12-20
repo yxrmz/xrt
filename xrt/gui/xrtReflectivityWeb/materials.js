@@ -120,8 +120,11 @@ export async function prepare(catalog, config) {
         i === n - 1 ? b : a + (b - a) * i / (n - 1));
     const x = linear(start, stop, points);
     const y = axis === 'map' ? linear(config.angleStart, config.angleStop, config.rows) : null;
-    const energies = axis === 'angle' ? [fixed] : x;
-    const angles = y ?? (axis === 'angle' ? x : Float64Array.of(fixed));
+    const angular = axis === 'angle' || axis === 'grazing';
+    const energies = angular ? [fixed] :
+        axis === 'energyOffset' ? x.map(delta => fixed + delta) :
+        axis === 'wavelength' ? x.map(nm => catalog.ch/(nm*10)) : x;
+    const angles = y ?? (angular ? x : Float64Array.of(fixed));
     if (!['mirror', 'coated', 'multilayer'].includes(optic)) {
         const {diffraction} = await import('./diffraction.js');
         const batch = await diffraction(catalog, config, energies, angles);

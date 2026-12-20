@@ -55,17 +55,31 @@ No Python, npm, external CDN or calculation service is required at runtime.
 
 ### Crystals
 
-Select Si, Ge or diamond, a symmetric reflection and thickness in µm.
-Bragg reflection, Laue diffraction and Laue transmission use the shared
-`pytte_reduced.wgsl` solver. Flat crystals use zero strain gradient, with
-the phase convention of xrt's analytical solution. Bent crystals use
-meridional and sagittal radii in metres. Zero denotes an infinite radius.
-The browser evaluates the fixed-shape elastic response and reduces the
-surface phases in FP64 before dispatch.
+Select a material from the desktop crystal catalogue and enter Miller
+indices such as `111`, `1-11` or `2, 2, 0`. Thickness is in mm. The signed
+asymmetry α is in degrees. With θ measured from the lattice planes, the
+incident grazing angle is θ + α in Bragg geometry and 90° − θ − α in Laue
+geometry. Both incident and outgoing directions must remain consistent
+with the selected geometry throughout the scan.
+
+Bragg reflection and both Laue beams use the shared `pytte_reduced.wgsl`
+solver. Flat crystals use zero strain gradient and the analytical phase
+convention. Flat Bragg transmission uses `bragg_transmit.wgsl` with a
+scaled denominator. Bent Bragg transmission requires desktop pyTTE.
+
+Bent crystals require elastic data in xrt. Enter meridional and sagittal
+radii in metres, including the sign. Use `inf` for an unbent direction.
+Rotation about the reciprocal vector is in degrees for anisotropic
+crystals. The browser uses the desktop elastic model, including the
+in-plane torque rotation convention in `anisotropic_plate_fixed_shape`.
+The compliance transformation, strain gradient, surface phase reduction
+and flux normalization factors are calculated in FP64.
 
 Rocking curves and maps use Δθ in µrad relative to the Bragg angle at each
-energy, positive towards greater incidence angles to the lattice planes.
-Energy scans hold the grazing angle to the crystal surface fixed in degrees.
+energy. Absolute grazing angle scans use degrees. Bragg energy offset
+scans hold the incidence at the Bragg condition for the reference photon
+energy. Energy and wavelength scans hold the grazing angle fixed. Enter
+`auto` to center the Bragg condition at the mean of the endpoint energies.
 
 ### Gratings
 

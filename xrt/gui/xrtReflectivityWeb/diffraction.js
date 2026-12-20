@@ -1,6 +1,7 @@
 // Desktop solver input layouts follow raycing/mywgpu.py. Keep grazing
 // differences, material properties and origin phases in FP64 until upload.
-import {scattering, material, readAsset, multiply, divide, root, exponential} from './materials.js';
+import {material, readAsset, divide, root, exponential} from './materials.js';
+import {reflection, structure, compliance} from './crystal.js';
 
 const pi = Math.PI;
 const scale = ([x, y], s) => [s*x, s*y];
@@ -56,46 +57,56 @@ function strain(S, rm, rs) {
 }
 
 async function crystal(catalog, cfg, energies) {
-    const cut = catalog.crystals[cfg.crystal][cfg.hkl];
-    const scatter = await scattering(cfg.table, cut.symbol);
+    const cell = catalog.crystals[cfg.crystal];
+    const cut = reflection(cell, cfg.hkl);
+    const factors = await structure(cell, cut, cfg.table);
     const laue = cfg.geometry.startsWith('Laue');
     const transmitted = cfg.geometry.endsWith('transmitted');
     const flat = cfg.optic === 'crystal';
-    const [c1, c2, invR] = flat ? [0,0,0] : strain(cut[laue ? 'Laue' : 'Bragg'], cfg.rm, cfg.rs);
-    const thickness = cfg.thickness; // micrometres
+    if (!flat && !laue && transmitted) throw new Error('Bent Bragg transmission requires desktop pyTTE.');
+    const alpha = (cfg.asymmetry ?? 0)*pi/180;
+    const phi = alpha + (laue ? pi/2 : 0);
+    const sp = Math.sin(phi), cp = Math.cos(phi);
+    // Crystal.set_OE_properties uses the isotropic model if nu is set.
+    let [c1, c2, invR] = [0, 0, 0];
+    if (!flat && cell.nu != null) {
+        invR = cfg.rm ? 1e-6/cfg.rm : 0;
+        c1 = cell.nu/(1-cell.nu)*(invR + (cfg.rs ? 1e-6/cfg.rs : 0));
+    } else if (!flat) {
+        const S = compliance(cell, cut.vector, phi, (cfg.rotation ?? 0)*pi/180);
+        [c1, c2, invR] = strain(S, cfg.rm, cfg.rs);
+    }
+    const thickness = 1000*cfg.thickness; // mm to µm
     const params = Float32Array.of(thickness, ...catalog.coefficients);
     const h = 2*pi/cut.d;
-    const sum = [...cfg.hkl].reduce((total, i) => total + Number(i), 0);
-    const phase = sum*pi/2;
+    const reference = cfg.axis === 'energyOffset' ? Math.asin(catalog.ch/(2*cut.d*cfg.fixed)) : null;
     const columns = Array.from(energies, energy => {
         const wavelength = catalog.ch/energy, k = 2*pi/wavelength;
         const sinB = wavelength/(2*cut.d);
         if (sinB >= 1) throw new Error('Energy below the Bragg cutoff for this reflection.');
-        const [f1, f2] = scatter(energy);
-        // CrystalDiamond.get_structure_factor and Crystal.get_F_chi.
-        const unit = 4*cut.chi*wavelength**2;
-        const chi0 = scale([cut.z+f1, -f2], 2*unit);
-        const f = scale([cut.f0+f1, -f2], unit);
-        const ch = multiply(f, [1+Math.cos(phase), -Math.sin(phase)]);
-        const cb = multiply(f, [1+Math.cos(phase), Math.sin(phase)]);
-        return {k, sinB, thetaB: Math.asin(sinB), chi0, ch, cb};
+        return {k, sinB, thetaB: Math.asin(sinB), ...factors(energy, wavelength)};
     });
     function allocate(count) {
         const rays = floats(10*count);
         function write(j, {k, sinB, thetaB, chi0, ch, cb}, angle) {
             // Rocking curves and maps follow the Bragg angle of each column.
-            const theta = cfg.axis === 'energy' ? (laue ? 90-angle : angle)*pi/180
-                                                : thetaB + angle*1e-6;
-            if (!(theta > 0 && theta < pi/2)) throw new Error('Crystal angle outside (0°, 90°).');
-            const sin = Math.sin(theta), cos = Math.cos(theta);
-            const incident = laue ? -cos : -sin;
-            const outgoing = laue ? -cos : sin;
+            const theta = reference ?? (cfg.axis === 'angle' || cfg.axis === 'map'
+                ? thetaB + angle*1e-6 : (laue ? 90-angle : angle)*pi/180 - alpha);
+            if (!(theta > 0 && theta <= pi/2))
+                throw new Error('Check grazing angle and asymmetry. The angle to the planes must be in (0°, 90°].');
+            const limit = laue ? pi/2-theta : theta;
+            if (Math.abs(alpha) >= limit - Number.EPSILON)
+                throw new Error(`${cfg.geometry} requires |asymmetry| below ${(limit*180/pi).toFixed(5)}° at this sample. Adjust the cut or scan range.`);
+            const sin = Math.sin(theta);
+            const incident = laue ? -Math.cos(theta+alpha) : -Math.sin(theta+alpha);
+            const outgoing = laue ? -Math.cos(theta-alpha) : Math.sin(theta-alpha);
             const g0 = scale(chi0, -5000*k/incident);
             const hgh = 1e4*h/outgoing;
-            const d0 = scale(g0, laue ? 0 : 2);
+            const d0 = scale(chi0, 5000*k*(-1/incident+1/outgoing));
             d0[0] += hgh*(sin-sinB);
-            // Symmetric-cut form of Crystal._get_amplitude_pytte_reduced.
-            const gradient = hgh*(laue ? -cos*c2 : sin*c1 - invR*cos*cos/sin);
+            const sh = Math.sin(theta-phi), chCos = Math.cos(theta-phi);
+            const gradient = flat ? 0 : hgh*(sp*sh*c2 - sp*chCos*invR + cp*sh*c1 +
+                invR/Math.tan(theta+phi)*(sp*sh-cp*chCos));
             const rear = d0[0] - gradient*thickness;
             const reduce = d => {
                 if (!gradient) return 0;
@@ -105,14 +116,22 @@ async function crystal(catalog, cfg, energies) {
             const phases = [reduce(d0[0]), reduce(rear)];
             rays.set([...d0, ...scale(cb, -5000*k/incident), ...scale(ch, 5000*k/outgoing),
                       gradient, 1-2*sinB*sinB, ...(laue ? phases : phases.reverse())], 10*j);
-            if (!laue) return [1, 0];
+            const flux = transmitted ? 1 : Math.sqrt(Math.abs(outgoing/incident));
+            if (!laue && !transmitted) return [flux, 0];
             // Restore the removed trace. The flat Laue diffracted field in
             // Crystal.get_amplitude uses a different overall phase from TT.
-            return exponential([-thickness*g0[1], thickness*(g0[0] - (d0[0]+rear)/4)
-                                - (flat && !transmitted ? pi/2 : 0)]);
+            const trace = [-thickness*(g0[1] - d0[1]/2), thickness*(g0[0] - (d0[0]+rear)/4)
+                           - (flat && !transmitted ? pi/2 : 0)];
+            if (!laue) {
+                // No wing phases at zero curvature. Pass the log of the
+                // common factor to combine with the scaled denominator.
+                rays.set([trace[0], trace[1] % (2*pi)], 10*j+8);
+                return [1, 0];
+            }
+            return scale(exponential(trace), flux);
         }
-        return {write, kernel:'pytte_reduced', inputs:[rays, params],
-                constants:{laue, transmitted}, groups:Math.ceil(count/64),
+        return {write, kernel:!laue && transmitted ? 'bragg_transmit' : 'pytte_reduced', inputs:[rays, params],
+                constants:!laue && transmitted ? {} : {laue, transmitted}, groups:Math.ceil(count/64),
                 layout:{stride:3, s:0, p:1, flag:2, grating:false}};
     }
     return {columns, allocate};
