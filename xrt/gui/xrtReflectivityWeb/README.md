@@ -97,6 +97,17 @@ order has zero efficiency. Thickness and groove depth are in nm.
   retry in the browser. Failed samples leave gaps in curves, appear magenta
   on maps and have `NaN` amplitudes and intensities in CSV.
 
+Each grating kernel uses 64 lanes per ray. On a Galaxy Tab S7 FE, larger
+workgroups compiled but returned incorrect fields. The first use of each
+solver checks two propagating rays against stored NumPy FP64 amplitudes.
+If the check fails, the worker tries a compact layout with more matrices
+in storage buffers and caches the first configuration that passes.
+**Grating GPU checks** below the scan status shows the earlier failure
+when a retry succeeds. If both layouts fail,
+the plot reports the adapter and errors instead of displaying unreliable
+data. The check is independent of the selected order, so a physically dark
+scan still gives zero efficiency.
+
 ## Energy–angle maps
 
 Select **2D map** or append `#map` to the URL. The horizontal axis is photon

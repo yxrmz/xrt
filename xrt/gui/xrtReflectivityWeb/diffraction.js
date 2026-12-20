@@ -177,7 +177,10 @@ async function grating(catalog, cfg, energies) {
 }
 
 function matrix(n) {
-    return {n, first_pol:0, pol_count:2, workgroup_size_x:Math.min(n*n, 256)};
+    // The Adreno 6xx on the Galaxy Tab S7 FE accepts larger workgroups
+    // but produced corrupt matrix solves at 128, 192 and 256 lanes.
+    // All three kernels stride over the full matrix at the WGSL default.
+    return {n, first_pol:0, pol_count:2, workgroup_size_x:64};
 }
 
 function laminar(count, cfg, {physical, auxiliary, truncation}, geometry, table) {

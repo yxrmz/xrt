@@ -1,0 +1,94 @@
+// Grating kernels cooperate across a workgroup for each ray. A pipeline can
+// compile and complete yet silently return zeros or fail the matrix solve.
+// Check two propagating rays before trusting a kernel on this device.
+import {prepare} from './materials.js';
+
+// NumPy FP64, [Re(s), Im(s), Re(p), Im(p)] at 2 and 3 degrees.
+// test_xrtReflectivityWeb checks these values against the desktop solver.
+const gold = {name:'Au', density:19.32};
+export const checks = {
+    laminar: {
+        shape: {substrate:gold, aspect:.5, depth:15},
+        fields: [-.24468564, -.02355391, -.24414246, -.02451320,
+                 -.10645732, .09142894, -.10613452, .09060957]
+    },
+    blazed: {
+        shape: {substrate:gold, blaze:1.5, antiblaze:6},
+        fields: [.30394032, .13564571, .30287286, .13692548,
+                 .01785358, -.23107121, .01875316, -.23071603]
+    },
+    etched: {
+        shape: {substrate:{name:'Si', density:2.33}, aspect:.3, pairs:40,
+                top:{name:'C', density:1.7, width:3}, bottom:{name:'W', density:19.3, width:2}},
+        fields: [.02264017, .08179199, .02248216, .08170096,
+                 -.00197597, -.03983092, -.00193706, -.03967064]
+    }
+};
+
+export function checkConfig(optic) {
+    return {optic, axis:'angle', start:2, stop:3, points:2, fixed:1000,
+            density:1200, order:-1, table:'Chantler total', ...checks[optic].shape};
+}
+
+// Keep the same 64 lanes, equations and order count. Move saved matrices
+// to storage buffers using the same compact layout as the desktop runner.
+function compactJob(job) {
+    const c = job.constants, n = c.n;
+    if (job.kernel === 'grating_multilayer') {
+        job.scratch += 8 * job.count * c.workspace;
+        c.workspace = 1; // grating_slab.local_size() == 0
+    } else {
+        const saved = job.kernel === 'grating_reduced' ? 3*n*n : n*(2*n+1);
+        c.compact = true;
+        c.workspace -= saved;
+        const resident = job.kernel === 'grating_reduced' ? 0 : 2*n*n;
+        job.scratch = 8 * job.count * (resident + saved);
+    }
+    return job;
+}
+
+function diagnose(job, raw, expected, j) {
+    const {stride, s, p, flag} = job.layout;
+    const base = 2*j*stride, status = raw[base+2*flag];
+    if (status) {
+        if (job.kernel === 'grating_blazed') {
+            const [vacuum, substrate] = raw.subarray(base+6, base+8);
+            return `flag ${status}, Newton steps ${vacuum}/${substrate}`;
+        }
+        return `solver flag ${status}`;
+    }
+    const x = job.factors[2*j], y = job.factors[2*j+1];
+    const values = [s,p].flatMap(k => {
+        const a = raw[base+2*k], b = raw[base+2*k+1];
+        return [a*x-b*y, -a*y-b*x]; // independent check of collect.wgsl
+    });
+    if (!values.every(Number.isFinite)) return 'nonfinite solver output';
+    if (values.every(v => v === 0)) return 'zero solver output';
+    const error = Math.max(...values.map((v,i) => Math.abs(v-expected[4*j+i])));
+    return error <= tolerance ? 'order collection failed' : `solver error ${error.toExponential(2)}`;
+}
+
+const tolerance = 2e-4; // absolute error in a real or imaginary component
+
+export async function checkGrating(gpu, catalog, optic) {
+    const {batch} = await prepare(catalog, checkConfig(optic));
+    const expected = checks[optic].fields;
+    const failures = [];
+    for (const compact of [false, true]) {
+        const name = compact ? 'compact' : 'standard';
+        const apply = compact ? compactJob : job => job;
+        const job = apply(batch(0, 2));
+        try {
+            const fields = await gpu.probe(job);
+            const bad = fields.findIndex((v,i) => !Number.isFinite(v) || Math.abs(v-expected[i]) > tolerance);
+            if (bad < 0) {
+                return {apply, size:64, label:compact ? ' · compact' : '', failures};
+            }
+            const raw = await gpu.readRaw(job);
+            failures.push(`${name}: ${diagnose(job, raw, expected, Math.floor(bad/4))}`);
+        } catch (error) {
+            failures.push(`${name}: ${error.message}`);
+        }
+    }
+    throw new Error(`${optic} WebGPU check failed (${gpu.adapterName}). ${failures.join(' · ')}`);
+}

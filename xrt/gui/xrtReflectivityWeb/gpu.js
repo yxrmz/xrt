@@ -75,7 +75,7 @@ export async function openGPU() {
         }
         if (collect) {
             const size = count*layout.stride*8;
-            const raw = {buffer:buffer('raw', size, GPUBufferUsage.STORAGE), size};
+            const raw = {buffer:buffer('raw', size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC), size};
             inputs.push(raw);
             if (scratch) inputs.push({buffer:buffer('scratch', scratch, GPUBufferUsage.STORAGE), size:scratch});
             dispatchPass(compute, inputs, job.groups);
@@ -84,15 +84,21 @@ export async function openGPU() {
         device.queue.submit([commands.finish()]);
     }
 
-    async function readFields(first, count) {
-        const size = count * resultBytes;
+    async function readBuffer(key, offset, size, decode) {
         const read = buffer('read', size, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
         const commands = device.createCommandEncoder();
-        commands.copyBufferToBuffer(buffers.get('out'), first * resultBytes, read, 0, size);
+        commands.copyBufferToBuffer(buffers.get(key), offset, read, 0, size);
         device.queue.submit([commands.finish()]);
         await read.mapAsync(GPUMapMode.READ, 0, size);
         try {
-            const bytes = read.getMappedRange(0, size);
+            return decode(read.getMappedRange(0, size));
+        } finally {
+            read.unmap();
+        }
+    }
+
+    function readFields(first, count) {
+        return readBuffer('out', first * resultBytes, count * resultBytes, bytes => {
             const values = new Float32Array(bytes), status = new Uint32Array(bytes);
             const fields = new Float64Array(4 * count);
             for (let i = 0; i < count; ++i) {
@@ -105,9 +111,27 @@ export async function openGPU() {
                 fields.set(values.subarray(6 * i, 6 * i + 4), 4 * i);
             }
             return fields;
+        });
+    }
+
+    // Validation errors from bind groups and command submission otherwise
+    // appear only in the developer console, even when readback succeeds.
+    async function probe(job) {
+        device.pushErrorScope('validation');
+        try {
+            await dispatch(job, 0, job.count);
+            return await readFields(0, job.count);
         } finally {
-            read.unmap();
+            const validation = await device.popErrorScope();
+            if (validation) throw new Error(validation.message);
         }
+    }
+
+    // A failed grating check needs the solver flag and Newton iteration
+    // counts, which are deliberately omitted from the displayed fields.
+    function readRaw(job) {
+        return readBuffer('raw', 0, job.count * job.layout.stride * 8,
+                          bytes => new Float32Array(bytes).slice());
     }
 
     let context, mapModule, depth;
@@ -176,5 +200,8 @@ export async function openGPU() {
         device.queue.submit([encoder.finish()]);
     }
 
-    return {dispatch, draw, readFields, done: () => device.queue.onSubmittedWorkDone()};
+    const {vendor, architecture} = adapter.info ?? {};
+    const adapterName = [vendor, architecture].filter(Boolean).join(' ') || 'WebGPU';
+    return {dispatch, draw, readFields, probe, readRaw, adapterName,
+            done: () => device.queue.onSubmittedWorkDone()};
 }

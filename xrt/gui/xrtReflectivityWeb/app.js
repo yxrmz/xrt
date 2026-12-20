@@ -338,6 +338,7 @@ function fail(message) {
 
 function run() {
     clearTimeout(timer);
+    ui('gpuDetails').hidden = true;
     revision++;
     map.clear();
     result = null;
@@ -388,6 +389,10 @@ worker.onmessage = ({data}) => {
         if (failed) ui('status').textContent += ` · ${failed} unconverged`;
     }
     ui('status').title = data.reason;
+    if (grating() && data.reason) {
+        ui('gpuDetails').querySelector('span').textContent = data.reason;
+        ui('gpuDetails').hidden = false;
+    }
     ui('download').disabled = false;
     ui('download').onclick = () => {
         if (data.fields) return exportCsv(data, config);
