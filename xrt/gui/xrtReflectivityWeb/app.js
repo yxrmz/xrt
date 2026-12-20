@@ -18,7 +18,7 @@ const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
 const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9'};
-let catalog, revision = 0, config, timer, result;
+let catalog, revision = 0, config, timer, result, runtimeTimer, percent;
 
 function addLayer(key, name, width) {
     const element = document.createElement('div');
@@ -328,7 +328,26 @@ function exportCsv({x, y, fields, backend}, config) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function startRuntime(started) {
+    const start = started - performance.timeOrigin;
+    percent = 0;
+    function tick() {
+        const seconds = (performance.now() - start) / 1000;
+        ui('elapsed').textContent = `${percent ? percent + '% ·' : 'Running'} ${seconds.toFixed(1)} s`;
+    }
+    tick();
+    ui('runtime').hidden = false;
+    runtimeTimer = setInterval(tick, 100);
+}
+
+function stopRuntime(elapsed) {
+    clearInterval(runtimeTimer);
+    ui('runtime').hidden = elapsed == null;
+    if (elapsed != null) ui('elapsed').textContent = `Ready in ${(elapsed / 1000).toFixed(3)} s`;
+}
+
 function fail(message) {
+    stopRuntime();
     ui('status').textContent = 'Scan unavailable';
     ui('light').className = 'light error';
     ui('error').hidden = false;
@@ -338,6 +357,7 @@ function fail(message) {
 
 function run() {
     clearTimeout(timer);
+    stopRuntime();
     ui('gpuDetails').hidden = true;
     revision++;
     map.clear();
@@ -363,6 +383,7 @@ function run() {
 worker.onerror = event => fail(event.message);
 worker.onmessage = ({data}) => {
     if (data.id !== revision) return;
+    if (data.started != null) return startRuntime(data.started);
     if (data.type === 'pick') return map.picked(data);
     if (data.error) return fail(data.error);
     if (data.type === 'export') {
@@ -371,9 +392,11 @@ worker.onmessage = ({data}) => {
         return;
     }
     if (data.progress) {
-        ui('status').textContent = `Calculating ${Math.round(100 * data.progress)}%`;
+        percent = Math.floor(100 * data.progress);
+        ui('status').textContent = `Calculating ${percent}%`;
         return;
     }
+    stopRuntime(data.elapsed);
     result = data;
     data.offset = Boolean(config.crystal);
     if (config.crystal && !data.y) data.axisLabel = crystalAxes[config.axis].slice(0, 2);

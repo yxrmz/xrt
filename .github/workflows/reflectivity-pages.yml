@@ -34,7 +34,7 @@ jobs:
         run: python -m unittest discover -s tests/gui -p test_xrtReflectivityWeb.py -v
       - name: Build static calculator
         run: |
-          python -m xrt.gui.xrtReflectivityWeb
+          python -m xrt.gui.xrtReflectivityWeb --revision "$GITHUB_SHA"
           cp LICENSE.txt build/reflectivity/
       - uses: actions/upload-pages-artifact@v4
         with:

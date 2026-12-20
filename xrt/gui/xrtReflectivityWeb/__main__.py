@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 
 from matplotlib import colormaps
@@ -83,12 +84,19 @@ def grating_tables(data):
                 physical=reduced._SIZES[solver][0], auxiliary=reduced._SIZES[solver][1])
 
 
-def build(target):
+def build(target, revision=None):
     """Export only static assets. The browser fetches tables by element."""
+    # Every module, worker, shader and data URL resolves relative to app.js
+    # or one of its imports. Keep the entire dependency tree in one release.
+    if revision is not None and not re.fullmatch(r'[0-9a-f]{7,64}', revision):
+        raise ValueError('Expected a hexadecimal Git revision.')
+    root = target
+    prefix = f'assets/{revision}/' if revision else ''
+    target = root / prefix
     data = target / 'data'
     data.mkdir(parents=True, exist_ok=True)
     for asset in SOURCE.iterdir():
-        if asset.suffix in ('.html', '.css', '.js', '.wgsl'):
+        if asset.suffix in ('.css', '.js', '.wgsl'):
             shutil.copyfile(asset, target / asset.name)
     for shader in ('fresnel', 'planar', 'multilayer', 'pytte_reduced', 'grating_reduced',
                    'grating_blazed', 'grating_slab', 'grating_multilayer'):
@@ -124,10 +132,16 @@ def build(target):
                           if symbol+'_'+field in columns}
                 write_json(data / f'{table}-{symbol}.json', values)
 
+    html = (SOURCE / 'index.html').read_text(encoding='utf-8')
+    html = html.replace('href="style.css"', f'href="{prefix}style.css"')
+    html = html.replace('src="app.js"', f'src="{prefix}app.js"')
+    (root / 'index.html').write_text(html, encoding='utf-8')
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', nargs='?', type=Path, default=Path('build/reflectivity'))
+    parser.add_argument('--revision', help='Git commit for versioned deployment assets')
     args = parser.parse_args()
-    build(args.output)
+    build(args.output, revision=args.revision)
     print(f'Static calculator built in {args.output.resolve()}')
