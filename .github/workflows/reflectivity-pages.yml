@@ -1,0 +1,55 @@
+name: Publish xrtReflectivity
+
+on:
+  push:
+    branches: [web-reflectivity]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reflectivity-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'yxrmz/xrt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install material data and test dependencies
+        run: python -m pip install numpy scipy matplotlib colorama
+      - name: Compare the browser solver with NumPy
+        run: python -m unittest discover -s tests/gui -p test_xrtReflectivityWeb.py -v
+      - name: Build static calculator
+        run: |
+          python -m xrt.gui.xrtReflectivityWeb
+          cp LICENSE.txt build/reflectivity/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/reflectivity
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

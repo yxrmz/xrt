@@ -95,6 +95,7 @@ include = ["xrt*"]
 [tool.setuptools.package-data]
 "xrt.backends.raycing" = ["data/*.npz", "data/*.dat", "cl/*.cl", "wgpu/*.wgsl"]
 "xrt.backends.raycing.epics" = ["*.md", "*.bob", "*/*.bob"]
+"xrt.gui.xrtReflectivityWeb" = ["*.html", "*.css", "*.js", "*.wgsl"]
 "xrt" = ["*.cl", "*.ico"]
 "xrt.gui" = [
     "commons/_images/*.*",

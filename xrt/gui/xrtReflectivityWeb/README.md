@@ -1,0 +1,103 @@
+# xrtReflectivity for the browser
+
+This first version calculates reflection from a bulk mirror, a single coating
+or a periodic multilayer on a semi-infinite substrate. Choose a preset, adjust
+the densities and thicknesses, then scan grazing angle, photon energy or both.
+Thickness and RMS roughness are in nm. The angle is measured from the surface.
+
+## Try it online
+
+The [calculator](https://yxrmz.github.io/xrt/),
+[energy–angle map](https://yxrmz.github.io/xrt/#map) and
+[3D surface](https://yxrmz.github.io/xrt/#surface) run in the browser.
+On the yxrmz/xrt fork, pushes to `web-reflectivity` trigger the
+[Pages workflow](../../../.github/workflows/reflectivity-pages.yml).
+It runs the browser reference tests and publishes only the static build.
+
+## Run locally
+
+From the root of an xrt checkout with the Python dependencies installed, run
+
+```sh
+python -m xrt.gui.xrtReflectivityWeb
+python -m http.server 8765 --bind 127.0.0.1 --directory build/reflectivity
+```
+
+Open [the calculator](http://127.0.0.1:8765/). Rebuild and reload after
+changing the source, tables or shaders. The build accepts an optional output
+directory. Its contents can also be served unchanged at a subpath on a static
+HTTPS host such as GitHub Pages. Use HTTP on localhost or HTTPS for deployment.
+Opening the HTML directly from disk prevents module and worker loading.
+
+The browser fetches only static assets. Python exports the material presets,
+physical constants and per-element scattering tables from xrt at build time.
+No Python, npm, external CDN or calculation service is required at runtime.
+
+## Calculation
+
+- A module worker loads the selected elements on demand and caches the data.
+  JavaScript uses FP64 for linear interpolation, composition, index offsets,
+  normal wavevectors and propagation phases. A fixed energy scan evaluates each
+  index once. The tabulated precision is that of xrt's original NPZ files.
+- Auto uses WebGPU when an adapter and device are available. The FP32 path
+  loads the same `fresnel.wgsl`, `planar.wgsl` and `multilayer.wgsl` files
+  as the desktop runner. The build copies them from `backends/raycing/wgpu`.
+  Layouts in `materials.js` follow `mywgpu.py`. One coating is represented
+  by one pair with a zero-width vacuum top layer, as in `Coated`.
+- CPU FP64 runs the Fresnel equations and layer recursion in JavaScript. Auto
+  selects it when WebGPU is unavailable. Choose a backend explicitly to
+  compare curves. Compilation and numerical errors are reported to the user.
+- The plot shows intensity or phase in degrees. Select unpolarized intensity
+  for the arithmetic mean of the two polarized intensities. Drag horizontally
+  to zoom. CSV export includes the entire scan, complex s and p amplitudes,
+  intensities, parameters and the backend that produced the data.
+
+## Energy–angle maps
+
+Select **2D map** or append `#map` to the URL. The horizontal axis is photon
+energy in eV. Grazing angle increases upwards. The limits specify the first and
+last sample centers. The default is 640 × 384, with up to 1024 samples per axis.
+Choose s, p or unpolarized intensity, or s or p phase. The logarithmic floor
+clips the displayed colors only. Magenta indicates a shader error at a cell.
+
+Drag a rectangle to inspect the original samples at a larger scale. Double-click
+to reset. Enter narrower bounds to recalculate with finer spacing. The cursor
+and arrow keys inspect one sample. CSV includes the entire grid in ascending
+angle order with energy varying fastest.
+
+The worker prepares each material once per energy and dispatches batches into
+aligned slices of a single storage buffer. The map fragment shader reads those
+same complex fields and draws into an OffscreenCanvas on the same GPU device.
+Changing the polarization, quantity or scale redraws the map without another
+solve. Zoom crops the canvas. Inspection reads one 24-byte result, and CSV
+export reads the full buffer. At the maximum grid size the result uses 24 MiB.
+Without WebGPU or OffscreenCanvas, Auto uses JavaScript FP64 and a 2D canvas.
+
+### 3D surface
+
+Select **3D** above a map or append `#surface` to the URL. Drag to rotate,
+scroll or pinch to zoom and adjust **Height** to scale the vertical axis.
+Double-click or use **Reset view** to restore the camera. With the plot focused,
+the arrow keys rotate, + and − zoom, and Home resets the camera.
+
+The surface uses the current 2D selection. To isolate a peak, drag a rectangle
+in 2D and switch to 3D. **Reset zoom** restores the full grid. Switch back to
+2D for individual cell values. Both views use the same color and height limits.
+In phase mode, triangles spanning more than 180° are omitted to avoid drawing
+across phase wraps. CSV export always contains the original complex samples.
+
+WebGPU draws a depth-tested strip between each pair of angle rows directly
+from the resident buffer. Moving the camera and switching views do not require
+another solve or reading the fields back to JavaScript. The CPU fallback uses
+the same projection with a software depth buffer.
+
+## Validation
+
+```sh
+python -m unittest discover -s tests/gui -p test_xrtReflectivityWeb.py -v
+```
+
+The tests check shader identity and use Node.js, if installed, to compare
+the JavaScript FP64 calculation against NumPy. The reference cases cover the
+Si critical angle, the Si edge in silica, an Au coating, C/W multilayers,
+all four scattering table choices and non-square maps spanning multiple batches.
