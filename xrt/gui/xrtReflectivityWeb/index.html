@@ -205,7 +205,30 @@
       </div>
     </section>
   </form>
-  <footer><span id="convention">Grazing angles are measured from the surface.</span><span id="plotHint">Drag to zoom · Double-click to reset</span></footer>
+  <div class="hints">
+    <span id="convention">Grazing angles are measured from the surface.</span>
+    <span id="plotHint">Drag to zoom · Double-click to reset</span>
+  </div>
+  <footer>
+    <div class="release">
+      <a class="version" href="https://github.com/kklmn/xrt" target="_blank" rel="noopener" title="xrt source on GitHub"><i>xrt</i> {{version}}</a>
+      <span class="commit">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="4.3"/><path d="M1 10H5.6M14.4 10H19"/>
+        </svg>
+        {{commit}}
+      </span>
+    </div>
+    <nav aria-label="xrt resources">
+      <a href="https://xrt.readthedocs.io/" target="_blank" rel="noopener">Documentation
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true"><path d="M4 12L12 4M4.5 4H12V11.5"/></svg>
+      </a>
+      <a href="https://pypi.org/project/xrt/" target="_blank" rel="noopener">xrt on PyPI
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true"><path d="M4 12L12 4M4.5 4H12V11.5"/></svg>
+      </a>
+      <a href="LICENSE.txt" target="_blank" rel="noopener">MIT License</a>
+    </nav>
+  </footer>
 </main>
 </body>
 </html>
