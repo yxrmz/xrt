@@ -1,0 +1,159 @@
+// All arithmetic up to the WebGPU upload uses JavaScript Numbers (FP64).
+const tables = new Map();
+
+export async function readAsset(path) {
+    const response = await fetch(new URL(path, import.meta.url));
+    if (!response.ok) throw new Error(`Could not load ${path} (HTTP ${response.status}).`);
+    return response;
+}
+
+function interpolate({E, f1, f2}, energy, symbol) {
+    let lo = 0, hi = E.length - 1;
+    if (energy < E[lo] || energy > E[hi]) {
+        throw new RangeError(`${symbol} data cover ${E[lo]} to ${E[hi]} eV. Adjust the scan or table.`);
+    }
+    while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (E[mid] <= energy) lo = mid;
+        else hi = mid;
+    }
+    const fraction = (energy - E[lo]) / (E[hi] - E[lo]);
+    return [f1[lo] + fraction * (f1[hi] - f1[lo]),
+            f2[lo] + fraction * (f2[hi] - f2[lo])];
+}
+
+export async function material(catalog, table, {name, density}) {
+    const {atoms, mass} = catalog.materials[name];
+    const rows = await Promise.all(atoms.map(async ([symbol, z, count]) => {
+        const file = `data/${table.split(' ')[0]}-${symbol}.json`;
+        if (!tables.has(file)) {
+            tables.set(file, readAsset(file).then(r => r.json()).catch(error => {
+                tables.delete(file);
+                throw error;
+            }));
+        }
+        const {E, f1, f2, f2tot} = await tables.get(file);
+        return {symbol, z, count, E, f1, f2: table === 'Chantler total' ? f2tot : f2};
+    }));
+    // A grazing angle scan reuses one evaluation per material.
+    let previous, offset;
+    return energy => {
+        if (previous === energy) return offset;
+        let real = 0, imag = 0;
+        for (const atom of rows) {
+            const [f1, f2] = interpolate(atom, energy, atom.symbol);
+            real += (atom.z + f1) * atom.count;
+            imag += f2 * atom.count;
+        }
+        const scale = -catalog.factor * (catalog.ch / energy) ** 2 * density / mass;
+        previous = energy;
+        offset = [scale * real, scale * imag]; // n - 1
+        return offset;
+    };
+}
+
+export function multiply([a, b], [c, d]) {
+    return [a * c - b * d, a * d + b * c];
+}
+
+export function divide([a, b], [c, d]) {
+    const norm = c * c + d * d;
+    return [(a * c + b * d) / norm, (b * c - a * d) / norm];
+}
+
+export function root([a, b]) {
+    // Recover the smaller component without subtracting near-equal numbers.
+    const big = Math.sqrt((Math.hypot(a, b) + Math.abs(a)) / 2);
+    if (!big) return [0, 0];
+    const small = b / (2 * big);
+    return a >= 0 ? [big, small] : [Math.abs(small), b < 0 ? -big : big];
+}
+
+export function exponential([real, imag]) {
+    const abs = Math.exp(real);
+    return [abs * Math.cos(imag), abs * Math.sin(imag)];
+}
+
+function mirrorRay(normal, [dr, di]) {
+    // Match NumPy's scaled complex reciprocal before the sensitive
+    // subtraction in Snell's law. Keep n-1 separately for Fresnel.
+    const real = 1 + dr;
+    const ratio = di / real;
+    const scale = 1 / (real + di * ratio);
+    const inverse = [scale, -ratio * scale];
+    const [a, b] = multiply(inverse, inverse);
+    const tangent2 = 1 - normal * normal;
+    return [dr, di, normal, 0, 1 - a * tangent2, -b * tangent2];
+}
+
+function stackRay(normal, k, offsets, widths, rays, base) {
+    // Multilayer uses conjugated n and Q² = Qvac² + 8 k² (n-1).
+    const q = 2 * k * normal, k28 = 8 * k ** 2;
+    rays[base] = q;
+    rays[base + 1] = k28;
+    // Write the fixed-width layout directly. Use the FP64 locals for
+    // phase, even when the destination is the FP32 upload array.
+    for (let i = 0; i < 3; ++i) {
+        const [r, imag] = offsets[i];
+        const [re, im] = root([q * q + k28 * r, k28 * imag]);
+        const slot = base + 2 * i;
+        rays[slot + 2] = re;
+        rays[slot + 3] = im;
+        rays[slot + 8] = r;
+        rays[slot + 9] = imag;
+        if (i < 2) {
+            const half = 0.5 * widths[i];
+            const attenuation = Math.exp(-half * im);
+            rays[slot + 14] = attenuation * Math.cos(half * re);
+            rays[slot + 15] = attenuation * Math.sin(half * re);
+        }
+    }
+}
+
+export async function prepare(catalog, config) {
+    const {optic, table, substrate, top, bottom, axis, fixed, start, stop, points} = config;
+    const stack = optic !== 'mirror', coated = optic === 'coated';
+    const media = stack ? [coated ? null : top, bottom, substrate] : [substrate];
+    const indices = await Promise.all(media.map(m => m ? material(catalog, table, m) : () => [0, 0]));
+    const pairs = coated ? 1 : config.pairs;
+    let widths, shared;
+    if (stack) {
+        // Coated is a zero-width vacuum layer followed by the coating.
+        widths = [coated ? 0 : top.width * 10, bottom.width * 10]; // nm to Å
+        const variance = (10 * config.roughness) ** 2;
+        shared = new Float64Array(2 * (pairs + 1));
+        shared.set([variance, coated ? (10 * config.substrateRms) ** 2 : variance]);
+        for (let i = 1; i <= pairs; ++i) shared.set(widths, 2 * i);
+    }
+    const linear = (a, b, n) => Float64Array.from({length: n}, (_, i) =>
+        i === n - 1 ? b : a + (b - a) * i / (n - 1));
+    // Maps are row-major, starting at the lowest angle. Tabulate n-1 only
+    // once per energy column. Each angle row reuses all material properties.
+    const x = linear(start, stop, points);
+    const y = axis === 'map' ? linear(config.angleStart, config.angleStop, config.rows) : null;
+    const normals = (y ?? (axis === 'angle' ? x : Float64Array.of(fixed)))
+        .map(angle => Math.sin(angle * Math.PI / 180));
+    const energies = axis === 'angle' ? [fixed] : x;
+    const columns = Array.from(energies, energy => ({
+        k: energy / catalog.chbar,
+        offsets: indices.map(index => {
+            const [r, im] = index(energy);
+            return [r, stack ? -im : im];
+        })
+    }));
+    // Same convention as Multilayer._reflection for each energy scan.
+    const conjugate = stack && columns[0].offsets[0][0] > 0;
+    const stride = stack ? 18 : 6;
+    function batch(first, count, ArrayType = Float64Array) {
+        const rays = new ArrayType(stride * count);
+        for (let j = 0; j < count; ++j) {
+            const i = first + j;
+            const normal = normals[y ? Math.floor(i / points) : i % normals.length];
+            const {k, offsets} = columns[i % columns.length];
+            if (stack) stackRay(normal, k, offsets, widths, rays, j * stride);
+            else rays.set(mirrorRay(normal, offsets[0]), j * stride);
+        }
+        return {rays, shared, count, conjugate};
+    }
+    return {x, y, batch, conjugate};
+}

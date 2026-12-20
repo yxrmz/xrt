@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#112837">
+  <title>xrtReflectivity · X-ray optics</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:,">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <svg viewBox="0 0 42 38" width="41" height="38" aria-hidden="true">
+      <path d="M2 23H40M5 28H37M8 33H34" fill="none" stroke="#56d9cc" stroke-width="2.4"/>
+      <path d="M3 4L21 19 38 4M29 4H38V13" fill="none" stroke="white" stroke-width="2.5"/>
+    </svg>
+    <h1><i>xrt</i>Reflectivity</h1>
+    <div class="engine">
+      <span class="light" id="light"></span>
+      <select id="backend" aria-label="Calculation backend">
+        <option value="auto">Auto</option><option value="gpu">WebGPU FP32</option>
+        <option value="cpu">CPU FP64</option>
+      </select>
+    </div>
+    <button id="download" disabled>
+      <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2V13M5 8L10 13 15 8M3 13V17H17V13" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+      Export CSV
+    </button>
+  </div>
+</header>
+<main>
+  <form id="setup">
+    <section class="sample">
+      <h2>Optical system</h2>
+      <div class="segments optics">
+        <label><input type="radio" name="optic" value="mirror">Mirror</label>
+        <label><input type="radio" name="optic" value="coated">Coated</label>
+        <label><input type="radio" name="optic" value="multilayer" checked>Multilayer</label>
+      </div>
+      <figure>
+        <svg viewBox="0 0 324 144" role="img" aria-label="Schematic of the incident and reflected beams at grazing angle theta">
+          <defs>
+            <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3 0 6Z" fill="#da6329"/></marker>
+            <linearGradient id="face" x2="1" y2="1"><stop stop-color="#86d7cf"/><stop offset="1" stop-color="#46afa9"/></linearGradient>
+          </defs>
+          <g id="slab"></g>
+          <path d="M22 12L115 55 210 11" fill="none" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+          <path d="M22 12L62 30.5" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+          <path d="M12 55H115" stroke="#597884" stroke-dasharray="4 3"/>
+          <path d="M75 55A40 40 0 0 1 79 38" fill="none" stroke="#ba562b" stroke-width="1.3"/>
+          <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
+        </svg>
+      </figure>
+      <div class="layer-grid">
+        <span>Material</span><span>ρ (g/cm³)</span><span class="stack-only">d (nm)</span>
+      </div>
+      <div id="layers"></div>
+      <div class="row stack-only">
+        <label id="pairLabel">Pairs<input id="pairs" type="number" min="1" max="1000" value="40" required></label>
+        <label id="rmsLabel">Substrate RMS (nm)<input id="substrateRms" type="number" min="0" max="100" step="any" value="0" required></label>
+        <label><span id="roughTitle">Interface RMS (nm)</span><input id="roughness" type="number" min="0" max="100" step="any" value="0.2" required></label>
+      </div>
+      <label class="table">Scattering factors
+        <select id="table"><option>Chantler total</option><option>Chantler</option><option>Henke</option><option>BrCo</option></select>
+      </label>
+    </section>
+
+    <section class="chart">
+      <div class="chart-title">
+        <div><h2 id="title">Reflectivity</h2><div id="subtitle"></div></div>
+        <div class="segments">
+          <label><input type="radio" name="quantity" value="intensity" checked>Intensity</label>
+          <label><input type="radio" name="quantity" value="phase">Phase</label>
+        </div>
+      </div>
+      <div class="tools">
+        <div id="mapTools" hidden>
+          <div class="segments projection" role="group" aria-label="Map view">
+            <label><input type="radio" name="projection" value="flat" checked>2D</label>
+            <label><input type="radio" name="projection" value="surface">3D</label>
+          </div>
+          <select id="polarization" aria-label="Map polarization">
+            <option value="0">s polarization</option>
+            <option value="1">p polarization</option>
+            <option value="2" selected>Unpolarized</option>
+          </select>
+          <label id="floorLabel">Floor
+            <select id="decades" aria-label="Logarithmic intensity floor">
+              <option value="4">10⁻⁴</option><option value="6" selected>10⁻⁶</option>
+              <option value="8">10⁻⁸</option><option value="10">10⁻¹⁰</option><option value="12">10⁻¹²</option>
+            </select>
+          </label>
+          <button id="unzoom" type="button" hidden>Reset zoom</button>
+        </div>
+        <div id="curveTools">
+        <label class="s"><input id="s" type="checkbox" checked>s</label>
+        <label class="p"><input id="p" type="checkbox" checked>p</label>
+        <label class="mean"><input id="mean" type="checkbox">Unpolarized</label>
+        <button id="reset" type="button" hidden>Reset zoom</button>
+        </div>
+        <label class="log"><input id="log" type="checkbox" checked>Log scale</label>
+      </div>
+      <div class="plot">
+        <canvas id="plot" tabindex="0" aria-label="Reflectivity plot. Use arrow keys to inspect values or drag horizontally to zoom."></canvas>
+        <div id="map" hidden>
+          <canvas id="grid" hidden></canvas>
+          <div id="viewport"><canvas id="gpuMap"></canvas><canvas id="cpuMap"></canvas></div>
+          <canvas id="axes" tabindex="0" aria-label="Energy and grazing angle map. Inspect with the arrow keys. Drag a rectangle to zoom."></canvas>
+        </div>
+        <div id="error" role="alert" hidden></div>
+      </div>
+      <div id="readout"><span id="position"></span><span class="s" id="sValue"></span><span class="p" id="pValue"></span><span class="mean" id="meanValue"></span></div>
+      <div id="cameraTools" hidden>
+        <span>Drag to rotate · Scroll or pinch to zoom</span>
+        <label>Height <input id="height" type="range" min="25" max="200" step="5" value="100">
+          <output id="heightValue" for="height">100%</output></label>
+        <button type="button" id="home">Reset view</button>
+      </div>
+    </section>
+
+    <section class="scan">
+      <div class="scan-title">
+        <div class="segments mode">
+          <label><input type="radio" name="mode" value="curve" checked>1D scan</label>
+          <label><input type="radio" name="mode" value="map">2D map</label>
+        </div>
+        <output id="status" role="status">Loading materials…</output>
+      </div>
+      <div class="settings">
+        <div id="curveSettings">
+        <label>Scan axis<select id="axis"><option value="angle">Grazing angle</option><option value="energy">Photon energy</option></select></label>
+        <label><span id="from">Start (°)</span><input type="number" id="start" min="0" max="90" step="any" value="0.05" required></label>
+        <label><span id="to">Stop (°)</span><input type="number" id="stop" min="0" max="90" step="any" value="3" required></label>
+        <label><span id="fixedTitle">Energy (eV)</span><input type="number" id="fixed" min="0" step="any" value="8050" required></label>
+        <label>Points<input type="number" id="points" min="2" max="50001" value="2001" required></label>
+        </div>
+        <div id="mapSettings" hidden>
+          <label>Min (eV)<input type="number" id="emin" min="0" step="any" value="4000" required></label>
+          <label>Max (eV)<input type="number" id="emax" min="0" step="any" value="15000" required></label>
+          <label>Min (°)<input type="number" id="amin" min="0" max="90" step="any" value="0.05" required></label>
+          <label>Max (°)<input type="number" id="amax" min="0" max="90" step="any" value="4" required></label>
+          <label>E points<input type="number" id="columns" min="2" max="1024" value="640" required></label>
+          <label>θ points<input type="number" id="rows" min="2" max="1024" value="384" required></label>
+        </div>
+        <button class="primary" type="submit" disabled><svg width="13" height="14" viewBox="0 0 13 14" aria-hidden="true"><path fill="currentColor" d="M1 0L13 7 1 14Z"/></svg><span id="runTitle">Run scan</span></button>
+      </div>
+    </section>
+  </form>
+  <footer><span>Grazing angles are measured from the surface.</span><span id="plotHint">Drag to zoom · Double-click to reset</span></footer>
+</main>
+</body>
+</html>
