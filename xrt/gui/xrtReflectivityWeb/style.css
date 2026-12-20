@@ -45,7 +45,10 @@ h2 { font-size:19px; line-height:1.3; letter-spacing:-.35px; font-weight:650; }
 .segments label { flex:1; text-align:center; border-radius:5px; padding:6px 13px; font-size:13px; color:#486173; }
 .segments input { position:absolute; width:1px; opacity:0; }
 .segments label:has(:checked) { background:white; color:#076f6c; box-shadow:0 1px 4px #11283722; font-weight:650; }
-.optics { margin:17px 0; }
+#family { margin-top:12px; color:#076f6c; font-weight:600; }
+.sample p { font-size:13px; line-height:1.55; color:var(--muted); padding:11px; background:#f3f7f9; border-radius:7px; }
+#crystalSettings > label { margin-top:14px; }
+.optics { margin:10px 0; }
 .optics label { padding:7px 5px; }
 figure { border-radius:8px; background:#f3f7f9; margin-bottom:16px; }
 figure svg { display:block; width:100%; max-height:150px; }
@@ -53,7 +56,7 @@ label, .layer-grid { display:block; font-size:12.5px; color:#405969; font-weight
 label > :is(input[type=number],select) { display:block; margin-top:6px; }
 .layer-grid, .row { display:grid; gap:10px; }
 .layer-grid { grid-template-columns:minmax(0,1.6fr) repeat(2,minmax(0,1fr)); align-items:center; }
-.sample:has([value=mirror]:checked) .layer-grid { grid-template-columns:1.35fr 1fr; }
+.sample.single .layer-grid { grid-template-columns:1.35fr 1fr; }
 #layers .layer-grid { margin-top:5px; }
 .layer-name { margin-top:11px; font-size:12px; color:var(--muted); display:flex; align-items:center; gap:7px; }
 .layer-name::before { content:""; background:var(--chip); width:10px; height:10px; border-radius:2px; }

@@ -16,7 +16,7 @@ async function calculate({id, config, view}) {
     resident = null;
     const started = performance.now();
     catalog ??= await (await readAsset('data/catalog.json')).json();
-    const {x, y, batch, conjugate} = await prepare(catalog, config);
+    const {x, y, batch, conjugate, gpuOnly} = await prepare(catalog, config);
     const count = x.length * (y?.length ?? 1);
     let accelerated = false, reason = '';
     if (config.backend !== 'cpu') {
@@ -29,12 +29,14 @@ async function calculate({id, config, view}) {
             reason = error.message;
         }
     }
+    if (gpuOnly && !accelerated) throw new Error('Crystal and grating calculations require WebGPU. ' + reason);
     const backend = accelerated ? 'WebGPU FP32' : 'CPU FP64';
     let fields = accelerated ? null : new Float64Array(4 * count);
     const pairs = config.optic === 'multilayer' ? config.pairs : 1;
     // GPU output offsets are 256-byte aligned. Only the last chunk can
     // be short. At 1024² cells the resident result binding is 24 MiB.
-    const size = accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
+    const matrix = ['laminar','blazed','etched'].includes(config.optic);
+    const size = matrix ? 256 : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
                              : Math.min(8192, Math.floor(50000 / pairs));
     let lastUpdate = started;
     for (let first = 0; first < count; first += size) {
@@ -44,7 +46,7 @@ async function calculate({id, config, view}) {
         if (accelerated) {
             await gpu.dispatch(input, first, count);
             // Bound queued uploads and allow cancellation between submissions.
-            if ((first / size) % 8 === 7) await gpu.done();
+            if (matrix || (first / size) % 8 === 7) await gpu.done();
         } else {
             fields.set(cpu(input), first * 4);
         }
@@ -60,7 +62,8 @@ async function calculate({id, config, view}) {
         resident = {id, width: x.length, height: y.length, conjugate};
     } else {
         if (accelerated) fields = await gpu.readFields(0, count);
-        if (!fields.every(Number.isFinite)) throw new Error('Nonfinite amplitude. Check scan parameters.');
+        if (fields.some(v => !Number.isFinite(v) && !(gpuOnly && Number.isNaN(v))))
+            throw new Error('Nonfinite amplitude. Check scan parameters.');
         correctSign(fields, conjugate);
     }
     const transfer = [x.buffer];

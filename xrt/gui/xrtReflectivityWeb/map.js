@@ -46,7 +46,8 @@ export function heatmap(ui, worker) {
         ui('log').disabled = phase;
         const decades = !phase && ui('log').checked ? Number(ui('decades').value) : 0;
         ui('floorLabel').hidden = !decades;
-        ui('title').textContent = phase ? 'Reflection phase' : 'Reflectivity';
+        ui('title').textContent = scan?.transmit ? (phase ? 'Transmission phase' : 'Transmittance') :
+            phase ? 'Reflection phase' : 'Reflectivity';
         return {phase, polarization: Number(pol.value), decades, colormap};
     }
 
@@ -88,10 +89,11 @@ export function heatmap(ui, worker) {
             ui('position').textContent = 'Move over the map to inspect a cell';
             return;
         }
-        ui('position').textContent = `${format(scan.x[cursor.col])} eV · ${format(scan.y[cursor.row])}°`;
+        ui('position').textContent = `${format(scan.x[cursor.col])} eV · ${format(scan.y[cursor.row])}` +
+            (scan.offset ? ' µrad' : '°');
         if (!sample) return;
-        if (sample.error) {
-            ui('position').textContent += ' · ' + sample.error;
+        if (sample.error || !Number.isFinite(sample.fields[0])) {
+            ui('position').textContent += ' · ' + (sample.error || 'Unconverged');
             return;
         }
         const values = channels(sample.fields, view.phase);
@@ -117,7 +119,7 @@ export function heatmap(ui, worker) {
             Object.assign(ui('viewport').style, {left:'0', top:'0', width:width+'px', height:h+'px'});
             Object.assign(image.style, {left:'0', top:'0', width:'100%', height:'100%'});
             ui('grid').style.width = width + 'px';
-            drawGrid(ui('grid'), frame, width, h, scan.x, scan.y, view);
+            drawGrid(ui('grid'), frame, width, h, scan.x, scan.y, view, scan.offset);
             if (scan.fields) drawSoftware(cpu, frame, view, heights, scan.x.length);
             else worker.postMessage({type:'draw', id:scan.id, view:{...view, camera:frame}});
             colorBar(w, width, 27, h - 38);
@@ -168,7 +170,7 @@ export function heatmap(ui, worker) {
         ctx.save();
         ctx.translate(12, top + height / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText('Grazing angle (°)', 0, 0);
+        ctx.fillText(scan.offset ? 'Bragg offset Δθ (µrad)' : 'Grazing angle (°)', 0, 0);
         ctx.restore();
         colorBar(w, right, top, bottom);
         if (cursor) drawCursor(px, py, left, top, right, bottom);
