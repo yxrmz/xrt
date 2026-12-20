@@ -18,6 +18,11 @@ Pages puts the modules, workers, styles, shaders and tables under
 The public calculator URL stays the same. Reload an open tab after a
 deployment to pick up the new release.
 
+The footer links the xrt version to the upstream repository and the short
+commit ID to the exact calculator revision on the fork. Local builds use
+the checkout's HEAD or show “Local build” when Git metadata is unavailable.
+The documentation, PyPI package and MIT license open in separate tabs.
+
 ## Run locally
 
 From the root of an xrt checkout with the Python dependencies installed, run

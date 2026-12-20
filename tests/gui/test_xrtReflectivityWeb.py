@@ -15,6 +15,7 @@ from xrt.gui.commons.crystalscan import direction_cosines, parse_hkl
 from xrt.backends.raycing.physconsts import CH
 from xrt.gui.commons.opticalmaterials import medium
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
+from xrt.version import __version__
 
 
 def cases():
@@ -294,15 +295,28 @@ class TestWebReflectivity(unittest.TestCase):
                      'gratingCheck.js'):
             self.assertTrue((self.site / name).is_file())
 
+    def test_footer(self):
+        html = (self.site / 'index.html').read_text(encoding='utf-8')
+        self.assertIn(f'<i>xrt</i> {__version__}</a>', html)
+        self.assertNotIn('{{commit}}', html)
+        for url in ('https://github.com/kklmn/xrt', 'https://xrt.readthedocs.io/',
+                    'https://pypi.org/project/xrt/', 'LICENSE.txt'):
+            self.assertIn(f'href="{url}"', html)
+        license_path = Path(__file__).resolve().parents[2] / 'LICENSE.txt'
+        self.assertEqual((self.site / 'LICENSE.txt').read_bytes(), license_path.read_bytes())
+
     def test_pages_assets(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            revision = 'abc1234'
+            revision = 'abc12345' * 5
             build(root, revision=revision)
             prefix = f'assets/{revision}/'
             html = (root / 'index.html').read_text(encoding='utf-8')
             self.assertIn(f'src="{prefix}app.js"', html)
             self.assertIn(f'href="{prefix}style.css"', html)
+            self.assertIn(f'href="https://github.com/yxrmz/xrt/commit/{revision}"', html)
+            self.assertIn(f'>{revision[:8]}</a>', html)
+            self.assertTrue((root / 'LICENSE.txt').is_file())
             for name in ('style.css', 'app.js', 'worker.js', 'diffraction.js',
                          'gratingCheck.js', 'collect.wgsl', 'grating_reduced.wgsl',
                          'colormaps.js', 'data/catalog.json', 'data/laminar-0.5.json'):

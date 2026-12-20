@@ -9,7 +9,7 @@
 body, h1, h2, figure { margin:0; }
 header { background:#112837; color:white; }
 .bar, main { max-width:1520px; margin:auto; padding:0 clamp(16px,3vw,52px); }
-.bar, .engine, button, .tools, .scan-title, .chart-title, #readout, footer { display:flex; align-items:center; }
+.bar, .engine, button, .tools, .scan-title, .chart-title, #readout, .hints, footer { display:flex; align-items:center; }
 .bar { height:72px; gap:12px; }
 h1 { font-size:23px; font-weight:530; letter-spacing:-.75px; }
 h1 i { font-weight:750; color:#69e2d2; margin-right:1px; }
@@ -68,7 +68,7 @@ label > :is(input[type=number],input[type=text],select) { display:block; margin-
 .row { grid-template-columns:1fr 1fr; margin-top:16px; }
 .table { display:block; margin-top:18px; padding-top:15px; border-top:1px solid #e3eaef; }
 .chart { display:flex; flex-direction:column; }
-.scan-title, .chart-title, footer { justify-content:space-between; gap:12px; }
+.scan-title, .chart-title, .hints, footer { justify-content:space-between; gap:12px; }
 .chart-title h2 { font-size:22px; }
 #subtitle, output, footer { font-size:13px; color:var(--muted); }
 #subtitle { margin-top:3px; }
@@ -128,7 +128,16 @@ canvas { position:absolute; width:100%; height:100%; cursor:crosshair; touch-act
 #position { font-variant-numeric:tabular-nums; }
 .primary { background:var(--accent); color:white; border:0; padding:0 17px; }
 .primary:enabled:hover { background:#00645f; }
-footer { padding:13px 2px 22px; font-size:12px; }
+.hints { flex-wrap:wrap; gap:4px 14px; color:var(--muted); padding:13px 2px 15px; font-size:12px; }
+footer { border-top:1px solid #d2dee4; padding:15px 2px 20px; gap:12px 24px; flex-wrap:wrap; }
+footer .release, footer .commit, footer nav, footer a { display:flex; align-items:center; }
+footer a { color:#076f6c; text-decoration:none; font-weight:550; white-space:nowrap; gap:5px; }
+footer a:hover, footer a:focus-visible { text-decoration:underline; text-underline-offset:3px; }
+footer .version { font-size:14px; font-weight:600; color:#183a4e; gap:6px; }
+footer .version i { color:#087773; font-size:17px; font-weight:750; letter-spacing:-.6px; }
+footer .commit { border-left:1px solid #c7d6df; margin-left:14px; padding-left:14px; gap:6px; }
+footer .commit a { color:inherit; font:13px Consolas, monospace; }
+footer nav { flex-wrap:wrap; gap:10px 24px; }
 @media(min-width:841px) and (max-height:815px) {
     .bar { height:60px; }
     form { margin-top:16px; gap:14px; }
@@ -160,7 +169,6 @@ footer { padding:13px 2px 22px; font-size:12px; }
     .plot { min-height:320px; }
     .bar { gap:7px; }
     header button { margin-left:0; }
-    footer { flex-wrap:wrap; }
 }
 @media(max-width:640px) {
     .bar { height:auto; padding-block:12px; flex-wrap:wrap; }
@@ -170,6 +178,9 @@ footer { padding:13px 2px 22px; font-size:12px; }
     #runtime { order:1; margin:0 0 0 auto; font-size:12px; }
     header select { height:26px; }
     header button { margin-left:auto; padding:0 10px; height:32px; }
+    .hints { justify-content:flex-start; padding-bottom:13px; }
+    footer { flex-direction:column; align-items:flex-start; padding:13px 2px 19px; gap:13px; }
+    footer nav { column-gap:16px; font-size:12px; }
 }
 @media(max-width:540px) {
     .chart-title, .tools { flex-wrap:wrap; gap:10px; }

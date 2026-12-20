@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 
 from matplotlib import colormaps
 import numpy as np
@@ -15,8 +16,10 @@ from xrt.backends.raycing.physconsts import AVOGADRO, CH, CHBAR, PI2, R0
 from xrt.backends.raycing.pyTTE_x.crystal_vectors import crystal_vectors
 from xrt.backends.raycing.pyTTE_x.elastic_tensors import CRYSTALS, elastic_matrices
 from xrt.gui.commons.opticalmaterials import CATALOGUE, medium
+from xrt.version import __version__
 
 SOURCE = Path(__file__).resolve().parent
+PROJECT = SOURCE.parents[2]
 SHADERS = Path(element.dataDir) / 'wgpu'
 COLORMAPS = ('viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo',
              'jet', 'gray', 'coolwarm', 'twilight', 'hsv')
@@ -84,6 +87,18 @@ def grating_tables(data):
                 physical=reduced._SIZES[solver][0], auxiliary=reduced._SIZES[solver][1])
 
 
+def checkout_revision():
+    """Resolve local HEAD only when building from an xrt checkout."""
+    if not (PROJECT / '.git').exists():
+        return None
+    try:
+        return subprocess.check_output(
+            ['git', 'rev-parse', '--verify', 'HEAD'], cwd=PROJECT,
+            stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def build(target, revision=None):
     """Export only static assets. The browser fetches tables by element."""
     # Every module, worker, shader and data URL resolves relative to app.js
@@ -135,6 +150,19 @@ def build(target, revision=None):
     html = (SOURCE / 'index.html').read_text(encoding='utf-8')
     html = html.replace('href="style.css"', f'href="{prefix}style.css"')
     html = html.replace('src="app.js"', f'src="{prefix}app.js"')
+    commit = revision or checkout_revision()
+    link = 'Local build'
+    if commit:
+        link = (f'<a href="https://github.com/yxrmz/xrt/commit/{commit}" '
+                f'target="_blank" rel="noopener" title="Calculator commit {commit}" '
+                f'aria-label="Calculator commit {commit[:8]}">{commit[:8]}</a>')
+    html = html.replace('{{version}}', __version__).replace('{{commit}}', link)
+    if (PROJECT / 'LICENSE.txt').is_file():
+        shutil.copyfile(PROJECT / 'LICENSE.txt', root / 'LICENSE.txt')
+    else:
+        # Installed packages may not have the repository's top-level files.
+        html = html.replace('href="LICENSE.txt"',
+                            'href="https://github.com/kklmn/xrt/blob/master/LICENSE.txt"')
     (root / 'index.html').write_text(html, encoding='utf-8')
 
 
