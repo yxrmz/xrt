@@ -8,10 +8,11 @@ from matplotlib import colormaps
 import numpy as np
 
 from xrt.backends.raycing.materials import (
-    crystals, element, grating_blazed as blaze, grating_reduced as reduced,
+    CrystalDiamond, crystals, element, grating_blazed as blaze, grating_reduced as reduced,
     pytte_reduced)
 from xrt.backends.raycing.physconsts import AVOGADRO, CH, CHBAR, PI2, R0
-from xrt.backends.raycing.pyTTE_x import Quantity, TTcrystal
+from xrt.backends.raycing.pyTTE_x.crystal_vectors import crystal_vectors
+from xrt.backends.raycing.pyTTE_x.elastic_tensors import CRYSTALS, elastic_matrices
 from xrt.gui.commons.opticalmaterials import CATALOGUE, medium
 
 SOURCE = Path(__file__).resolve().parent
@@ -26,22 +27,31 @@ def write_json(path, data):
 
 
 def crystal_catalog():
-    """Export the compliance matrix in the surface frame for symmetric cuts."""
+    """Unit cells, atomic form factors and unrotated elastic compliance."""
     result = {}
-    for name in ('Si', 'Ge', 'Diamond'):
-        cuts = result[name] = {}
-        for indices in ('111', '220', '311', '400', '331', '333', '422', '440', '444'):
-            c = getattr(crystals, name)(hkl=tuple(map(int, indices)), t=.1)
-            atom = c.elements[0]
-            cut = cuts[indices] = dict(
-                symbol=atom.name, z=atom.Z, d=c.d, chi=c.chiToF,
-                f0=atom.get_f0(.5/c.d))
-            for geom in ('Bragg', 'Laue'):
-                tt = TTcrystal(
-                    crystal=name, hkl=c.hkl, thickness=Quantity(100., 'um'),
-                    xrt_crystal=c, Rx=Quantity(np.inf, 'um'), Ry=Quantity(np.inf, 'um'),
-                    asymmetry=Quantity(0 if geom == 'Bragg' else np.pi/2, 'rad'))
-                cut[geom] = tt.S.in_units('GPa^-1').tolist()
+    for name in crystals.__all__:
+        c = getattr(crystals, name)(hkl=(1, 1, 1))
+        lattice = dict(a=c.a, b=c.b, c=c.c, alpha=np.degrees(c.alphaRad),
+                       beta=np.degrees(c.betaRad), gamma=np.degrees(c.gammaRad))
+        reciprocal = crystal_vectors(lattice)[1]
+        atoms = {}
+        for atom in c.elements:
+            atoms[atom.name] = dict(z=atom.Z, coeff=list(atom.f0coeffs), sites=[])
+        if isinstance(c, CrystalDiamond):
+            # Face-centred lattice and the second basis atom at (¼,¼,¼).
+            sites = atoms[c.elements[0].name]['sites']
+            for u in (0., .25):
+                for xyz in ((0, 0, 0), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)):
+                    sites.append([*(v+u for v in xyz), 1.])
+        else:
+            for atom, xyz, weight in zip(c.elements, c.atomsXYZ, c.atomsFraction):
+                atoms[atom.name]['sites'].append([*xyz, weight])
+        item = result[name] = dict(chi=c.chiToF, reciprocal=reciprocal.tolist(), atoms=atoms)
+        if c.name in CRYSTALS:
+            if getattr(c, 'nu', None) is None:
+                item['compliance'] = (.01*elastic_matrices(c.name)[1]).tolist()
+            else:
+                item['nu'] = c.nu
     return result
 
 

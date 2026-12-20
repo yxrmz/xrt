@@ -45,18 +45,24 @@
       <div id="crystalSettings" hidden>
         <div class="row">
           <label>Crystal<select id="crystal"></select></label>
-          <label>Reflection (hkl)<select id="hkl"></select></label>
+          <label>Reflection (hkl)<input id="hkl" type="text" value="111" list="reflections" required></label>
+          <datalist id="reflections"></datalist>
         </div>
         <label>Geometry<select id="geometry">
-          <option>Bragg reflected</option><option>Laue reflected</option><option>Laue transmitted</option>
+          <option>Bragg reflected</option><option>Bragg transmitted</option>
+          <option>Laue reflected</option><option>Laue transmitted</option>
         </select></label>
-        <label>Thickness (µm)<input id="thickness" type="number" step="any" min="0.01" max="5000" value="100" required></label>
+        <div class="row">
+          <label>Thickness (mm)<input id="thickness" type="number" step="any" min="0" value="0.1" required></label>
+          <label>Asymmetry (°)<input id="asymmetry" type="number" step="any" min="-90" max="90" value="0" required></label>
+        </div>
         <div id="bending">
           <div class="row">
-            <label>Meridional R (m)<input id="rm" type="number" step="any" value="5" required></label>
-            <label>Sagittal R (m)<input id="rs" type="number" step="any" value="0" required></label>
+            <label>Bending Rm (m)<input id="rm" type="text" value="5" required></label>
+            <label>Bending Rs (m)<input id="rs" type="text" value="inf" required></label>
+            <label id="rotationLabel">Rotation (°)<input id="rotation" type="number" step="any" value="0" required></label>
           </div>
-          <p>Use 0 for an unbent direction. Negative radii reverse the bend.</p>
+          <p>Use inf for an unbent direction. Negative radii reverse the bend.</p>
         </div>
         <p id="spacing"></p>
       </div>

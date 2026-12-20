@@ -13,6 +13,7 @@ export async function openGPU() {
 
     async function shader(name) {
         const parts = name === 'grating_multilayer' ? ['grating_slab', name] :
+            name === 'bragg_transmit' ? ['pytte_reduced', name] :
             name.startsWith('grating_') || name === 'pytte_reduced' ? [name] : ['fresnel', name];
         const source = await Promise.all(parts.map(async shader =>
             (await readAsset(shader + '.wgsl')).text()));
@@ -23,8 +24,9 @@ export async function openGPU() {
         const key = name + JSON.stringify(constants);
         if (!pipelines.has(key)) {
             const module = await shader(name);
+            const entryPoint = name === 'bragg_transmit' ? 'transmission' : 'main';
             pipelines.set(key, await device.createComputePipelineAsync({
-                layout: 'auto', compute: {module, entryPoint: 'main', constants}
+                layout: 'auto', compute: {module, entryPoint, constants}
             }));
         }
         return pipelines.get(key);
