@@ -18,6 +18,13 @@
     </svg>
     <h1><i>xrt</i>Reflectivity</h1>
     <div class="engine">
+      <span id="runtime" role="timer" aria-label="Scan runtime" hidden>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10" cy="11.5" r="7"/>
+          <path d="M8 1.5h4M10 1.5v3M15 6.5l1.5-1.5M10 8v3.5l2.5 1.5"/>
+        </svg>
+        <span id="elapsed"></span>
+      </span>
       <span class="light" id="light"></span>
       <select id="backend" aria-label="Calculation backend">
         <option value="auto">Auto</option><option value="gpu">WebGPU FP32</option>

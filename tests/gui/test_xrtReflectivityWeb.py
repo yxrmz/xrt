@@ -294,6 +294,21 @@ class TestWebReflectivity(unittest.TestCase):
                      'gratingCheck.js'):
             self.assertTrue((self.site / name).is_file())
 
+    def test_pages_assets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            revision = 'abc1234'
+            build(root, revision=revision)
+            prefix = f'assets/{revision}/'
+            html = (root / 'index.html').read_text(encoding='utf-8')
+            self.assertIn(f'src="{prefix}app.js"', html)
+            self.assertIn(f'href="{prefix}style.css"', html)
+            for name in ('style.css', 'app.js', 'worker.js', 'diffraction.js',
+                         'gratingCheck.js', 'collect.wgsl', 'grating_reduced.wgsl',
+                         'colormaps.js', 'data/catalog.json', 'data/laminar-0.5.json'):
+                self.assertTrue((root / prefix / name).is_file(), name)
+                self.assertFalse((root / name).exists(), name)
+
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the GPU checks')
     def test_grating_checks(self):
         result = subprocess.run(['node', '--input-type=module'], cwd=self.site,

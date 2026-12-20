@@ -16,6 +16,9 @@ function correctSign(fields, conjugate) {
 async function calculate({id, config, view}) {
     resident = null;
     const started = performance.now();
+    // The window and worker have separate time origins. Start the display
+    // when the scan leaves the queue, even if GPU compilation takes a while.
+    postMessage({id, started: performance.timeOrigin + started});
     catalog ??= await (await readAsset('data/catalog.json')).json();
     const {x, y, batch, conjugate, gpuOnly} = await prepare(catalog, config);
     const count = x.length * (y?.length ?? 1);

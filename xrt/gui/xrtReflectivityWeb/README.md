@@ -13,6 +13,10 @@ The [calculator](https://yxrmz.github.io/xrt/),
 On the yxrmz/xrt fork, pushes to `web-reflectivity` trigger the
 [Pages workflow](../../../.github/workflows/reflectivity-pages.yml).
 It runs the browser reference tests and publishes only the static build.
+Pages puts the modules, workers, styles, shaders and tables under
+`assets/<commit>/` so a new page cannot reuse an older cached solver.
+The public calculator URL stays the same. Reload an open tab after a
+deployment to pick up the new release.
 
 ## Run locally
 
@@ -40,6 +44,9 @@ No Python, npm, external CDN or calculation service is required at runtime.
   JavaScript uses FP64 for linear interpolation, composition, index offsets,
   normal wavevectors and propagation phases. A fixed energy scan evaluates each
   index once. The tabulated precision is that of xrt's original NPZ files.
+- The header shows elapsed time and scan progress. The final time includes
+  preparation, any shader compilation, calculation and GPU map rendering.
+  Changing the plot view alone leaves the scan time unchanged.
 - Auto uses WebGPU when an adapter and device are available. The FP32 path
   loads the same `fresnel.wgsl`, `planar.wgsl` and `multilayer.wgsl` files
   as the desktop runner. The build copies them from `backends/raycing/wgpu`.
