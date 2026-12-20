@@ -49,6 +49,29 @@
         <option value="blazed">Blazed grating</option>
         <option value="etched">Multilayer grating · etched</option>
       </select>
+      <div class="segments optics">
+        <label><input type="radio" name="optic" value="mirror">Mirror</label>
+        <label><input type="radio" name="optic" value="coated">Coated</label>
+        <label><input type="radio" name="optic" value="multilayer" checked>Multilayer</label>
+      </div>
+      <figure>
+        <svg id="schematic" viewBox="0 0 324 144" role="img" aria-label="Schematic of the incident and reflected beams at grazing angle theta">
+          <defs>
+            <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3 0 6Z" fill="#da6329"/></marker>
+            <marker id="normal" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5 0 5Z" fill="#1859a1"/></marker>
+            <linearGradient id="face" x2="1" y2="1"><stop stop-color="#86d7cf"/><stop offset="1" stop-color="#46afa9"/></linearGradient>
+          </defs>
+          <g id="planar">
+            <g id="slab"></g>
+            <path d="M22 12L115 55 210 11" fill="none" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+            <path d="M22 12L62 30.5" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+            <path d="M12 55H115" stroke="#597884" stroke-dasharray="4 3"/>
+            <path d="M75 55A40 40 0 0 1 79 38" fill="none" stroke="#ba562b" stroke-width="1.3"/>
+            <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
+          </g>
+          <g id="drawing" fill="#234559" font-size="12"></g>
+        </svg>
+      </figure>
       <div id="crystalSettings" hidden>
         <div class="row">
           <label>Crystal<select id="crystal"></select></label>
@@ -84,25 +107,6 @@
         </div>
         <p id="profile"></p>
       </div>
-      <div class="segments optics">
-        <label><input type="radio" name="optic" value="mirror">Mirror</label>
-        <label><input type="radio" name="optic" value="coated">Coated</label>
-        <label><input type="radio" name="optic" value="multilayer" checked>Multilayer</label>
-      </div>
-      <figure>
-        <svg viewBox="0 0 324 144" role="img" aria-label="Schematic of the incident and reflected beams at grazing angle theta">
-          <defs>
-            <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3 0 6Z" fill="#da6329"/></marker>
-            <linearGradient id="face" x2="1" y2="1"><stop stop-color="#86d7cf"/><stop offset="1" stop-color="#46afa9"/></linearGradient>
-          </defs>
-          <g id="slab"></g>
-          <path d="M22 12L115 55 210 11" fill="none" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
-          <path d="M22 12L62 30.5" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
-          <path d="M12 55H115" stroke="#597884" stroke-dasharray="4 3"/>
-          <path d="M75 55A40 40 0 0 1 79 38" fill="none" stroke="#ba562b" stroke-width="1.3"/>
-          <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
-        </svg>
-      </figure>
       <div class="layer-grid" id="layerHeader">
         <span>Material</span><span>ρ (g/cm³)</span><span class="stack-only">d (nm)</span>
       </div>

@@ -2,6 +2,7 @@ import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {heatmap} from './map.js';
+import {crystalSketch, gratingSketch} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
@@ -44,7 +45,7 @@ function show(el, enabled) {
     for (const field of el.querySelectorAll('input,select')) field.disabled = !enabled;
 }
 
-function diagram() {
+function planarDiagram() {
     const multi = optic() === 'multilayer', coated = optic() === 'coated';
     const layers = multi ? ['top', 'bottom', 'top', 'bottom', 'top', 'bottom'] : coated ? ['bottom'] : [];
     layers.push('substrate');
@@ -68,6 +69,59 @@ function diagram() {
     ui('slab').innerHTML = svg;
 }
 
+function gratingProfile() {
+    const cfg = {density:number('density'), order:number('order')};
+    if (optic() === 'blazed') {
+        cfg.blaze = Number(ui('blaze').value);
+        cfg.antiblaze = Number(ui('antiblaze').value) || 90-cfg.blaze;
+    } else cfg.aspect = Number(ui('aspect').value);
+    if (optic() === 'laminar') cfg.depth = number('depth');
+    return cfg;
+}
+
+function diagram() {
+    const planar = ui('family').value === 'planar';
+    const figure = ui('schematic');
+    const drawing = ui('drawing');
+    ui('planar').style.display = planar ? '' : 'none';
+    figure.parentElement.hidden = false;
+    drawing.replaceChildren();
+    if (planar) {
+        figure.setAttribute('aria-label','Incident and reflected beams at grazing angle θ');
+        return planarDiagram();
+    }
+    const invalid = document.querySelector('.sample :invalid');
+    if (invalid) {
+        figure.parentElement.hidden = true;
+        return;
+    }
+    if (crystal()) {
+        const bent = optic() === 'bent', name = ui('crystal').value;
+        const geometry = ui('geometry').value, alpha = number('asymmetry');
+        let indices, rm, rs;
+        try {
+            indices = cut();
+            if (bent) {
+                rm = radius('rm');
+                rs = radius('rs');
+            }
+        } catch {
+            figure.parentElement.hidden = true;
+            return;
+        }
+        drawing.innerHTML = crystalSketch({direct:cell().direct, cut:indices, name, geometry, alpha, bent, rm, rs});
+        figure.setAttribute('aria-label', `${name} ${geometry}, plane normal H for (${indices.hkl.join(' ')}). ` +
+            `Asymmetry ${alpha}° from the symmetric cut. ` +
+            (bent ? `Meridional and sagittal radii ${rm ?? '∞'} and ${rs ?? '∞'} m.` : 'Direct unit cell.'));
+    } else {
+        drawing.innerHTML = gratingSketch({optic:optic(), colors, ...gratingProfile(),
+            topWidth:number('topWidth'), bottomWidth:number('bottomWidth'), pairs:number('pairs'),
+            materials:{top:ui('top').value, bottom:ui('bottom').value, substrate:ui('substrate').value}});
+        figure.setAttribute('aria-label', `${optic()} grating, order ${number('order')}. ` +
+            'Period p and height h. Groove height and layer repetitions are schematic.');
+    }
+}
+
 function layout() {
     const grid = mapping();
     show(ui('curveSettings'), !grid);
@@ -82,7 +136,6 @@ function layout() {
     const planar = ui('family').value === 'planar';
     const multi = ['multilayer', 'etched'].includes(optic()), stack = multi || optic() === 'coated';
     show(document.querySelector('.optics'), planar);
-    document.querySelector('figure').hidden = !planar;
     document.querySelector('.sample').classList.toggle('single', !stack);
     show(ui('crystalSettings'), crystal());
     show(ui('bending'), optic() === 'bent');
@@ -132,7 +185,7 @@ function layout() {
     ui('bottomTitle').textContent = multi ? 'Bottom layer' : 'Coating';
     ui('substrateTitle').textContent = 'Substrate';
     ui('roughTitle').textContent = multi ? 'Interface RMS (nm)' : 'Surface RMS (nm)';
-    if (planar) diagram();
+    diagram();
 }
 
 const crystalAxes = {
@@ -279,15 +332,7 @@ function parameters() {
             if (!cfg.rm && !cfg.rs) throw new Error('Set a bending radius or choose Flat crystal.');
         }
     }
-    if (grating()) {
-        cfg.density = number('density');
-        cfg.order = number('order');
-        if (optic() === 'blazed') {
-            cfg.blaze = Number(ui('blaze').value);
-            cfg.antiblaze = Number(ui('antiblaze').value) || 90-cfg.blaze;
-        } else cfg.aspect = Number(ui('aspect').value);
-        if (optic() === 'laminar') cfg.depth = number('depth');
-    }
+    if (grating()) Object.assign(cfg, gratingProfile());
     if (cfg.bottom && !grating()) cfg.roughness = number('roughness');
     if (cfg.top) cfg.pairs = number('pairs');
     if (cfg.optic === 'coated') cfg.substrateRms = number('substrateRms');
@@ -430,7 +475,7 @@ async function init() {
     addLayer('bottom', 'W', 2);
     addLayer('substrate', 'Si');
     for (const key of Object.keys(catalog.crystals)) ui('crystal').add(new Option(key, key));
-    for (const hkl of ['111','220','311','400','331','333','422','440','444'])
+    for (const hkl of ['111','220','311','400','331','422','333','511','440','531','620','444','711','800'])
         ui('reflections').append(new Option(hkl, hkl));
     for (const a of catalog.gratings.aspects) ui('aspect').add(new Option(a, a));
     for (const a of catalog.gratings.angles) ui('blaze').add(new Option(a, a));

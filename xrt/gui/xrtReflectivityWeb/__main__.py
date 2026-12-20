@@ -37,7 +37,7 @@ def crystal_catalog():
         c = getattr(crystals, name)(hkl=(1, 1, 1))
         lattice = dict(a=c.a, b=c.b, c=c.c, alpha=np.degrees(c.alphaRad),
                        beta=np.degrees(c.betaRad), gamma=np.degrees(c.gammaRad))
-        reciprocal = crystal_vectors(lattice)[1]
+        direct, reciprocal = crystal_vectors(lattice)
         atoms = {}
         for atom in c.elements:
             atoms[atom.name] = dict(z=atom.Z, coeff=list(atom.f0coeffs), sites=[])
@@ -50,7 +50,8 @@ def crystal_catalog():
         else:
             for atom, xyz, weight in zip(c.elements, c.atomsXYZ, c.atomsFraction):
                 atoms[atom.name]['sites'].append([*xyz, weight])
-        item = result[name] = dict(chi=c.chiToF, reciprocal=reciprocal.tolist(), atoms=atoms)
+        item = result[name] = dict(chi=c.chiToF, direct=direct.tolist(),
+                                   reciprocal=reciprocal.tolist(), atoms=atoms)
         if c.name in CRYSTALS:
             if getattr(c, 'nu', None) is None:
                 item['compliance'] = (.01*elastic_matrices(c.name)[1]).tolist()
