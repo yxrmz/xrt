@@ -1,4 +1,4 @@
-import {colors} from './palette.js';
+import {colors, defaultMap, names} from './palette.js';
 import {home, cameraFor, drawGrid, drawSoftware} from './surface.js';
 import {channels, superscript, tickStep} from './plot.js';
 
@@ -18,6 +18,11 @@ export function heatmap(ui, worker) {
     let surface = false, camera = home(), heights, frameRequest;
     const pointers = new Map();
     const flatLabel = canvas.getAttribute('aria-label');
+    const selector = ui('colormap');
+    const selected = {intensity: defaultMap(false), phase: defaultMap(true)};
+    const quantity = () => document.querySelector('[name=quantity]:checked').value;
+    for (const name of names) selector.add(new Option(name, name));
+    selector.onchange = () => { selected[quantity()] = selector.value; };
 
     function options() {
         surface = document.querySelector('[name=projection]:checked').value === 'surface';
@@ -26,7 +31,15 @@ export function heatmap(ui, worker) {
         ui('readout').hidden = surface;
         canvas.setAttribute('aria-label', surface ?
             '3D surface. Drag or use arrow keys to rotate. Use plus and minus to zoom.' : flatLabel);
-        const phase = document.querySelector('[name=quantity]:checked').value === 'phase';
+        const phase = quantity() === 'phase';
+        const colormap = selected[quantity()];
+        selector.value = colormap;
+        const rgba = colors({colormap});
+        const stops = Array.from({length: 17}, (_, i) => {
+            const j = 4 * Math.round(i * 255 / 16);
+            return `rgb(${rgba[j]},${rgba[j+1]},${rgba[j+2]})`;
+        });
+        selector.style.setProperty('--ramp', `linear-gradient(to right,${stops.join(',')})`);
         const pol = ui('polarization');
         pol.options[2].disabled = phase;
         if (phase && pol.value === '2') pol.value = '0';
@@ -34,7 +47,7 @@ export function heatmap(ui, worker) {
         const decades = !phase && ui('log').checked ? Number(ui('decades').value) : 0;
         ui('floorLabel').hidden = !decades;
         ui('title').textContent = phase ? 'Reflection phase' : 'Reflectivity';
-        return {phase, polarization: Number(pol.value), decades};
+        return {phase, polarization: Number(pol.value), decades, colormap};
     }
 
     function paintCPU(view) {
@@ -327,7 +340,7 @@ export function heatmap(ui, worker) {
         }
         if (!scan) return;
         if (scan.fields) paintCPU(next);
-        else if (!surface && (wasSurface || view.phase !== next.phase ||
+        else if (!surface && (wasSurface || view.phase !== next.phase || view.colormap !== next.colormap ||
                 view.polarization !== next.polarization || view.decades !== next.decades)) {
             worker.postMessage({id:scan.id, type:'draw', view:next});
         }

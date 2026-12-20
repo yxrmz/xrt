@@ -60,6 +60,11 @@ last sample centers. The default is 640 × 384, with up to 1024 samples per axis
 Choose s, p or unpolarized intensity, or s or p phase. The logarithmic floor
 clips the displayed colors only. Magenta indicates a shader error at a cell.
 
+Use **Colormap** to switch between the original xrt palettes and Matplotlib
+colormaps. The 2D map, 3D surface and color key share the same selection.
+Intensity and phase remember separate choices while the page is open.
+For wrapped phase, try the cyclic xrt phase or twilight palette.
+
 Drag a rectangle to inspect the original samples at a larger scale. Double-click
 to reset. Enter narrower bounds to recalculate with finer spacing. The cursor
 and arrow keys inspect one sample. CSV includes the entire grid in ascending
