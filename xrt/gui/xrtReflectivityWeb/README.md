@@ -67,6 +67,14 @@ No Python, npm, external CDN or calculation service is required at runtime.
 
 ### Crystals
 
+The orange rays show the selected beam path at a schematic Bragg angle.
+The blue arrow H is normal to the selected lattice planes. The dashed
+reference for a nonzero asymmetry α is the surface normal in Bragg geometry
+and the surface tangent in Laue geometry. The flat crystal inset shows
+one plane of the selected family in the direct unit cell. The bent crystal
+section shows meridional curvature with exaggerated sag. The radius inset
+shows Rm, or Rs when only sagittal bending is specified.
+
 Select a material from the desktop crystal catalogue and enter Miller
 indices such as `111`, `1-11` or `2, 2, 0`. Thickness is in mm. The signed
 asymmetry α is in degrees. With θ measured from the lattice planes, the
@@ -94,6 +102,11 @@ energy. Energy and wavelength scans hold the grazing angle fixed. Enter
 `auto` to center the Bragg condition at the mean of the endpoint energies.
 
 ### Gratings
+
+In the profile sketch, p is the line period and h is the groove depth or
+ridge height. Vertical dimensions and ray angles are schematic. Etched
+ridges show up to five representative pairs with the selected thickness
+ratio. The label and calculation use the full number of pairs.
 
 Select a single reflected order from −7 through +7 for in-plane incidence.
 Negative orders decrease the tangential wave number. A nonpropagating

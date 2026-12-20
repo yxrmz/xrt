@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import numpy as np
 
@@ -232,6 +233,30 @@ console.log(JSON.stringify(results));
 """
 
 
+SKETCHES = """
+import {readFile} from 'node:fs/promises';
+import {reflection} from './crystal.js';
+import {crystalSketch, gratingSketch} from './diagrams.js';
+const {crystals} = JSON.parse(await readFile('data/catalog.json'));
+const cuts = [];
+for (const geometry of ['Bragg reflected','Bragg transmitted','Laue reflected','Laue transmitted']) {
+    for (const alpha of [-10,0,10]) {
+        const bent = alpha > 0 && geometry !== 'Bragg transmitted';
+        const name = bent ? 'Si' : 'AlphaQuartz';
+        const cell = crystals[name];
+        const svg = crystalSketch({geometry, alpha, bent, name, direct:cell.direct,
+            cut:reflection(cell,'1 -1 1'), rm:bent ? -5 : null, rs:null});
+        cuts.push({geometry, alpha, svg});
+    }
+}
+const options = {density:1000, order:-1, aspect:.5, depth:15, pairs:40, topWidth:3, bottomWidth:2,
+    blaze:1.5, antiblaze:6, materials:{top:'C',bottom:'W',substrate:'Si'},
+    colors:{top:'teal',bottom:'blue',substrate:'gray'}};
+const gratings = ['laminar','blazed','etched'].map(optic => gratingSketch({...options,optic}));
+console.log(JSON.stringify({cuts, gratings}));
+"""
+
+
 SURFACE = """
 import assert from 'node:assert/strict';
 import {home, cameraFor, drawSoftware} from './surface.js';
@@ -292,8 +317,41 @@ class TestWebReflectivity(unittest.TestCase):
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
-                     'gratingCheck.js'):
+                     'gratingCheck.js', 'diagrams.js'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the optical sketches')
+    def test_sketches(self):
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=SKETCHES, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sketches = json.loads(result.stdout)
+        for case in sketches['cuts']:
+            geometry, alpha = case['geometry'], case['alpha']
+            with self.subTest(geometry=geometry, alpha=alpha):
+                # Read the drawn beam and H vectors in screen coordinates.
+                svg = ElementTree.fromstring('<svg>' + case['svg'] + '</svg>')
+
+                def arrow(marker):
+                    path = svg.find(f'path[@marker-end="url(#{marker})"]')
+                    return np.array([np.fromstring(p, sep=',') for p in path.get('d')[1:].split('L')])
+
+                def unit(v):
+                    return v / np.linalg.norm(v)
+
+                a, _, center, b = arrow('arrow')
+                incoming, outgoing = unit(center-a), unit(b-center)
+                origin, tip = arrow('normal')
+                normal = unit(tip-origin)
+                g0, gh, plane = direction_cosines(geometry, np.radians(30.), np.radians(alpha))
+                expected = g0 if geometry.endswith('transmitted') else gh
+                np.testing.assert_allclose([-incoming[1], -outgoing[1], incoming @ normal],
+                                           [g0, expected, plane], atol=1e-10)
+        for svg, height in zip(sketches['gratings'], ('15', '20.96', '200')):
+            self.assertIn('p = 1 µm', svg)
+            self.assertIn(f'h = {height} nm', svg)
+            self.assertNotIn('NaN', svg)
+        self.assertIn('40 pairs', sketches['gratings'][2])
 
     def test_footer(self):
         html = (self.site / 'index.html').read_text(encoding='utf-8')
