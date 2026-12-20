@@ -22,26 +22,30 @@ function interpolate({E, f1, f2}, energy, symbol) {
             f2[lo] + fraction * (f2[hi] - f2[lo])];
 }
 
+export async function scattering(table, symbol) {
+    const file = `data/${table.split(' ')[0]}-${symbol}.json`;
+    if (!tables.has(file)) {
+        tables.set(file, readAsset(file).then(r => r.json()).catch(error => {
+            tables.delete(file);
+            throw error;
+        }));
+    }
+    const {E, f1, f2, f2tot} = await tables.get(file);
+    const data = {E, f1, f2: table === 'Chantler total' ? f2tot : f2};
+    return energy => interpolate(data, energy, symbol);
+}
+
 export async function material(catalog, table, {name, density}) {
     const {atoms, mass} = catalog.materials[name];
-    const rows = await Promise.all(atoms.map(async ([symbol, z, count]) => {
-        const file = `data/${table.split(' ')[0]}-${symbol}.json`;
-        if (!tables.has(file)) {
-            tables.set(file, readAsset(file).then(r => r.json()).catch(error => {
-                tables.delete(file);
-                throw error;
-            }));
-        }
-        const {E, f1, f2, f2tot} = await tables.get(file);
-        return {symbol, z, count, E, f1, f2: table === 'Chantler total' ? f2tot : f2};
-    }));
+    const rows = await Promise.all(atoms.map(async ([symbol, z, count]) =>
+        ({z, count, factors: await scattering(table, symbol)})));
     // A grazing angle scan reuses one evaluation per material.
     let previous, offset;
     return energy => {
         if (previous === energy) return offset;
         let real = 0, imag = 0;
         for (const atom of rows) {
-            const [f1, f2] = interpolate(atom, energy, atom.symbol);
+            const [f1, f2] = atom.factors(energy);
             real += (atom.z + f1) * atom.count;
             imag += f2 * atom.count;
         }
@@ -112,6 +116,17 @@ function stackRay(normal, k, offsets, widths, rays, base) {
 
 export async function prepare(catalog, config) {
     const {optic, table, substrate, top, bottom, axis, fixed, start, stop, points} = config;
+    const linear = (a, b, n) => Float64Array.from({length: n}, (_, i) =>
+        i === n - 1 ? b : a + (b - a) * i / (n - 1));
+    const x = linear(start, stop, points);
+    const y = axis === 'map' ? linear(config.angleStart, config.angleStop, config.rows) : null;
+    const energies = axis === 'angle' ? [fixed] : x;
+    const angles = y ?? (axis === 'angle' ? x : Float64Array.of(fixed));
+    if (!['mirror', 'coated', 'multilayer'].includes(optic)) {
+        const {diffraction} = await import('./diffraction.js');
+        const batch = await diffraction(catalog, config, energies, angles);
+        return {x, y, batch, conjugate: false, gpuOnly: true};
+    }
     const stack = optic !== 'mirror', coated = optic === 'coated';
     const media = stack ? [coated ? null : top, bottom, substrate] : [substrate];
     const indices = await Promise.all(media.map(m => m ? material(catalog, table, m) : () => [0, 0]));
@@ -125,15 +140,9 @@ export async function prepare(catalog, config) {
         shared.set([variance, coated ? (10 * config.substrateRms) ** 2 : variance]);
         for (let i = 1; i <= pairs; ++i) shared.set(widths, 2 * i);
     }
-    const linear = (a, b, n) => Float64Array.from({length: n}, (_, i) =>
-        i === n - 1 ? b : a + (b - a) * i / (n - 1));
     // Maps are row-major, starting at the lowest angle. Tabulate n-1 only
     // once per energy column. Each angle row reuses all material properties.
-    const x = linear(start, stop, points);
-    const y = axis === 'map' ? linear(config.angleStart, config.angleStop, config.rows) : null;
-    const normals = (y ?? (axis === 'angle' ? x : Float64Array.of(fixed)))
-        .map(angle => Math.sin(angle * Math.PI / 180));
-    const energies = axis === 'angle' ? [fixed] : x;
+    const normals = angles.map(angle => Math.sin(angle * Math.PI / 180));
     const columns = Array.from(energies, energy => ({
         k: energy / catalog.chbar,
         offsets: indices.map(index => {

@@ -1,9 +1,9 @@
 # xrtReflectivity for the browser
 
-This first version calculates reflection from a bulk mirror, a single coating
-or a periodic multilayer on a semi-infinite substrate. Choose a preset, adjust
-the densities and thicknesses, then scan grazing angle, photon energy or both.
-Thickness and RMS roughness are in nm. The angle is measured from the surface.
+Choose a mirror, coating, periodic multilayer, flat or bent crystal, or
+reflection grating. Scan photon energy, angle or both. The worker calculates
+complex s and p amplitudes locally. Crystals and gratings require WebGPU.
+Mirrors, coatings and periodic multilayers also have a JavaScript CPU path.
 
 ## Try it online
 
@@ -31,6 +31,7 @@ Opening the HTML directly from disk prevents module and worker loading.
 
 The browser fetches only static assets. Python exports the material presets,
 physical constants and per-element scattering tables from xrt at build time.
+It also exports elastic matrices and geometry-specific Fourier projections.
 No Python, npm, external CDN or calculation service is required at runtime.
 
 ## Calculation
@@ -45,18 +46,48 @@ No Python, npm, external CDN or calculation service is required at runtime.
   Layouts in `materials.js` follow `mywgpu.py`. One coating is represented
   by one pair with a zero-width vacuum top layer, as in `Coated`.
 - CPU FP64 runs the Fresnel equations and layer recursion in JavaScript. Auto
-  selects it when WebGPU is unavailable. Choose a backend explicitly to
+  selects it for planar optics when WebGPU is unavailable. Choose a backend explicitly to
   compare curves. Compilation and numerical errors are reported to the user.
 - The plot shows intensity or phase in degrees. Select unpolarized intensity
   for the arithmetic mean of the two polarized intensities. Drag horizontally
   to zoom. CSV export includes the entire scan, complex s and p amplitudes,
   intensities, parameters and the backend that produced the data.
 
+### Crystals
+
+Select Si, Ge or diamond, a symmetric reflection and thickness in µm.
+Bragg reflection, Laue diffraction and Laue transmission use the shared
+`pytte_reduced.wgsl` solver. Flat crystals use zero strain gradient, with
+the phase convention of xrt's analytical solution. Bent crystals use
+meridional and sagittal radii in metres. Zero denotes an infinite radius.
+The browser evaluates the fixed-shape elastic response and reduces the
+surface phases in FP64 before dispatch.
+
+Rocking curves and maps use Δθ in µrad relative to the Bragg angle at each
+energy, positive towards greater incidence angles to the lattice planes.
+Energy scans hold the grazing angle to the crystal surface fixed in degrees.
+
+### Gratings
+
+Select a single reflected order from −7 through +7 for in-plane incidence.
+Negative orders decrease the tangential wave number. A nonpropagating
+order has zero efficiency. Thickness and groove depth are in nm.
+
+- Laminar and blazed gratings use bare semi-infinite substrates, truncation
+  25 and the 8+4+4 reduced basis. Land fractions and facet angles are
+  discrete presets. The browser loads the selected projection on demand.
+- Etched gratings use a repeating bilayer ridge with sharp interfaces on
+  a flat semi-infinite substrate. The full Fourier solver uses truncation 7.
+- The browser retains the WGSL convergence checks, including the conditional
+  second Newton pass for blazed gratings. There is no desktop FP64 or RK45
+  retry in the browser. Failed samples leave gaps in curves, appear magenta
+  on maps and have `NaN` amplitudes and intensities in CSV.
+
 ## Energy–angle maps
 
 Select **2D map** or append `#map` to the URL. The horizontal axis is photon
-energy in eV. Grazing angle increases upwards. The limits specify the first and
-last sample centers. The default is 640 × 384, with up to 1024 samples per axis.
+energy in eV. Grazing angle or Bragg offset increases upwards. The limits specify
+the first and last sample centers, with up to 1024 samples per axis.
 Choose s, p or unpolarized intensity, or s or p phase. The logarithmic floor
 clips the displayed colors only. Magenta indicates a shader error at a cell.
 
@@ -76,7 +107,8 @@ same complex fields and draws into an OffscreenCanvas on the same GPU device.
 Changing the polarization, quantity or scale redraws the map without another
 solve. Zoom crops the canvas. Inspection reads one 24-byte result, and CSV
 export reads the full buffer. At the maximum grid size the result uses 24 MiB.
-Without WebGPU or OffscreenCanvas, Auto uses JavaScript FP64 and a 2D canvas.
+Without WebGPU or OffscreenCanvas, Auto uses JavaScript FP64 and a 2D canvas
+for planar optics.
 
 ### 3D surface
 
@@ -106,3 +138,6 @@ The tests check shader identity and use Node.js, if installed, to compare
 the JavaScript FP64 calculation against NumPy. The reference cases cover the
 Si critical angle, the Si edge in silica, an Au coating, C/W multilayers,
 all four scattering table choices and non-square maps spanning multiple batches.
+The diffraction tests compare flat crystal phases with the analytical solution
+and check packed browser inputs and phase factors against the desktop runner
+for bent crystals and all three grating types. These tests run without a GPU.

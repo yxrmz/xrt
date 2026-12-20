@@ -12,20 +12,22 @@ export async function openGPU() {
     device.lost.then(() => { lost = true; });
 
     async function shader(name) {
-        const source = await Promise.all(['fresnel', name].map(async shader =>
+        const parts = name === 'grating_multilayer' ? ['grating_slab', name] :
+            name.startsWith('grating_') || name === 'pytte_reduced' ? [name] : ['fresnel', name];
+        const source = await Promise.all(parts.map(async shader =>
             (await readAsset(shader + '.wgsl')).text()));
         return device.createShaderModule({label: name, code: source.join('\n')});
     }
 
-    async function pipeline(name) {
-        if (!pipelines.has(name)) {
+    async function pipeline(name, constants = name === 'multilayer' ? {fixed_width: 1} : {}) {
+        const key = name + JSON.stringify(constants);
+        if (!pipelines.has(key)) {
             const module = await shader(name);
-            const constants = name === 'multilayer' ? {fixed_width: 1} : {};
-            pipelines.set(name, await device.createComputePipelineAsync({
+            pipelines.set(key, await device.createComputePipelineAsync({
                 layout: 'auto', compute: {module, entryPoint: 'main', constants}
             }));
         }
-        return pipelines.get(name);
+        return pipelines.get(key);
     }
 
     function buffer(key, size, usage) {
@@ -40,13 +42,13 @@ export async function openGPU() {
 
     // The worker serializes submissions. Bind only active ranges so that
     // arrayLength and the final partial workgroup agree on the ray count.
-    async function dispatch({rays, shared, count}, first, total) {
+    async function dispatch(job, first, total) {
+        const {rays, shared, count, kernel, constants, layout, scratch, factors} = job;
         if (lost) throw new Error('WebGPU device lost. Reload or select CPU.');
-        const compute = await pipeline(shared ? 'multilayer' : 'planar');
-        const entries = [];
-        for (const field of shared ? [rays, shared] : [rays]) {
-            const data = field instanceof Float32Array ? field : new Float32Array(field);
-            const binding = entries.length;
+        const compute = await pipeline(kernel ?? (shared ? 'multilayer' : 'planar'), constants);
+        const collect = layout && await pipeline('collect', layout);
+        function upload(field, binding) {
+            const data = field instanceof Float64Array ? new Float32Array(field) : field;
             const input = buffer(binding, data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
             if (field !== shared || first === 0) {
                 for (let i = 0; i < data.length; ++i) {
@@ -54,18 +56,29 @@ export async function openGPU() {
                 }
                 device.queue.writeBuffer(input, 0, data);
             }
-            entries.push({binding, resource: {buffer: input, size: data.byteLength}});
+            return {buffer: input, size: data.byteLength};
         }
-        const size = count * resultBytes;
+        const inputs = (job.inputs ?? (shared ? [rays, shared] : [rays])).map(upload);
         const output = buffer('out', total * resultBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-        entries.push({binding: entries.length, resource: {buffer: output, offset: first * resultBytes, size}});
-        const group = device.createBindGroup({layout: compute.getBindGroupLayout(0), entries});
+        const result = {buffer: output, offset: first * resultBytes, size:count*resultBytes};
         const commands = device.createCommandEncoder();
-        const pass = commands.beginComputePass();
-        pass.setPipeline(compute);
-        pass.setBindGroup(0, group);
-        pass.dispatchWorkgroups(Math.ceil(count / 64));
-        pass.end();
+        function dispatchPass(pipe, resources, groups) {
+            const entries = resources.map((resource, binding) => ({binding, resource}));
+            const group = device.createBindGroup({layout:pipe.getBindGroupLayout(0), entries});
+            const pass = commands.beginComputePass();
+            pass.setPipeline(pipe);
+            pass.setBindGroup(0, group);
+            pass.dispatchWorkgroups(groups);
+            pass.end();
+        }
+        if (collect) {
+            const size = count*layout.stride*8;
+            const raw = {buffer:buffer('raw', size, GPUBufferUsage.STORAGE), size};
+            inputs.push(raw);
+            if (scratch) inputs.push({buffer:buffer('scratch', scratch, GPUBufferUsage.STORAGE), size:scratch});
+            dispatchPass(compute, inputs, job.groups);
+            dispatchPass(collect, [raw, upload(factors, 'factors'), result], Math.ceil(count/64));
+        } else dispatchPass(compute, [...inputs, result], Math.ceil(count/64));
         device.queue.submit([commands.finish()]);
     }
 
@@ -82,6 +95,10 @@ export async function openGPU() {
             const fields = new Float64Array(4 * count);
             for (let i = 0; i < count; ++i) {
                 const code = status[6 * i + 4];
+                if (code === 3) {
+                    fields.fill(NaN, 4*i, 4*i+4);
+                    continue;
+                }
                 if (code) throw new Error(code === 1 ? 'Singular Fresnel denominator.' : 'FP32 overflow.');
                 fields.set(values.subarray(6 * i, 6 * i + 4), 4 * i);
             }

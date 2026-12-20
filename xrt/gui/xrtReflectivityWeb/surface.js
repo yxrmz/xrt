@@ -26,7 +26,7 @@ export function cameraFor(camera, zoom, w, h, ratio) {
             width: Math.round(w * ratio), height: Math.round(h * ratio)};
 }
 
-export function drawGrid(canvas, frame, w, h, x, y, view) {
+export function drawGrid(canvas, frame, w, h, x, y, view, offset) {
     canvas.width = frame.width;
     canvas.height = frame.height;
     const ctx = canvas.getContext('2d');
@@ -87,7 +87,7 @@ export function drawGrid(canvas, frame, w, h, x, y, view) {
     }
     const [c, r, cols, rows] = frame.crop;
     axis(0, x, c, cols, small ? 'E (eV)' : 'Photon energy (eV)');
-    axis(1, y, r, rows, small ? 'θ (°)' : 'Grazing angle (°)');
+    axis(1, y, r, rows, offset ? 'Δθ (µrad)' : small ? 'θ (°)' : 'Grazing angle (°)');
     const side = point([nearX, farY, 0])[0] < point([farX, nearY, 0])[0]
         ? [nearX, farY] : [farX, nearY];
     const [left, base] = point([...side, 0]), top = point([...side, 1])[1];

@@ -34,6 +34,43 @@
   <form id="setup">
     <section class="sample">
       <h2>Optical system</h2>
+      <select id="family" aria-label="Optical system">
+        <option value="planar">Mirrors and multilayers</option>
+        <option value="crystal">Flat crystal</option>
+        <option value="bent">Bent crystal</option>
+        <option value="laminar">Laminar grating</option>
+        <option value="blazed">Blazed grating</option>
+        <option value="etched">Multilayer grating · etched</option>
+      </select>
+      <div id="crystalSettings" hidden>
+        <div class="row">
+          <label>Crystal<select id="crystal"></select></label>
+          <label>Reflection (hkl)<select id="hkl"></select></label>
+        </div>
+        <label>Geometry<select id="geometry">
+          <option>Bragg reflected</option><option>Laue reflected</option><option>Laue transmitted</option>
+        </select></label>
+        <label>Thickness (µm)<input id="thickness" type="number" step="any" min="0.01" max="5000" value="100" required></label>
+        <div id="bending">
+          <div class="row">
+            <label>Meridional R (m)<input id="rm" type="number" step="any" value="5" required></label>
+            <label>Sagittal R (m)<input id="rs" type="number" step="any" value="0" required></label>
+          </div>
+          <p>Use 0 for an unbent direction. Negative radii reverse the bend.</p>
+        </div>
+        <p id="spacing"></p>
+      </div>
+      <div id="gratingSettings" hidden>
+        <div class="row">
+          <label>Lines / mm<input id="density" type="number" step="any" min="1" max="100000" value="1200" required></label>
+          <label>Order<input id="order" type="number" min="-7" max="7" value="-1" required></label>
+          <label id="aspectLabel">Land fraction<select id="aspect"></select></label>
+          <label id="depthLabel">Depth (nm)<input id="depth" type="number" step="any" min="0.001" max="100000" value="15" required></label>
+          <label id="blazeLabel">Blaze angle (°)<select id="blaze"></select></label>
+          <label id="backLabel">Antiblaze (°)<select id="antiblaze"></select></label>
+        </div>
+        <p id="profile"></p>
+      </div>
       <div class="segments optics">
         <label><input type="radio" name="optic" value="mirror">Mirror</label>
         <label><input type="radio" name="optic" value="coated">Coated</label>
@@ -53,14 +90,14 @@
           <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
         </svg>
       </figure>
-      <div class="layer-grid">
+      <div class="layer-grid" id="layerHeader">
         <span>Material</span><span>ρ (g/cm³)</span><span class="stack-only">d (nm)</span>
       </div>
       <div id="layers"></div>
       <div class="row stack-only">
         <label id="pairLabel">Pairs<input id="pairs" type="number" min="1" max="1000" value="40" required></label>
         <label id="rmsLabel">Substrate RMS (nm)<input id="substrateRms" type="number" min="0" max="100" step="any" value="0" required></label>
-        <label><span id="roughTitle">Interface RMS (nm)</span><input id="roughness" type="number" min="0" max="100" step="any" value="0.2" required></label>
+        <label id="roughLabel"><span id="roughTitle">Interface RMS (nm)</span><input id="roughness" type="number" min="0" max="100" step="any" value="0.2" required></label>
       </div>
       <label class="table">Scattering factors
         <select id="table"><option>Chantler total</option><option>Chantler</option><option>Henke</option><option>BrCo</option></select>
@@ -142,8 +179,8 @@
         <div id="mapSettings" hidden>
           <label>Min (eV)<input type="number" id="emin" min="0" step="any" value="4000" required></label>
           <label>Max (eV)<input type="number" id="emax" min="0" step="any" value="15000" required></label>
-          <label>Min (°)<input type="number" id="amin" min="0" max="90" step="any" value="0.05" required></label>
-          <label>Max (°)<input type="number" id="amax" min="0" max="90" step="any" value="4" required></label>
+          <label><span id="aminTitle">Min (°)</span><input type="number" id="amin" min="0" max="90" step="any" value="0.05" required></label>
+          <label><span id="amaxTitle">Max (°)</span><input type="number" id="amax" min="0" max="90" step="any" value="4" required></label>
           <label>E points<input type="number" id="columns" min="2" max="1024" value="640" required></label>
           <label>θ points<input type="number" id="rows" min="2" max="1024" value="384" required></label>
         </div>
@@ -151,7 +188,7 @@
       </div>
     </section>
   </form>
-  <footer><span>Grazing angles are measured from the surface.</span><span id="plotHint">Drag to zoom · Double-click to reset</span></footer>
+  <footer><span id="convention">Grazing angles are measured from the surface.</span><span id="plotHint">Drag to zoom · Double-click to reset</span></footer>
 </main>
 </body>
 </html>

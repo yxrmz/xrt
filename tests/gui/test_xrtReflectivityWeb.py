@@ -5,10 +5,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
-from xrt.backends.raycing import materials as rm
+from xrt.backends.raycing import materials as rm, mywgpu
+from xrt.backends.raycing.materials import crystals, pytte_reduced
+from xrt.gui.commons.crystalscan import direction_cosines
 from xrt.gui.commons.opticalmaterials import medium
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
 
@@ -38,7 +41,24 @@ def cases():
     yield dict(stack, **dict(grid, angleStop=2.5))
 
 
-def reference(case):
+def diffraction_cases():
+    grid = dict(axis='map', start=8049., stop=8051., points=7, rows=5,
+                angleStart=-40., angleStop=60., table='Chantler total')
+    for geom in ('Bragg reflected', 'Laue reflected', 'Laue transmitted'):
+        base = dict(grid, geometry=geom, crystal='Si', hkl='111', thickness=100.)
+        yield dict(base, optic='crystal')
+        yield dict(base, optic='bent', rm=3., rs=-8.)
+    base = dict(grid, start=950., stop=1050., angleStart=2., angleStop=5.,
+                density=1200., order=-1, substrate=dict(name='Au', density=19.32))
+    yield dict(base, optic='laminar', depth=15., aspect=.5)
+    yield dict(base, optic='blazed', blaze=1.5, antiblaze=6)
+    yield dict(base, optic='etched', aspect=.3, pairs=40,
+               top=dict(name='C', density=1.7, width=3.),
+               bottom=dict(name='W', density=19.3, width=2.),
+               substrate=dict(name='Si', density=2.33))
+
+
+def reference(case, gpu=None):
     def mat(key):
         layer = case[key]
         return medium(layer['name'], str(layer['density']), case['table'])
@@ -51,7 +71,41 @@ def reference(case):
         energy, angle = case['fixed'], x
     else:
         energy, angle = x, case['fixed']
+    if case['optic'] in ('bent', 'crystal'):
+        c = getattr(crystals, case['crystal'])(
+            geom=case['geometry'], t=case['thickness']/1000,
+            hkl=tuple(map(int, case['hkl'])), table=case['table'])
+        energy = np.broadcast_to(energy, x.shape) if np.ndim(energy) == 0 else energy
+        if case['axis'] == 'energy':
+            theta = np.deg2rad(90-angle if c.geom.startswith('Laue') else angle)
+            theta = np.full_like(energy, theta)
+        else:
+            theta = c.get_Bragg_angle(energy) + angle*1e-6
+        args = (energy, *direction_cosines(c.geom, theta, 0))
+        if case['optic'] == 'crystal':
+            return np.asarray(c.get_amplitude(*args))
+        radii = dict(Ry=case['rm']*1000 or None, Rx=case['rs']*1000 or None)
+        if gpu:
+            return np.asarray(c.get_amplitude_pytte_wgpu(*args, **radii, ucl=gpu))
+        return np.asarray(c.get_amplitude_pytte_numpy(*args, **radii))
     m = mat('substrate')
+    if case['optic'] in ('laminar', 'blazed', 'etched'):
+        if case['optic'] == 'etched':
+            m = rm.MultilayerGrating(
+                substrate=m, tLayer=mat('top'), tThickness=case['top']['width']*10,
+                bLayer=mat('bottom'), bThickness=case['bottom']['width']*10,
+                nPairs=case['pairs'], preset='etched')
+            shape = dict(aspect=case['aspect'])
+        else:
+            m = rm.Grating(substrate=m, reducedSolver='8+4+4')
+            if case['optic'] == 'laminar':
+                shape = dict(aspect=case['aspect'], depth=case['depth']*1e-6)
+            else:
+                shape = dict(blaze=np.deg2rad(case['blaze']),
+                             antiblaze=np.deg2rad(case['antiblaze']))
+        return np.asarray(m.get_amplitude(
+            energy, np.sin(np.deg2rad(angle)), beamInDotG=np.cos(np.deg2rad(angle)),
+            rho=case['density'], order=case['order'], ucl=gpu, **shape))
     if case['optic'] == 'multilayer':
         m = rm.Multilayer(mat('top'), case['top']['width']*10, mat('bottom'),
                           case['bottom']['width']*10, case['pairs'], m,
@@ -84,6 +138,46 @@ for (const config of cases) {
         fields.push(...data);
     }
     results.push(fields);
+}
+console.log(JSON.stringify(results));
+"""
+
+
+class Capture(mywgpu.XRT_WGPU):
+    """Record the desktop upload and return a known field to check phases."""
+    def __init__(self):
+        self.device = SimpleNamespace(limits={
+            'max-buffer-size': 2**28, 'max-storage-buffer-binding-size': 2**27,
+            'max-compute-workgroups-per-dimension': 65535,
+            'max-compute-workgroup-storage-size': 16384})
+        self.workgroup_size, self._matrix_lanes, self.batch_size = 64, 256, 1024
+
+    def _pipeline(self, name, **constants):
+        self.kernel, self.constants = name, constants
+
+    def _dispatch(self, pipeline, inputs, size, dtype, **kwargs):
+        self.inputs = inputs
+        data = np.zeros(size, dtype)
+        if self.kernel == 'pytte_reduced':
+            data['s'] = data['p'] = .125
+        else:
+            rays = data.reshape(kwargs['groups'], -1)
+            rays[:, :-2 if self.kernel == 'grating_blazed' else -1] = .125
+        return data
+
+
+PACK = """
+import {readFile} from 'node:fs/promises';
+import {prepare} from './materials.js';
+globalThis.fetch = async url => ({ok:true, json:async () => JSON.parse(await readFile(url))});
+const catalog = JSON.parse(await readFile('data/catalog.json'));
+const cases = JSON.parse(await readFile('diffraction.json'));
+const results = [];
+for (const config of cases) {
+    const {batch, x, y} = await prepare(catalog, config);
+    const {inputs, kernel, constants, factors} = batch(0, x.length*y.length);
+    results.push({kernel, constants, factors:[...factors],
+                  inputs:inputs.map(a => [...new Float32Array(a.buffer)])});
 }
 console.log(JSON.stringify(results));
 """
@@ -142,11 +236,51 @@ class TestWebReflectivity(unittest.TestCase):
         (cls.site / 'package.json').write_text('{"type":"module"}')
 
     def test_build(self):
-        for name in ('fresnel.wgsl', 'planar.wgsl', 'multilayer.wgsl'):
+        for name in ('fresnel.wgsl', 'planar.wgsl', 'multilayer.wgsl', 'pytte_reduced.wgsl',
+                     'grating_reduced.wgsl', 'grating_blazed.wgsl', 'grating_slab.wgsl',
+                     'grating_multilayer.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
-                     'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js'):
+                     'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
+                     'diffraction.js', 'collect.wgsl'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js to pack browser rays')
+    def test_diffraction_uploads(self):
+        cases = list(diffraction_cases())
+        cases.extend(dict(c, start=999., stop=1001., angleStart=3.14,
+                          angleStop=3.15, order=1) for c in cases[-3:])
+        (self.site / 'diffraction.json').write_text(json.dumps(cases))
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=PACK, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        jobs = json.loads(result.stdout)
+        self.assertEqual(len(cases), len(jobs))
+        for case, job in zip(cases, jobs):
+            with self.subTest(optic=case['optic'], geom=case.get('geometry')):
+                factors = np.asarray(job['factors'], float).view(np.complex128)
+                if case['optic'] == 'crystal':
+                    # The zero-gradient limit must reproduce the analytical
+                    # phase as well as intensity, including Laue diffraction.
+                    rays = np.asarray(job['inputs'][0]).reshape(-1, 10)
+                    d0, cb, ch = rays[:, :6].copy().view(np.complex128).T
+                    actual = pytte_reduced.numpy(
+                        d0, rays[:, 6], cb, ch, rays[:, 7], case['thickness'],
+                        **job['constants'])
+                    np.testing.assert_allclose(np.asarray(actual)*factors, reference(case),
+                                               atol=5e-6, rtol=0)
+                    continue
+                capture = Capture()
+                expected = reference(case, capture)
+                self.assertEqual(job['kernel'], capture.kernel)
+                self.assertEqual(job['constants'], capture.constants)
+                self.assertEqual(len(job['inputs']), len(capture.inputs))
+                for actual, ref in zip(job['inputs'], capture.inputs):
+                    np.testing.assert_allclose(actual, ref.view(np.float32).ravel(),
+                                               atol=2e-7, rtol=2e-6)
+                if case['optic'] != 'bent':
+                    factors = factors.conj()
+                np.testing.assert_allclose(.125*factors, expected[0], atol=2e-7)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the surface renderer')
     def test_surface(self):

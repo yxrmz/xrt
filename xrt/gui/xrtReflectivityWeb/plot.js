@@ -23,9 +23,9 @@ export function chart(ui) {
     const canvas = ui('plot'), ctx = canvas.getContext('2d');
     const style = getComputedStyle(canvas);
     const keys = ['s', 'p', 'mean'];
-    let x, fields, data, phase, log, angle, lo, hi, cursor, drag, bounds, active;
+    let x, fields, data, phase, log, angle, offset, transmit, lo, hi, cursor, drag, bounds, active;
     function setScan(result, config) {
-        ({x, fields} = result);
+        ({x, fields, offset, transmit} = result);
         angle = config.axis === 'angle';
         lo = 0;
         hi = x.length - 1;
@@ -36,7 +36,8 @@ export function chart(ui) {
         phase = document.querySelector('[name=quantity]:checked').value === 'phase';
         log = !phase && ui('log').checked;
         ui('log').disabled = ui('mean').disabled = phase;
-        ui('title').textContent = phase ? 'Reflection phase' : 'Reflectivity';
+        ui('title').textContent = transmit ? (phase ? 'Transmission phase' : 'Transmittance') :
+            phase ? 'Reflection phase' : 'Reflectivity';
         active = keys.filter(k => ui(k).checked && (!phase || k !== 'mean'));
         if (!active.length) {
             ui('s').checked = true;
@@ -46,7 +47,8 @@ export function chart(ui) {
         data = channels(fields, phase);
         cursor = lo;
         for (let i = lo + 1; i <= hi; ++i) {
-            if (data[active[0]][i] > data[active[0]][cursor]) cursor = i;
+            if (!Number.isFinite(data[active[0]][cursor]) ||
+                data[active[0]][i] > data[active[0]][cursor]) cursor = i;
         }
         draw();
     }
@@ -69,6 +71,7 @@ export function chart(ui) {
         for (const key of active) {
             for (let i = lo; i <= hi; ++i) {
                 const v = data[key][i];
+                if (!Number.isFinite(v)) continue;
                 if (v > 0) min = Math.min(min, v);
                 max = Math.max(max, v);
             }
@@ -106,11 +109,12 @@ export function chart(ui) {
         line(left, bottom, right, bottom, '#95adbc');
         ctx.textAlign = 'center';
         ctx.font = '13px "Segoe UI", sans-serif';
-        ctx.fillText(angle ? 'Grazing angle (°)' : 'Photon energy (eV)', (left + right) / 2, h - 10);
+        ctx.fillText(angle ? (offset ? 'Bragg offset Δθ (µrad)' : 'Grazing angle (°)') :
+            'Photon energy (eV)', (left + right) / 2, h - 10);
         ctx.save();
         ctx.translate(13, (top + bottom) / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText(phase ? 'Phase (°)' : 'Reflectivity', 0, 0);
+        ctx.fillText(phase ? 'Phase (°)' : transmit ? 'Transmittance' : 'Reflectivity', 0, 0);
         ctx.restore();
         ctx.save();
         ctx.beginPath();
@@ -122,7 +126,9 @@ export function chart(ui) {
             ctx.setLineDash(key === 'p' && active.length > 1 ? [6, 4] : []);
             ctx.beginPath();
             for (let i = lo; i <= hi; ++i) {
-                if (i === lo || (phase && Math.abs(data[key][i] - data[key][i - 1]) > 180))
+                if (!Number.isFinite(data[key][i])) continue;
+                if (i === lo || !Number.isFinite(data[key][i-1]) ||
+                    (phase && Math.abs(data[key][i] - data[key][i - 1]) > 180))
                     ctx.moveTo(xp(i), py(key, i));
                 else ctx.lineTo(xp(i), py(key, i));
             }
@@ -135,12 +141,16 @@ export function chart(ui) {
             ctx.fillRect(xp(drag), top, xp(cursor) - xp(drag), bottom - top);
         }
         ctx.restore();
-        ui('position').textContent = (+x[cursor].toPrecision(8)) + (angle ? '°' : ' eV');
+        ui('position').textContent = (+x[cursor].toPrecision(8)) + (angle ? (offset ? ' µrad' : '°') : ' eV');
         for (const key of keys) {
             const value = ui(key + 'Value');
             value.textContent = '';
             if (!active.includes(key)) continue;
             const v = data[key][cursor];
+            if (!Number.isFinite(v)) {
+                value.textContent = 'Unconverged';
+                continue;
+            }
             value.textContent = (key === 'mean' ? 'avg' : key) + '  ' +
                 (phase ? v.toFixed(3) + '°' : v.toPrecision(5));
             ctx.beginPath();

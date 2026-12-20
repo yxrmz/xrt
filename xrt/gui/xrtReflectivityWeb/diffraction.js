@@ -1,0 +1,258 @@
+// Desktop solver input layouts follow raycing/mywgpu.py. Keep grazing
+// differences, material properties and origin phases in FP64 until upload.
+import {scattering, material, readAsset, multiply, divide, root, exponential} from './materials.js';
+
+const pi = Math.PI;
+const scale = ([x, y], s) => [s*x, s*y];
+const floats = n => new Float32Array(n);
+
+export async function diffraction(catalog, cfg, energies, angles) {
+    const prepare = ['crystal', 'bent'].includes(cfg.optic) ? crystal : grating;
+    const {columns, allocate} = await prepare(catalog, cfg, energies);
+    return (first, count) => {
+        const factors = floats(2*count);
+        const {write, ...job} = allocate(count);
+        for (let j = 0; j < count; ++j) {
+            const i = first + j;
+            const angle = angles[Math.floor(i / columns.length)];
+            factors.set(write(j, columns[i % columns.length], angle), 2*j);
+        }
+        return {...job, count, factors};
+    };
+}
+
+// pyTTE_x.deformation.anisotropic_plate_fixed_shape. Both curvatures
+// determine the torque axes, so their strain fields cannot be added.
+function strain(S, rm, rs) {
+    const x = rm ? 1e-6/rm : 0, y = rs ? 1e-6/rs : 0;
+    const sum = y+x, diff = y-x;
+    const [a, b] = S[0], d = S[1][1], [u, v] = S[5], w = S[5][5];
+    let alpha = 0;
+    if ([u, v, d-a, a+d-2*b-w].some(n => Math.abs(n) >= Number.EPSILON)) {
+        const A = w*(a+d+2*b) - (u+v)**2;
+        const B = 2*(v*(b+a)-u*(b+d));
+        const C = w*(d-a) + u*u-v*v;
+        const D = 2*(v*(b-a)+u*(b-d));
+        alpha = .5*Math.atan2(D*sum-B*diff, A*diff-C*sum);
+    }
+    // Match the desktop call to inplane_rotation(alpha), which accepts
+    // degrees. The torque and displacement formulas use alpha in radians.
+    const c = Math.cos(alpha*pi/180), s = Math.sin(alpha*pi/180);
+    const rotation = [
+        [c*c,s*s,0,0,0,-s*c], [s*s,c*c,0,0,0,s*c], [0,0,1,0,0,0],
+        [0,0,0,c,s,0], [0,0,0,-s,c,0]
+    ];
+    const dot = (a, b) => a.reduce((sum, v, i) => sum + v*b[i], 0);
+    const [m, n] = rotation.slice(0, 2).map(row => {
+        const column = S.map(r => dot(r, row));
+        return rotation.map(r => dot(r, column));
+    });
+    const denom = 2*(m[0]*n[1]-m[1]**2);
+    const delta = diff*Math.cos(2*alpha);
+    const mx = ((m[1]-n[1])*sum + (m[1]+n[1])*delta)/denom;
+    const my = ((m[1]-m[0])*sum - (m[1]+m[0])*delta)/denom;
+    const coeff = i => m[i]*mx + n[i]*my;
+    return [coeff(2), coeff(4)*Math.cos(alpha)-coeff(3)*Math.sin(alpha), x];
+}
+
+async function crystal(catalog, cfg, energies) {
+    const cut = catalog.crystals[cfg.crystal][cfg.hkl];
+    const scatter = await scattering(cfg.table, cut.symbol);
+    const laue = cfg.geometry.startsWith('Laue');
+    const transmitted = cfg.geometry.endsWith('transmitted');
+    const flat = cfg.optic === 'crystal';
+    const [c1, c2, invR] = flat ? [0,0,0] : strain(cut[laue ? 'Laue' : 'Bragg'], cfg.rm, cfg.rs);
+    const thickness = cfg.thickness; // micrometres
+    const params = Float32Array.of(thickness, ...catalog.coefficients);
+    const h = 2*pi/cut.d;
+    const sum = [...cfg.hkl].reduce((total, i) => total + Number(i), 0);
+    const phase = sum*pi/2;
+    const columns = Array.from(energies, energy => {
+        const wavelength = catalog.ch/energy, k = 2*pi/wavelength;
+        const sinB = wavelength/(2*cut.d);
+        if (sinB >= 1) throw new Error('Energy below the Bragg cutoff for this reflection.');
+        const [f1, f2] = scatter(energy);
+        // CrystalDiamond.get_structure_factor and Crystal.get_F_chi.
+        const unit = 4*cut.chi*wavelength**2;
+        const chi0 = scale([cut.z+f1, -f2], 2*unit);
+        const f = scale([cut.f0+f1, -f2], unit);
+        const ch = multiply(f, [1+Math.cos(phase), -Math.sin(phase)]);
+        const cb = multiply(f, [1+Math.cos(phase), Math.sin(phase)]);
+        return {k, sinB, thetaB: Math.asin(sinB), chi0, ch, cb};
+    });
+    function allocate(count) {
+        const rays = floats(10*count);
+        function write(j, {k, sinB, thetaB, chi0, ch, cb}, angle) {
+            // Rocking curves and maps follow the Bragg angle of each column.
+            const theta = cfg.axis === 'energy' ? (laue ? 90-angle : angle)*pi/180
+                                                : thetaB + angle*1e-6;
+            if (!(theta > 0 && theta < pi/2)) throw new Error('Crystal angle outside (0°, 90°).');
+            const sin = Math.sin(theta), cos = Math.cos(theta);
+            const incident = laue ? -cos : -sin;
+            const outgoing = laue ? -cos : sin;
+            const g0 = scale(chi0, -5000*k/incident);
+            const hgh = 1e4*h/outgoing;
+            const d0 = scale(g0, laue ? 0 : 2);
+            d0[0] += hgh*(sin-sinB);
+            // Symmetric-cut form of Crystal._get_amplitude_pytte_reduced.
+            const gradient = hgh*(laue ? -cos*c2 : sin*c1 - invR*cos*cos/sin);
+            const rear = d0[0] - gradient*thickness;
+            const reduce = d => {
+                if (!gradient) return 0;
+                const a = (d*d - d0[1]**2)/(4*gradient);
+                return a - 2*pi*Math.round(a/(2*pi));
+            };
+            const phases = [reduce(d0[0]), reduce(rear)];
+            rays.set([...d0, ...scale(cb, -5000*k/incident), ...scale(ch, 5000*k/outgoing),
+                      gradient, 1-2*sinB*sinB, ...(laue ? phases : phases.reverse())], 10*j);
+            if (!laue) return [1, 0];
+            // Restore the removed trace. The flat Laue diffracted field in
+            // Crystal.get_amplitude uses a different overall phase from TT.
+            return exponential([-thickness*g0[1], thickness*(g0[0] - (d0[0]+rear)/4)
+                                - (flat && !transmitted ? pi/2 : 0)]);
+        }
+        return {write, kernel:'pytte_reduced', inputs:[rays, params],
+                constants:{laue, transmitted}, groups:Math.ceil(count/64),
+                layout:{stride:3, s:0, p:1, flag:2, grating:false}};
+    }
+    return {columns, allocate};
+}
+
+async function grating(catalog, cfg, energies) {
+    const {optic, order, density, aspect, blaze} = cfg;
+    const etched = optic === 'etched', blazed = optic === 'blazed';
+    const shape = blazed ? `${blaze}-${cfg.antiblaze}` : aspect;
+    const geometry = await (await readAsset(`data/${optic}-${shape}.json`)).json();
+    const table = Float32Array.from(geometry.table);
+    const media = etched ? [cfg.substrate, cfg.bottom, cfg.top] : [cfg.substrate];
+    const indices = await Promise.all(media.map(m => material(catalog, cfg.table, m)));
+    const columns = Array.from(energies, energy => {
+        const k = energy/catalog.chbar;
+        const chi = indices.map(index => {
+            const [dr, di] = index(energy);
+            return [2*dr + dr*dr - di*di, -2*di*(1+dr)];
+        });
+        const step = 2*pi*1e-7*density/k;
+        return {k, chi, step};
+    });
+    function allocate(count) {
+        const solver = {laminar, blazed:blazeProfile, etched:stack}[optic];
+        const {pack, ...job} = solver(count, cfg, catalog.gratings, geometry, table);
+        function write(j, {k, chi, step}, angle) {
+            const z = Math.sin(angle*pi/180), t = Math.cos(angle*pi/180);
+            const shift = order*step;
+            const beta = Math.sqrt(Math.max(0, z*z - shift*(2*t + shift)));
+            // Positive orders use the mirrored reduced basis. Evanescent
+            // exits have zero flux and never divide by beta at the cutoff.
+            const signed = !etched && order > 0 ? -step : step;
+            pack(j, z, t, signed, k, chi, beta);
+            if (!beta) return [0, 0];
+            let phase = pi*aspect*order;
+            if (blazed) phase = pi*(geometry.height*(z+beta) - geometry.a*shift)/step;
+            if (etched) phase -= k*10*(cfg.top.width+cfg.bottom.width)*cfg.pairs*(z+beta);
+            return scale([Math.cos(phase), Math.sin(phase)], Math.sqrt(beta/z));
+        }
+        return {write, ...job, groups:count};
+    }
+    return {columns, allocate};
+}
+
+function matrix(n) {
+    return {n, first_pol:0, pol_count:2, workgroup_size_x:Math.min(n*n, 256)};
+}
+
+function laminar(count, cfg, {physical, auxiliary, truncation}, geometry, table) {
+    const n = physical + auxiliary, modes = 2*truncation+1;
+    const workspace = 6*n*n + physical + auxiliary**2 + 16 + Math.max(8*n, modes);
+    const rays = floats(count*24), b2 = floats(count*modes);
+    const s = Math.abs(cfg.order);
+    function pack(j, z, t, step, k, [chi]) {
+        rays.set([z, t, step, z*z+chi[0]*cfg.aspect, ...chi, ...chi, 0, 0,
+                  k*cfg.depth*10], 24*j);
+        for (let m = -truncation; m <= truncation; m++) {
+            b2[j*modes+m+truncation] = z*z - m*step*(2*t + m*step);
+        }
+    }
+    return {pack, kernel:'grating_reduced', inputs:[rays, table, b2], scratch:8,
+            constants:{...matrix(n), physical, modes, workspace, compact:false,
+                       half_space:false, layer_count:1},
+            layout:{stride:2*physical+1, s, p:s+physical, flag:2*physical, grating:true}};
+}
+
+function sinc(x) {
+    return x === 0 ? 1 : Math.sin(pi*x)/(pi*x);
+}
+
+function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
+    const n = projected.length, packed = n*(2*n+1);
+    const workspace = 2*packed + 16*n + 16;
+    const media = floats(6*count), diagonal = floats(2*n*count), weights = floats(4*n*count);
+    const sums = new Float64Array(4*n);
+    function pack(j, z, t, step, k, [chi], beta) {
+        media.set(chi, j*6);
+        for (let i = 0; i < n; i++) {
+            const shift = step*projected[i];
+            diagonal.set([t+shift, z*z - shift*(2*t+shift)], 2*(j*n+i));
+        }
+        sums.fill(0);
+        // Project both facets in FP64 before rounding the incident wave
+        // and the outgoing Green identity weights (grating_blazed.py).
+        for (const exit of [false, true]) {
+            if (exit && !beta) continue;
+            const order = exit ? Math.abs(cfg.order) : 0;
+            const turns = height*(exit ? beta : z)/Math.abs(step);
+            const base = exit ? 2*n : 0;
+            for (let row = 0; row < basis.length; ++row) {
+                const m = row - sizes.truncation;
+                const q = Math.sign(step)*(exit ? -order-m : m);
+                const back = sinc(turns - a*q);
+                const front = sinc(turns + (1-a)*q)*(q%2 ? -1 : 1);
+                const f = a*back+(1-a)*front, slope = height*(front-back);
+                const v = (exit ? beta : -z)*f - (t-order*step)*slope;
+                const x = exit ? v/(2*beta) : f, y = exit ? f/(2*beta) : v;
+                for (let i = 0; i < n; ++i) {
+                    sums[base+2*i] += x*basis[row][i];
+                    sums[base+2*i+1] += y*basis[row][i];
+                }
+            }
+        }
+        weights.set(sums, 4*n*j);
+    }
+    return {pack, kernel:'grating_blazed', inputs:[media, table, diagonal, weights],
+            scratch:16*n*n*count, constants:{...matrix(n), workspace, compact:false,
+                                             coated:false, orders:1},
+            layout:{stride:4, s:0, p:1, flag:2, grating:true}};
+}
+
+function stack(count, cfg, {stack:center}, geometry, table) {
+    const n = 2*center+1, workspace = 6*n*n+3*n;
+    const params = floats(4*count), waves = floats(4*n*count);
+    const media = floats(8*count), boundary = floats(4*n*count);
+    // Bottom-to-top cell, terminated with the repeat count. Each layer
+    // has a float width in Å and three uints (land, groove, repeats).
+    const plan = new Uint32Array([0, 2, 0, 0, 0, 3, 0, cfg.pairs]);
+    const widths = new Float32Array(plan.buffer);
+    widths[0] = 10*cfg.bottom.width;
+    widths[4] = 10*cfg.top.width;
+    function pack(j, z, t, step, k, chi) {
+        const ref = Math.max(z, .5*Math.sqrt(Math.max(...chi.map(c => Math.hypot(...c)))));
+        const [r, im] = chi[0];
+        params.set([z, k, ref, 0], 4*j);
+        media.set([0, 0, ...chi.flat()], 8*j);
+        for (let i = 0; i < n; i++) {
+            const shift = (i-center)*step;
+            const delta = -shift*(2*t+shift), b2 = z*z+delta;
+            waves.set([t+shift, delta, b2, -delta/(z+Math.sqrt(Math.max(b2, 0)))], 4*(j*n+i));
+            const q = root([b2+r, im]);
+            for (let pol = 0; pol < 2; ++pol) {
+                const [x, y] = pol ? divide(q, [1+r, im]) : q;
+                boundary.set(divide([ref-x, -y], [ref+x, y]), 2*((2*j+pol)*n+i));
+            }
+        }
+    }
+    const s = center+cfg.order;
+    return {pack, kernel:'grating_multilayer', inputs:[params, waves, boundary, table, media, plan],
+            scratch:32*n*n*count, constants:{...matrix(n), center, transmit:false,
+                track_exit:false, workspace, spill:true},
+            layout:{stride:2*n+1, s, p:n+s, flag:2*n, grating:true}};
+}
