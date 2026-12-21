@@ -12,7 +12,7 @@ export async function openGPU() {
     device.lost.then(() => { lost = true; });
 
     async function shader(name) {
-        const parts = ['grating_multilayer','zone_plate'].includes(name) ? ['grating_slab', name] :
+        const parts = ['grating_multilayer','zone_plate'].includes(name) ? ['grating_slab', 'grating_binary', name] :
             name === 'bragg_transmit' ? ['pytte_reduced', name] :
             name.startsWith('grating_') || name === 'pytte_reduced' ? [name] : ['fresnel', name];
         const source = await Promise.all(parts.map(async shader =>

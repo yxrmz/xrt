@@ -97,7 +97,7 @@ class XRT_WGPU:
                 path = Path(__file__).with_name('wgpu')
                 sources = [name]
                 if name in ('zone_plate', 'grating_multilayer'):
-                    sources.insert(0, 'grating_slab')
+                    sources = ['grating_slab', 'grating_binary', name]
                 elif name in ('planar', 'multilayer'):
                     sources.insert(0, 'fresnel')
                 code = '\n'.join((path / (s + '.wgsl')).read_text(encoding='utf-8')

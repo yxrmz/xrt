@@ -451,14 +451,15 @@ class TestWebReflectivity(unittest.TestCase):
     def test_build(self):
         for name in ('fresnel.wgsl', 'planar.wgsl', 'multilayer.wgsl', 'pytte_reduced.wgsl',
                      'grating_reduced.wgsl', 'grating_blazed.wgsl', 'grating_slab.wgsl',
-                     'zone_plate.wgsl', 'grating_multilayer.wgsl'):
+                     'grating_binary.wgsl', 'zone_plate.wgsl', 'grating_multilayer.wgsl',
+                     'field_slab.wgsl', 'field_synthesis.wgsl', 'field_tree.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
-                     'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js'):
+                     'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for field reconstruction')
@@ -491,11 +492,34 @@ import {fieldMap} from './field.js';
 globalThis.fetch = async url => ({ok:true, json:async()=>JSON.parse(await readFile(url))});
 const cat = JSON.parse(await readFile('data/catalog.json'));
 const settings = {samples:64, orders:8, periods:2, kind:'Amplitude'};
+function regionAt(field,z,x=.5) {
+    const hits = field.regions.filter(r=>r.lo<=z && z<r.hi && r.left<=x && x<r.right);
+    assert.equal(hits.length,1);
+    const {name,role,pair} = hits[0];
+    return [name,role,pair];
+}
 for (const [cfg,tm,power] of PROBES) {
     const limits = cfg.thickness ? [50,70] : [-20,0];
     const flux = await fieldMap(cat,cfg,.22,{...settings,tm,limits,kind:'Normal flux'});
     const expected = Math.sin(.22*Math.PI/180)*power;
     assert.ok(flux.values.every(v => Math.abs(v-expected)<1e-10));
+    assert.equal(regionAt(flux,limits[0]+1)[1],'vacuum');
+    if (cfg.top) {
+        const rear = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[24,205]});
+        assert.deepEqual(regionAt(rear,24),['W','bottom',5]);
+        if (cfg.thickness) {
+            assert.equal(regionAt(rear,25)[1],'substrate');
+            assert.equal(regionAt(rear,38)[1],'vacuum');
+        } else {
+            assert.deepEqual(regionAt(rear,105),['C','top',22]);
+            assert.deepEqual(regionAt(rear,200),['Si','substrate',undefined]);
+        }
+    }
+    const stack = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[0,12]});
+    const detail = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[4,8]});
+    assert.equal(detail.values.length,64);
+    for (let i=0; i<64; i+=3)
+        assert.ok(Math.abs(stack.values[21+i/3]-detail.values[i])<1e-10);
 }
 const values = [];
 for (const cfg of CONFIGS) {
@@ -505,11 +529,46 @@ for (const cfg of CONFIGS) {
         assert.equal(f.values.length,64*256);
         values.push([f.values[7*256+41],f.values[29*256+181],f.values[58*256+90]]);
         if (!cfg.crystal) assert.equal(f.periods,2);
+        if (cfg.preset==='checkerboard') {
+            assert.deepEqual(regionAt(f,7,.2),['W','bottom',1]);
+            assert.deepEqual(regionAt(f,7,.8),['C','top',2]);
+        }
+        if (cfg.preset==='coated') {
+            assert.deepEqual(regionAt(f,11,.2),['W','bottom',1]);
+            assert.deepEqual(regionAt(f,11,.8),['C','top',3]);
+        }
+        if (cfg.preset==='etched') assert.equal(regionAt(f,10,.2)[1],'vacuum');
+        if (cfg.zone || cfg.preset) {
+            assert.equal(regionAt(f,-1)[1],'vacuum');
+            assert.equal(regionAt(f,f.hi-1)[1],cfg.base>0 ? 'vacuum':'substrate');
+            if (cfg.base>0) assert.equal(f.regions.at(-2).role,'substrate');
+        }
+        // At 3x zoom every third centre coincides with a full-view sample.
+        const limits = [f.lo+(f.hi-f.lo)/3,f.hi-(f.hi-f.lo)/3];
+        const xRange = [1/3,2/3];
+        const zoom = await fieldMap(cat,cfg,x,{...settings,tm,limits,xRange});
+        assert.equal(zoom.values.length,f.values.length);
+        assert.deepEqual(zoom.xRange,xRange);
+        for (let i=0; i<64; i+=3) for (let j=0; j<256; j+=3) {
+            const a = f.values[(21+i/3)*256+85+j/3], b = zoom.values[i*256+j];
+            assert.ok(Math.abs(a-b)<1e-7,[cfg.optic,i,j,a,b].join(' '));
+        }
     }
 }
 const plate = CONFIGS.at(-1);
+for (const cfg of CONFIGS) {
+    if (cfg.crystal || globalThis.navigator?.gpu) continue;
+    const angle = cfg.zone ? 90 : 2;
+    const fallback = await fieldMap(cat,cfg,angle,{...settings,backend:'auto'});
+    const cpu = await fieldMap(cat,cfg,angle,{...settings,backend:'cpu'});
+    assert.deepEqual(fallback.values,cpu.values);
+    assert.match(fallback.note,/WebGPU unavailable/);
+    for (const backend of ['gpu','resident'])
+        await assert.rejects(fieldMap(cat,cfg,angle,{...settings,backend}),/WebGPU unavailable/);
+}
 await assert.rejects(fieldMap(cat,plate,90,{...settings,orders:0}),/orders/);
 await assert.rejects(fieldMap(cat,plate,90,{...settings,limits:[3,2]}),/depth/);
+await assert.rejects(fieldMap(cat,plate,90,{...settings,xRange:[1,3]}),/lateral/);
 console.log(JSON.stringify(values));
 """.replace('PROBES', json.dumps(probes)).replace('CONFIGS', json.dumps(configs))
         result = subprocess.run(['node', '--input-type=module'], cwd=self.site,

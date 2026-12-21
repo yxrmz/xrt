@@ -1,5 +1,7 @@
 import {stackProfile} from './gratingStack.js';
 
+export const materialColors = {top:'#219a93', bottom:'#365c82', substrate:'#9dabb9', zone:'#bd8421'};
+
 // Cross sections are schematic. The arrows select the incident beam (orange),
 // the requested exit (orange) and the reciprocal lattice vector H (blue).
 const rad = Math.PI / 180;

@@ -11,7 +11,7 @@ function limits(input) {
 
 export function fieldPanel(ui,run) {
     const panel = ui('fieldPanel'), fixed = ui('fixedSlider'), probe = ui('probe');
-    const paint = fieldPlot(ui);
+    const plot = fieldPlot(ui,request);
     let cfg, axis, worker, active, pending, range, fixedUnit, rangeKey;
     let scanning = false, nextFixed;
     for (const name of names) ui('fieldColors').add(new Option(name,name));
@@ -45,12 +45,12 @@ export function fieldPanel(ui,run) {
                 if (!active.cancelled) {
                     if (data.error) fail(data.error);
                     else {
-                        paint(data);
+                        plot.paint(data);
                         ui('fieldError').hidden = true;
                         ui('fieldPosition').textContent = data.position;
                         ui('fieldNote').textContent = data.note;
                         const ms = Math.round(performance.now()-active.start);
-                        ui('fieldTime').textContent = `CPU FP64 · ${ms} ms${pending ? ' · updating' : ''}`;
+                        ui('fieldTime').textContent = `${data.backend ?? 'CPU FP64'} · ${ms} ms${pending ? ' · updating' : ''}`;
                     }
                 }
                 active = null;
@@ -72,10 +72,12 @@ export function fieldPanel(ui,run) {
         if (panel.hidden || !cfg) return;
         ui('fieldTime').textContent = 'Computing…';
         const options = {tm:ui('fieldPol').value==='p',kind:ui('fieldKind').value,
+            backend:ui('fieldBackend').value,
             samples:+ui('fieldSamples').value,orders:+ui('fieldOrders').value,
             periods:+ui('fieldPeriods').value,radius:+ui('fieldRadius').value};
         try {
-            options.limits = limits(ui('fieldDepth').value);
+            if (plot.view) Object.assign(options,plot.view);
+            else options.limits = limits(ui('fieldDepth').value);
             send({cfg,x:axis[probe.valueAsNumber],options,start:performance.now()});
         } catch (error) {
             if (active) active.cancelled = true;
@@ -148,6 +150,8 @@ export function fieldPanel(ui,run) {
     ui('sliderRange').onchange = () => { if (cfg) configureRange(); };
     panel.onchange = event => {
         if (['fieldColors','fieldEdges','sliderRange','fieldLive'].includes(event.target.id)) return;
+        if (['fieldDepth','fieldPeriods'].includes(event.target.id))
+            plot.clear(event.target.id==='fieldDepth');
         if (active) cancel();
         if (event.target.id==='fieldKind') ui('fieldColors').value =
             ui('fieldKind').value==='Phase' ? 'twilight' : 'inferno';
@@ -162,6 +166,7 @@ export function fieldPanel(ui,run) {
     return {
         request, visibility,
         clear() {
+            plot.clear();
             scanning = false;
             nextFixed = cfg = pending = null;
             if (active) cancel();
@@ -181,6 +186,7 @@ export function fieldPanel(ui,run) {
             visibility();
             if (!sliding && !panel.hidden) configureRange();
             ui('ordersLabel').hidden = ui('periodsLabel').hidden = cfg.order==null;
+            ui('fieldBackendLabel').hidden = cfg.order==null;
             ui('radiusLabel').hidden = !cfg.whole || cfg.axis==='radius';
             ui('fieldEdges').parentElement.hidden = Boolean(cfg.crystal);
             request();

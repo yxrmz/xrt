@@ -73,7 +73,7 @@ a sample. The vertical slider changes the fixed energy or grazing angle
 and recalculates the spectrum. Change its range under **Settings**.
 Clear **Live** to calculate on slider release. Dragging the curve still zooms.
 
-The field runs locally in a separate JavaScript FP64 worker. The timer
+The field runs locally in a separate worker. The timer
 above the map includes the wait for the worker and canvas drawing. The
 spectrum keeps its selected backend. During a drag only the latest pending
 position is retained. The map shows the energy and grazing angle of the
@@ -81,8 +81,22 @@ displayed result, which can trail the slider on slower devices.
 
 Choose s or p and amplitude, intensity, phase (radians), absorption per nm
 or normal flux. Fields are relative to unit incident electric amplitude.
-Depth increases into the sample from zero in nm. Enter two comma-separated
-limits to zoom in depth. Hover or touch the image for a numerical value.
+Depth increases into the sample from zero in nm. Hover or touch the
+image for a numerical value.
+
+Scroll over the field to zoom around the pointer or drag a rectangle to
+select a region. Drag straight up or down to select just a depth band.
+For a laterally uniform field, every selection is a depth band. The
+solver recalculates the selected region with the configured sample count.
+Moving either probe slider keeps the zoom. Double-click the field or
+choose **Reset zoom** to restore the original view. To set exact depth
+limits, enter two comma-separated values under **Settings**.
+
+**Interfaces** shows a material strip beside planar fields and labels
+inside patterned regions where space permits. Colors match the optic
+sketch. Hover or touch a sample to identify vacuum, the substrate or the
+layer even when labels are hidden. Pairs are numbered from 1 at the top
+of each stack, independently on the land and in the groove.
 
 - Planar fields use smooth interfaces and omit interface RMS. A plate
   opens near the entrance. Extend the depth range to see the back face.
@@ -97,6 +111,45 @@ limits to zoom in depth. Hover or touch the image for a numerical value.
   Increasing **Periods** repeats the same cell. For whole-plate spectra,
   choose the illuminated local radius in **Settings**. The centre has
   no finite local period.
+
+For gratings and zone plates, **Settings → Field backend** controls the field
+independently of the spectrum. **Auto** selects **WebGPU FP32** and
+reports a CPU retry if the GPU fails or cannot fit the requested map.
+Selecting a specific backend surfaces errors directly.
+
+- **WebGPU FP32** uploads geometry, material properties and boundary data.
+  A binary tree combines neighboring scattering matrices, then propagates
+  the incident waves back down the tree. Sample planes split uniform
+  slices without moving any physical interfaces. Identical slices share
+  one scattering calculation per map, including repeated sections of
+  multilayer stacks and uniform zone plate supports. All intermediate
+  matrices, wave amplitudes and Fourier coefficients stay on the GPU.
+  Only the scalar map and solver status return to the worker for plotting
+  and inspection. The first field at a new order count can take longer
+  while the browser compiles the compute pipelines.
+- **WebGPU + FP64** uses the GPU for slice scattering and Fourier synthesis.
+  JavaScript FP64 handles the operators, layer joins and depth propagation.
+- **CPU FP64** is the reference. Check optically deep grooves and long
+  propagation phases here. Phase near a field zero is particularly sensitive.
+
+The GPU checks for singular solves and inconsistent boundary waves.
+To assess convergence of the physical model, increase **Orders ±** and
+**Samples** separately. Only blazed gratings refine the staircase geometry
+with **Samples**. Laminar and multilayer gratings and zone plates have exact
+layer boundaries, so increasing **Samples** refines the plotted grid.
+Agreement between backends alone cannot establish that the Fourier
+truncation resolves the field.
+
+To compare all three field backends in Chrome with Playwright available to
+Node.js, serve the local build and run the optional benchmark from the
+repository root. It checks both polarizations at and around the first
+cutoff, including all three multilayer presets and zone plates with and
+without a support. It measures relative RMS changes on refinement and
+reports warm median calculation times without UI rendering.
+
+```sh
+node tests/gui/benchmark_field_maps.cjs http://127.0.0.1:8765/
+```
 
 ### Mirrors and plates
 

@@ -3,7 +3,7 @@ import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {fieldPanel} from './fieldPanel.js';
 import {heatmap} from './map.js';
-import {crystalSketch, gratingSketch, zoneSketch, plateSketch} from './diagrams.js';
+import {crystalSketch, gratingSketch, zoneSketch, plateSketch, materialColors as colors} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
@@ -29,7 +29,6 @@ const cell = () => catalog.crystals[ui('crystal').value];
 const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
-const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9', zone:'#bd8421'};
 let catalog, revision = 0, config, timer, result, runtimeTimer, percent, sliding;
 
 function addLayer(key, name, width) {

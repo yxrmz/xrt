@@ -8,13 +8,36 @@ const plus = ([a,b],[x,y]) => [a+x,b+y];
 const minus = ([a,b],[x,y]) => [a-x,b-y];
 const wave = ([x,y],d) => exponential([-d*y,d*x]);
 
-export function grid({limits,samples}, height, margin) {
+export function grid({limits,samples,xRange,periods}, height, margin) {
     const [lo,hi] = limits ?? [-margin,height+margin];
     if (!(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo))
         throw new Error('Enter increasing depth limits in nm.');
     const dz = (hi-lo)/samples;
     const z = Float64Array.from({length:samples},(_,i) => lo+(i+.5)*dz);
-    return {z,lo,hi,dz,edges:[],width:0};
+    return {z,lo,hi,dz,edges:[],width:0,xRange:xRange ?? [0,periods ?? 1]};
+}
+
+// Collect the actual material boundaries used for this field. Each column
+// starts its own pair count at its surface. A face in the other column
+// may split a layer into several computational slices.
+export function materialRegions(field,cfg) {
+    const last = new Map();
+    field.regions = [];
+    return (role,lo,hi,left=0,right=1) => {
+        if (hi<=lo || lo>=field.hi) return;
+        const prev = last.get(left);
+        if (prev && prev.right===right && prev.role===role && prev.hi===lo) {
+            if (prev.hi<=field.lo && hi>field.lo) field.regions.push(prev);
+            prev.hi = hi;
+            return;
+        }
+        const name = role==='vacuum' ? 'Vacuum' : cfg[role].name;
+        const region = {left,right,lo,hi,role,name};
+        if (cfg.top && (role==='top' || role==='bottom'))
+            region.pair = (prev?.pair ?? 0)+(role==='top' ? 1 : 0);
+        last.set(left,region);
+        if (hi>field.lo) field.regions.push(region);
+    };
 }
 
 export function quantity({kind,tm,k}, [a,b], [c,d], [x,y], eps) {
@@ -29,13 +52,14 @@ async function planar(catalog,cfg,probe) {
     const {energy,angle,tm,k} = probe;
     const s = Math.sin(angle), c = Math.cos(angle);
     const stack = Boolean(cfg.bottom), plate = cfg.geometry === 'transmitted';
-    const medium = async m => {
+    const medium = async role => {
+        const m = cfg[role];
         const offset = m ? (await material(catalog,cfg.table,m))(energy) : zero;
         const chi = susceptibility(offset), eps = plus(one,chi);
         const q = root(plus([s*s,0],stack ? [2*offset[0],-2*offset[1]] : chi));
-        return {eps,q,y:tm ? divide(q,eps) : q};
+        return {role,eps,q,y:tm ? divide(q,eps) : q};
     };
-    const [air,top,bottom,base] = await Promise.all([null,cfg.top,cfg.bottom,cfg.substrate].map(medium));
+    const [air,top,bottom,base] = await Promise.all(['vacuum','top','bottom','substrate'].map(medium));
     const layers = [{...air,z:0,a:one}];
     let height = 0;
     function append(m,d) {
@@ -51,6 +75,10 @@ async function planar(catalog,cfg,probe) {
     const field = grid(probe,height,margin);
     if (plate) append(base,1e6*cfg.thickness);
     layers.push({...(plate ? air : base),z:height,b:zero});
+    const region = materialRegions(field,cfg);
+    region('vacuum',field.lo,0);
+    for (let i=1; i<layers.length; i++)
+        region(layers[i].role,layers[i].z,layers[i+1]?.z ?? field.hi);
     // Backward Fresnel recursion. Measure each wave's path from the face
     // where it enters the layer, so evanescent waves never grow.
     let load = zero;
@@ -98,9 +126,26 @@ export async function fieldMap(catalog,cfg,x,options) {
     const degrees = axis==='radius' || cfg.whole ? 90 :
         axis==='angle' || axis==='grazing' ? x : fixed;
     const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar};
+    if (cfg.order==null) probe.periods = 1;
+    if (probe.xRange) {
+        const [a,b] = probe.xRange;
+        if (!(a>=0 && a<b && b<=probe.periods)) throw new Error('Invalid lateral field range.');
+    }
     const solver = cfg.crystal ? (await import('./fieldCrystal.js')).crystalField :
         cfg.order != null ? (await import('./fieldGrating.js')).gratingField : planar;
-    const field = await solver(catalog,cfg,probe,x);
+    let field;
+    if (cfg.order!=null && ['auto','resident','gpu'].includes(options.backend)) {
+        try {
+            const {fieldGPU} = await import('./fieldGPU.js');
+            field = await solver(catalog,cfg,{...probe,gpu:await fieldGPU()},x);
+            if (!field.values.every(Number.isFinite)) throw new Error('Nonfinite WebGPU field.');
+            field.backend = options.backend==='gpu' ? 'WebGPU + FP64' : 'WebGPU FP32';
+        } catch (error) {
+            if (options.backend!=='auto') throw error;
+            field = await solver(catalog,cfg,probe,x);
+            field.note += ' · '+error.message;
+        }
+    } else field = await solver(catalog,cfg,probe,x);
     if (!field.values.every(Number.isFinite)) throw new Error('Nonfinite field. Check depth and orders.');
     const quantityLabel = {Intensity:'|E|²',Amplitude:'|E|',Phase:cfg.crystal ? 'Projected phase (rad)' :
         (tm ? 'Hᵧ' : 'Eᵧ')+' phase (rad)',Absorption:'Absorption (nm⁻¹)','Normal flux':'Normal flux'};
