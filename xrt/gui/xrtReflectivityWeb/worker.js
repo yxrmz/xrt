@@ -51,6 +51,7 @@ async function calculate({id, config, view, detail, restore}) {
     let plan;
     if (['laminar','blazed','mlGrating','zonePlate'].includes(config.optic)) {
         let key = config.optic;
+        if (key === 'blazed' && config.blazeTruncation) key += config.blazeTruncation;
         if (key === 'mlGrating' && config.geometry === 'transmitted') key = 'mlTransmission';
         if (key === 'zonePlate' && (config.full || y || config.axis === 'angle' ||
             (config.axis === 'energy' && !config.whole && config.fixed !== 90))) key = 'zoneTilt';
@@ -63,6 +64,12 @@ async function calculate({id, config, view, detail, restore}) {
         if (plan.failures.length) reason = gpu.adapterName + ' · ' + plan.failures.join(' · ');
     }
     const backend = accelerated ? 'WebGPU FP32' + (plan?.label ?? '') : 'CPU FP64';
+    if (config.predict && config.optic === 'laminar' && (config.density < 400 ||
+        (config.axis === 'angle' ? config.fixed : Math.min(x[0],x[x.length-1])) < 300)) {
+        reason = [reason,'Below 300 eV or 400 lines/mm the reduced basis can miss strong coupling. '+
+            'Check the result with the Adaptive scan basis.'].filter(Boolean).join(' · ');
+    }
+    const widths = (config.adaptive || config.predict) && new Set();
     let fields = accelerated ? null : new Float64Array(4 * count);
     const pairs = config.optic === 'multilayer' ? config.pairs : 1;
     // At 1024² cells the resident result binding is 24 MiB.
@@ -73,6 +80,10 @@ async function calculate({id, config, view, detail, restore}) {
         if (id!==latest) return;
         const input = batch(first, Math.min(size,count-first), accelerated ? Float32Array : Float64Array);
         const n = input.count;
+        if (widths) widths.add((config.predict && config.optic !== 'mlGrating') ||
+            input.kernel === 'grating_reduced' ?
+            (input.constants.n-8)+'+4+4' :
+            '±'+(input.constants.n-1)/2);
         if (accelerated) {
             await gpu.dispatch(plan ? plan.apply(input) : input, efficiency ? 0 : first, efficiency ? n : count, outputKey);
             // Bound queued uploads and allow cancellation between submissions.
@@ -105,6 +116,7 @@ async function calculate({id, config, view, detail, restore}) {
     if (fields) transfer.push(fields.buffer);
     if (efficiency) transfer.push(efficiency.buffer);
     postMessage({id, x, y, fields, efficiency, reason, backend, view, detail,
+                 widths:widths ? [...widths] : null,
                  elapsed: performance.now() - started}, transfer);
 }
 

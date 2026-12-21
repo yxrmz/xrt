@@ -5,6 +5,7 @@ override workgroup_size_x: u32 = 64u;
 override n: u32;
 override workspace: u32;
 override compact: bool;
+override spill_matrix: bool = false;
 override coated: bool;
 override orders: u32;
 override first_pol: u32;
@@ -32,6 +33,8 @@ var<private> ray: u32;
 var<private> nn: u32;
 var<private> size: u32;
 var<private> packed: u32;
+var<private> temp: u32;
+var<private> matrix_base: u32;
 var<private> top: u32;
 var<private> sub: u32;
 var<private> saved: u32;
@@ -73,6 +76,26 @@ fn sync_saved() {
     workgroupBarrier();
 }
 
+// When even one packed triangle exceeds the workgroup budget, keep
+// only pivot rows, columns and reductions in workgroup memory.
+fn element(p: u32) -> vec2f {
+    if (spill_matrix) { return scratch[matrix_base+p]; }
+    return w[p];
+}
+
+fn put(p: u32, value: vec2f) {
+    if (spill_matrix) {
+        scratch[matrix_base+p] = value;
+    } else {
+        w[p] = value;
+    }
+}
+
+fn sync_matrix() {
+    if (spill_matrix) { storageBarrier(); }
+    workgroupBarrier();
+}
+
 fn index(i: u32, j: u32) -> u32 {
     let row = max(i,j);
     return row*(row+1)/2 + min(i,j);
@@ -102,13 +125,14 @@ fn cofactor(base: u32, i: u32, j: u32) -> vec2f {
 // Sweep four waves at a time from the last quartet down. A full sweep
 // gives -M^-1. A half sweep extracts the outgoing surface admittance.
 fn sweep(stop: u32) {
-    let rows = packed;
+    let rows = temp;
     let columns = rows+4*size;
     let adj = columns+4*size;
-    for (var end = 2*n; end > stop; end -= 4) {
+    var end = 2*n;
+    for (; end >= stop+4; end -= 4) {
         let k = end-4;
         for (var p = lane; p < 4*size; p += workgroup_size_x) {
-            w[rows+p] = w[index(k+p/size, p%size)];
+            w[rows+p] = element(index(k+p/size, p%size));
         }
         workgroupBarrier();
         for (var p = lane; p < 16; p += workgroup_size_x) {
@@ -134,18 +158,41 @@ fn sweep(stop: u32) {
             let j = ij.y;
             let pos = index(i,j);
             if (j >= k && j < end) {
-                w[pos] = w[columns+4*i+j-k];
+                put(pos, w[columns+4*i+j-k]);
             } else if (i >= k && i < end) {
-                w[pos] = w[columns+4*j+i-k];
+                put(pos, w[columns+4*j+i-k]);
             } else {
-                var value = w[pos];
+                var value = element(pos);
                 for (var l = 0u; l < 4; l++) {
                     value -= mul(w[columns+4*i+l], w[rows+l*size+j]);
                 }
-                w[pos] = value;
+                put(pos, value);
             }
         }
+        sync_matrix();
+    }
+    // A symmetric Fourier basis has 2N+1 waves. Finish the remaining
+    // one to three pivots without sweeping across the block boundary.
+    for (; end > stop; end--) {
+        let k = end-1;
+        for (var j = lane; j < size; j += workgroup_size_x) {
+            w[rows+j] = element(index(k,j));
+        }
         workgroupBarrier();
+        for (var i = lane; i < size; i += workgroup_size_x) {
+            w[columns+i] = divide(select(w[rows+i], -one, i == k), w[rows+k]);
+        }
+        workgroupBarrier();
+        for (var p = lane; p < packed; p += workgroup_size_x) {
+            let ij = entry(p);
+            let pos = index(ij.x,ij.y);
+            if (ij.x == k || ij.y == k) {
+                put(pos, w[columns+ij.x+ij.y-k]);
+            } else {
+                put(pos, element(pos)-mul(w[columns+ij.x], w[rows+ij.y]));
+            }
+        }
+        sync_matrix();
     }
 }
 
@@ -155,17 +202,17 @@ fn norm(correction: bool, gain: f32) -> f32 {
         var sum = 0.0;
         for (var j = 0u; j < size; j++) {
             let p = index(i,j);
-            var value = w[p];
+            var value = element(p);
             if (correction) { value -= gain*read_saved(p); }
             sum += dot(value, value);
         }
-        w[packed+i] = vec2f(sum, 0);
+        w[temp+i] = vec2f(sum, 0);
     }
     workgroupBarrier();
     var sum = 0.0;
-    for (var i = 0u; i < size; i++) { sum += w[packed+i].x; }
+    for (var i = 0u; i < size; i++) { sum += w[temp+i].x; }
     // The next step may immediately overwrite the previous iterate.
-    if (correction && compact) { storageBarrier(); }
+    if (spill_matrix || (correction && compact)) { storageBarrier(); }
     workgroupBarrier();
     return sqrt(sum);
 }
@@ -178,25 +225,25 @@ fn operator_matrix(chi: vec2f, factor: vec2f) -> f32 {
         for (var j = 0u; j < n; j++) {
             var d = one*(xi.x*table[2*nn+i*n+j]*diagonal[ray*n+j].x);
             if (i == j) { d += chi + one*xi.y; }
-            if (i >= j) { w[index(i,j)] = d; }
+            if (i >= j) { put(index(i,j), d); }
             sum += dot(d,d);
         }
-        w[packed+i] = vec2f(sum, 0);
+        w[temp+i] = vec2f(sum, 0);
     }
-    workgroupBarrier();
+    sync_matrix();
     var sum = 0.0;
-    for (var i = 0u; i < n; i++) { sum += w[packed+i].x; }
+    for (var i = 0u; i < n; i++) { sum += w[temp+i].x; }
     let scale = sqrt(sqrt(sum)/table[4*nn]);
     for (var p = lane; p < nn; p += workgroup_size_x) {
         let i = p/n;
         let j = p%n;
-        w[index(n+i,j)] = factor*(table[nn+p]*diagonal[ray*n+j].x);
+        put(index(n+i,j), factor*(table[nn+p]*diagonal[ray*n+j].x));
         if (i >= j) {
-            w[index(i,j)] = divide(mul(factor, w[index(i,j)]), one*scale);
-            w[index(n+i,n+j)] = factor*(scale*table[p]);
+            put(index(i,j), divide(mul(factor, element(index(i,j))), one*scale));
+            put(index(n+i,n+j), factor*(scale*table[p]));
         }
     }
-    workgroupBarrier();
+    sync_matrix();
     return scale;
 }
 
@@ -209,9 +256,9 @@ fn first_inverse(chi: vec2f, scale: f32) {
         // overflow that sum, without relying on NaN or infinity in WGSL.
         if (max(abs(beta2.x), abs(beta2.y)) < 1e-18) {
             atomicOr(&failed, 1u);
-            w[packed+i] = zero;
+            w[temp+i] = zero;
         } else {
-            w[packed+i] = divide(one, beta2);
+            w[temp+i] = divide(one, beta2);
         }
     }
     workgroupBarrier();
@@ -222,23 +269,23 @@ fn first_inverse(chi: vec2f, scale: f32) {
         let j = ij.y;
         var value = zero;
         if (i < n) {
-            if (i == j) { value = scale*w[packed+i]; }
+            if (i == j) { value = scale*w[temp+i]; }
         } else if (j < n) {
-            value = -table[slope+(i-n)*n+j]*diagonal[ray*n+j].x*w[packed+j];
+            value = -table[slope+(i-n)*n+j]*diagonal[ray*n+j].x*w[temp+j];
         } else {
             for (var k = 0u; k < n; k++) {
-                value += table[slope+(i-n)*n+k]*table[slope+(j-n)*n+k]*w[packed+k];
+                value += table[slope+(i-n)*n+k]*table[slope+(j-n)*n+k]*w[temp+k];
             }
             value = divide(mul(one+chi, value) + select(zero, one, i == j), one*scale);
         }
-        w[index(i,j)] = mul(vec2f(-rotation.x, rotation.y), value);
+        put(index(i,j), mul(vec2f(-rotation.x, rotation.y), value));
     }
-    workgroupBarrier();
+    sync_matrix();
 }
 
 fn remember() {
     for (var p = lane; p < packed; p += workgroup_size_x) {
-        save(p, w[p]);
+        save(p, element(p));
     }
     sync_saved();
 }
@@ -251,12 +298,12 @@ fn combine(old_factor: f32, inverse_factor: f32, keep_inverse: bool) {
         let u = index(ij.x, ij.y);
         let v = index((ij.x+n)%size, (ij.y+n)%size);
         if (u > v) { continue; }
-        let inv_u = -w[v];
-        let inv_v = -w[u];
+        let inv_u = -element(v);
+        let inv_v = -element(u);
         let old_u = read_saved(u);
         let old_v = read_saved(v);
-        w[u] = old_factor*old_u + inverse_factor*inv_u;
-        w[v] = old_factor*old_v + inverse_factor*inv_v;
+        put(u, old_factor*old_u + inverse_factor*inv_u);
+        put(v, old_factor*old_v + inverse_factor*inv_v);
         if (keep_inverse) {
             save(u, inv_u);
             save(v, inv_v);
@@ -297,7 +344,7 @@ fn admittance(chi: vec2f, sign: f32, dest: u32) -> u32 {
             if (lane == 0) {
                 var trace = zero;
                 for (var i = 0u; i < n; i++) {
-                    trace += w[index(i,n+i)];
+                    trace += element(index(i,n+i));
                 }
                 let converged = change <= table[4*nn+4]*before*gain;
                 let balanced = 2*length(trace) <= table[4*nn+3];
@@ -305,13 +352,15 @@ fn admittance(chi: vec2f, sign: f32, dest: u32) -> u32 {
             }
             if (workgroupUniformLoad(&decision) != 0) {
                 // W/U = scale (Z22 + sign I) Z12^-1.
+                if (spill_matrix) { storageBarrier(); }
                 for (var i = lane; i < n; i += workgroup_size_x) {
-                    w[index(i,n+i)] += sign*one;
+                    let pos = index(i,n+i);
+                    put(pos, element(pos) + sign*one);
                 }
-                workgroupBarrier();
+                sync_matrix();
                 sweep(n);
                 for (var p = lane; p < nn; p += workgroup_size_x) {
-                    scratch[dest+p] = scale*w[index(p/n,n+p%n)];
+                    scratch[dest+p] = scale*element(index(p/n,n+p%n));
                 }
                 storageBarrier();
                 workgroupBarrier();
@@ -334,9 +383,9 @@ fn film_matrix(chi: vec2f, thickness: f32) -> f32 {
     let steps = workgroupUniformLoad(&decision);
     let factor = vec2f(0, ldexp(0.5*thickness, -i32(steps)));
     for (var p = lane; p < packed; p += workgroup_size_x) {
-        w[p] = mul(factor, w[p]);
+        put(p, mul(factor, element(p)));
     }
-    workgroupBarrier();
+    sync_matrix();
     // X^-1 + (3 X^-1 + X/5)^-1, then (C + C^-1)/2.
     remember();
     sweep(0u);
@@ -405,20 +454,20 @@ fn film_entry(i: u32, col: u32, rhs: u32, upper: vec2f, lower: vec2f) -> vec2f {
     let delta = select(-one, one, bottom);
     var value = zero;
     for (var k = 0u; k < n; k++) {
-        let c = w[index(row,k+n)] + select(zero, delta, i == k+n);
+        let c = element(index(row,k+n)) + select(zero, delta, i == k+n);
         let load = select(scratch[offset+k*n+j], w[rhs+k], col == size);
         value += mul(c, load);
     }
     value = mul(select(upper, lower, bottom), value);
     if (col != size) {
-        value += w[index(row,j)] + select(zero, delta, i == j);
+        value += element(index(row,j)) + select(zero, delta, i == j);
     }
     return select(value, -value, bottom);
 }
 
 fn match_fields(scale: f32, out_base: u32) {
     let rows = select(n, 2*n, coated);
-    let rhs = select(0u, packed, coated);
+    let rhs = select(0u, temp, coated);
     let field = rhs+n;
     let derivative = field+n;
     let pivot = derivative+n;
@@ -489,10 +538,13 @@ fn main(@builtin(workgroup_id) group: vec3u,
     nn = n*n;
     size = 2*n;
     packed = n*(size+1);
-    saved = packed+8*size+16;
-    let spill = select(packed, 2*packed, coated);
+    temp = select(packed, 0u, spill_matrix);
+    saved = temp+8*size+16;
+    let system = select(packed, 2*packed, coated);
+    let spill = system + select(0u, packed, spill_matrix);
     top = ray*(2*nn + select(0u, spill, compact));
     sub = top+nn;
+    matrix_base = sub+nn+system;
     rotation = vec2f(table[4*nn+1], table[4*nn+2]);
     let count = pol_count*orders;
     let base = ray*(count+2);

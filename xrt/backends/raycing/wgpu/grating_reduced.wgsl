@@ -3,6 +3,8 @@
 override workgroup_size_x: u32 = 64u;
 override n: u32;
 override physical: u32;
+override opposite: u32 = 0u;
+override max_pole_doublings: u32 = 6u;
 override modes: u32;
 override workspace: u32;
 override compact: bool;
@@ -114,7 +116,10 @@ fn project(squared: bool, chi: vec2f) {
     workgroupBarrier();
     for (var p = lane; p < physical + aux*aux; p += workgroup_size_x) {
         if (p < physical) {
-            w[proj+p] = w[col + modes/2 - p];
+            // Original orders 0,-1,... followed by optional +1,+2,...
+            let direct = physical - opposite;
+            let index = select(modes/2 - p, modes/2 + p + 1u - direct, p >= direct);
+            w[proj+p] = w[col + index];
         } else {
             // Compensate cancellation of signed Fourier terms at grazing angles.
             var sum = zero;
@@ -547,7 +552,7 @@ fn propagate(layer: Layer, tm: bool) {
             workgroupBarrier();
             if (lane == 0u) { decision = atomicLoad(&pole); }
             if (workgroupUniformLoad(&decision) != 0u) {
-                if (steps-step > 6u) {
+                if (steps-step > max_pole_doublings) {
                     atomicOr(&failed, 2u);
                     return;
                 }

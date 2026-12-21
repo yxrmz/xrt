@@ -96,10 +96,16 @@ function baseThickness(beam) {
 
 function gratingProfile() {
     const cfg = {density:number('density'), order:number('order')};
+    const basis = ui(optic() === 'blazed' ? 'blazeBasis' : 'binaryBasis').value;
+    if (basis === 'predict') cfg.predict = true;
     if (optic() === 'blazed') {
         cfg.blaze = number('blaze');
+        if (+basis) cfg.blazeTruncation = +basis;
         cfg.antiblaze = ui('linkFacets').checked ? 90-cfg.blaze : number('antiblaze');
-    } else cfg.aspect = number('aspect');
+    } else {
+        cfg.aspect = number('aspect');
+        cfg.adaptive = basis === 'adaptive';
+    }
     if (optic() === 'laminar') cfg.depth = number('depth');
     if (optic() === 'mlGrating') {
         cfg.preset = ui('preset').value;
@@ -250,6 +256,10 @@ function layout() {
     show(ui('blazeLabel'), optic() === 'blazed');
     show(ui('backLabel'), optic() === 'blazed');
     show(ui('linkLabel'), optic() === 'blazed');
+    show(ui('blazeBasisLabel'), optic() === 'blazed');
+    show(ui('binaryBasisLabel'), optic() === 'laminar' || ml);
+    ui('binaryBasis').querySelector('[value="fixed"]').textContent = ml ?
+        'Fixed ±7' : 'Reduced 8+4+4';
     if (ui('linkFacets').checked) ui('antiblaze').disabled = true;
     ui('backend').querySelector('[value=cpu]').disabled = !planar;
     if (!planar && ui('backend').value === 'cpu') ui('backend').value = 'gpu';
@@ -271,11 +281,18 @@ function layout() {
         coated:'Identical bilayers follow the substrate relief',
         checkerboard:'Equal thicknesses · Offset by one layer'
     };
+    const truncation = +ui('blazeBasis').value;
+    const basis = ui(optic() === 'blazed' ? 'blazeBasis' : 'binaryBasis').value;
+    const method = basis === 'predict' ?
+        (ml ? 'Bethe predictor · ±7…±15' : 'Reduced basis · Bethe predictor') : '';
     ui('profile').textContent = optic() === 'blazed' ?
-        'Triangular grooves · Reduced basis 8+4+4' : number('aspect') === 1 ?
+        'Triangular grooves · ' + (method ||
+            (truncation ? `${2*truncation+1} Fourier orders` : 'Reduced basis 8+4+4')) :
+        number('aspect') === 1 ?
         'Full land · Only order 0 propagates.' :
-        ml ? stackInfo[preset] + ' · 15 Fourier orders' :
-        'Rectangular grooves · Reduced basis 8+4+4';
+        (ml ? stackInfo[preset] : 'Rectangular grooves') + ' · ' +
+        (method || (basis === 'adaptive' ? 'Adaptive basis' :
+            ml ? '15 Fourier orders' : 'Reduced basis 8+4+4'));
     if (ml && ui('base').value.trim().toLowerCase() === 'auto')
         ui('profile').textContent += transmitting ? ' · Base 0 nm' : ' · Semi-infinite base';
     if (optic() === 'blazed' && Math.max(number('blaze'),number('antiblaze')) > 6)
@@ -626,7 +643,8 @@ worker.onmessage = ({data}) => {
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
-    ui('status').textContent = `${data.backend} · ${points} points · ${Math.round(data.elapsed)} ms`;
+    const used = data.widths ? ' · '+data.widths.join(', ') : '';
+    ui('status').textContent = `${data.backend}${used} · ${points} points · ${Math.round(data.elapsed)} ms`;
     if (data.fields || data.efficiency) {
         const failed = (data.fields ?? data.efficiency).reduce((n,v) => n + Number(Number.isNaN(v)), 0) /
             (data.fields ? 4 : 1);

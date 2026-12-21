@@ -10,10 +10,11 @@ from xml.etree import ElementTree
 
 import numpy as np
 
+from tests.gui import benchmark_diffraction as accuracy
 from xrt.backends.raycing import materials as rm, mywgpu
-from xrt.backends.raycing.materials import crystals, pytte_reduced
+from xrt.backends.raycing.materials import crystals, pytte_reduced, grating_reduced
 from xrt.gui.commons.crystalscan import direction_cosines, parse_hkl
-from xrt.backends.raycing.physconsts import CH
+from xrt.backends.raycing.physconsts import CH, CHBAR
 from xrt.gui.commons.opticalmaterials import medium, plate_transmission
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
 from xrt.version import __version__
@@ -153,6 +154,19 @@ def reference(case, gpu=None):
         e, normal = np.broadcast_arrays(energy, np.sin(np.deg2rad(angle)))
         return plate_transmission(mat('substrate', 'plate'), e, normal, case['thickness'], ucl=gpu)
     m = mat('substrate')
+    if case.get('blazeTruncation'):
+        # Compare the browser with the raw C-method, without desktop retries.
+        e, a = np.broadcast_arrays(energy, np.deg2rad(angle))
+        k = e/CHBAR
+        values, failed = grating_reduced._solve_reduced(
+            'symmetric', case['blazeTruncation'], None,
+            np.conj(m.get_refractive_index(e))**2-1,
+            np.sin(a), np.cos(a), np.ones_like(a), 2*np.pi*1e-7*case['density']/k,
+            np.full((len(a), 1), case['order']), (0, 1), gpu, 'auto', k, None,
+            0., None, np.deg2rad([case['blaze'], case['antiblaze']]))
+        if failed.any():
+            raise AssertionError('Symmetric blazed reference failed')
+        return values[:, :, 0].T
     if case['optic'] in ('laminar', 'blazed', 'mlGrating'):
         if case['optic'] == 'mlGrating':
             base = case.get('base')
@@ -321,7 +335,7 @@ for (const [optic, {fields}] of Object.entries(checks)) {
         const rings = new Float64Array(2);
         radial.accumulate(rings,new Float64Array(8).fill(.5),0);
         assert.deepEqual([...rings],[0,.5]);
-    } else if (optic !== 'blazed') {
+    } else if (config.optic !== 'blazed') {
         for (const aspect of [0, -.1, 1.01, NaN])
             await assert.rejects(prepare(catalog, {...config, aspect}), /Land/);
         for (const order of [-1, 0, 1]) {
@@ -337,6 +351,7 @@ for (const [optic, {fields}] of Object.entries(checks)) {
     }
     const {batch} = await prepare(catalog, config);
     const baseline = batch(0, 2);
+    assert.ok(baseline.constants.workspace*8+32 <= 16384);
     // Simulate successful dispatches with silent zero and failed-cell results.
     const attempts = [];
     const gpu = {
@@ -348,19 +363,181 @@ for (const [optic, {fields}] of Object.entries(checks)) {
         },
         readRaw(job) { return new Float32Array(4*job.layout.stride); }
     };
+    if (baseline.constants.spill_matrix) {
+        await assert.rejects(checkGrating(gpu,catalog,optic),/zero solver output/);
+        assert.equal(attempts.length,1);
+        const plan = await checkGrating(gpu,catalog,optic);
+        const job = plan.apply(batch(0,1)), n = job.constants.n;
+        assert.equal(job.scratch,8*(2*n*n+2*n*(2*n+1)));
+        continue;
+    }
     const plan = await checkGrating(gpu, catalog, optic);
     assert.deepEqual(attempts.map(job => job.constants.workgroup_size_x), [64, 64]);
     const retry = plan.apply(batch(0, 1));
     assert.deepEqual(retry.constants, attempts[1].constants);
     assert.ok(retry.constants.workspace < baseline.constants.workspace);
     assert.equal(2*retry.scratch, attempts[1].scratch);
-    assert.equal(retry.scratch, {laminar:6144, blazed:8320, mlGrating:18360, mlTransmission:20160,
+    assert.equal(retry.scratch, {laminar:6144, blazed:8320, blazed12:30400, mlGrating:18360, mlTransmission:20160,
                                  zonePlate:3264, zoneTilt:11160}[optic]);
     assert.equal(plan.size*24 % 256, 0);
+    if (optic === 'blazed') {
+        // The widest predicted basis already spills the packed matrix.
+        const selected = await prepare(catalog,{...config,predict:true,
+            density:400,axis:'energy',start:4000,stop:4000,fixed:5,points:1});
+        const job = selected.batch(0,1);
+        const before = [job.scratch,job.constants.workspace];
+        assert.equal(job.constants.spill_matrix,true);
+        plan.apply(job);
+        assert.deepEqual([job.scratch,job.constants.workspace],before);
+    }
     gpu.probe = () => new Float64Array(8);
     await assert.rejects(checkGrating(gpu, catalog, optic), /zero solver output/);
 }
 console.log(JSON.stringify(results));
+"""
+
+
+ADAPTIVE_GRATINGS = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {prepare} from './materials.js';
+import {scanBasis,reducedSelector,stackSelector} from './gratingBasis.js';
+import {checkConfig} from './gratingCheck.js';
+globalThis.fetch = async url => ({ok:true, json:async () => JSON.parse(await readFile(url))});
+const cat = JSON.parse(await readFile('data/catalog.json'));
+const laminar = {...checkConfig('laminar'), adaptive:true};
+const multi = {...checkConfig('mlGrating'), adaptive:true};
+const angle = (step, r) => 360/Math.PI*Math.asin(Math.sqrt(step*r/2));
+const step = .0005;
+const weak = {step, k:.1, chi:[[.0001,0],[.0002,0],[.0003,0]]};
+const size = (cfg, r) => scanBasis(cfg,weak,angle(step,r));
+assert.equal(size(multi,1.5),3);
+assert.equal(size(multi,2.5),5);
+assert.equal(size(multi,3.8),7);
+assert.equal(size(multi,4.5),15);
+assert.equal(size({...multi,order:-7},1.5),15);
+assert.equal(size(laminar,1.5),3);
+assert.equal(size(laminar,.5),0);
+assert.equal(size({...laminar,order:-7},1.5),15);
+assert.equal(size({...laminar,order:0},1.5),7);
+assert.equal(scanBasis(laminar,{...weak,chi:[[.02,.01]]},angle(step,.3)),45);
+assert.equal(scanBasis(laminar,{...weak,chi:[[.5,.1]]},angle(step,.3)),165);
+assert.equal(scanBasis(laminar,{...weak,step:.025,chi:[[.5,.1]]},angle(.025,.3)),125);
+const blaze = checkConfig('blazed');
+const binary = [laminar,multi,{...checkConfig('mlTransmission'),adaptive:true}];
+// Choose k so that the incident beam is at the first or second
+// refracted Bragg peak, without varying the order spacing.
+const peak = (r, j) => {
+    const a = angle(step,r)*Math.PI/180;
+    const mean = (2*weak.chi[1][0]+3*weak.chi[2][0])/5;
+    return {...weak,k:j*Math.PI/(50*Math.sqrt(Math.sin(a)**2+mean))};
+};
+const coated = stackSelector({...multi,preset:'coated'});
+assert.equal(coated(weak,angle(step,1)),7);
+assert.equal(coated(peak(1,1),angle(step,1)),11);
+assert.equal(coated(peak(4,1),angle(step,4)),11);
+assert.equal(coated(peak(8,1),angle(step,8)),11);
+assert.equal(coated(peak(8,2),angle(step,8)),15);
+assert.equal(stackSelector({...multi,aspect:1})(peak(8,2),angle(step,8)),7);
+assert.equal(stackSelector({...multi,order:7})(weak,angle(step,6)),7);
+assert.equal(stackSelector({...multi,order:-7})(weak,angle(step,1)),11);
+const through = stackSelector({...multi,geometry:'transmitted'});
+assert.equal(through(weak,angle(step,3.5)),11);
+const absorptive = {...weak,k:1.9,chi:[[.0001,0],[.0002,0],[.0003,.003]]};
+assert.equal(stackSelector(multi)(absorptive,angle(step,1)),8);
+assert.equal(through(absorptive,angle(step,1)),9);
+// The reduced predictor retains the first eight explicit beams. A strong
+// contrast near an opening needs extra waves in the opposite direction.
+const choose = reducedSelector(laminar);
+assert.equal(choose(weak,angle(step,1.5)),8);
+const strong = {...weak,chi:[[.0045,.0001]]};
+assert.equal(choose(strong,angle(step,.5)),8);
+assert.equal(choose(strong,angle(step,1.5)),12);
+assert.equal(choose(strong,angle(step,5)),16);
+assert.equal(reducedSelector({...laminar,order:1})(strong,angle(step,.5)),8);
+const specular = reducedSelector({...blaze,order:0,blaze:1.036,antiblaze:3.094});
+assert.equal(specular({...weak,step:.001746},5.065),12);
+assert.equal(reducedSelector(blaze)(weak,angle(step,10)),28);
+// A high cutoff index selects the widest reduced basis. The same
+// facets in a fixed symmetric scan retain their original rotation.
+const hard = {...blaze, density:400, axis:'energy', points:1,
+    start:4000, stop:4000, fixed:5};
+for (const predict of [true, false, true]) {
+    const cfg = {...hard,predict,blazeTruncation:predict ? undefined : 16};
+    const job = (await prepare(cat,cfg)).batch(0,1);
+    assert.equal(job.constants.n,predict ? 36 : 33);
+    const cos = Math.cos((predict ? 80 : 70)*Math.PI/180);
+    assert.ok(Math.abs(job.inputs[1].at(-4)-cos) < 1e-7);
+    assert.deepEqual([...job.inputs[1].slice(-2)],cat.gratings.blazeParams.slice(-2).map(Math.fround));
+}
+assert.ok(Math.abs(cat.gratings.blazeParams[0]-Math.cos(70*Math.PI/180))<1e-7);
+const prediction = [...binary,blaze].flatMap(cfg=>[-1,1].map(order=>({...cfg,
+    order,predict:true,adaptive:false})));
+for (const cfg of [...binary,...prediction]) {
+    const grid = {...cfg,axis:'map',points:37,start:300,stop:5000,rows:9,
+        angleStart:.5, angleStop:9, density:400};
+    const {batch,x,y} = await prepare(cat,grid);
+    const widths = new Set();
+    const vector = [];
+    for (let i=0;i<x.length*y.length;) {
+        const job = batch(i,Math.min(64,x.length*y.length-i));
+        const {n,workspace,center} = job.constants;
+        assert.ok(job.count > 0 && job.count <= 64 && job.groups === job.count);
+        assert.ok(workspace*8+8<=16384);
+        assert.ok(job.scratch<=128*1024**2);
+        widths.add(n);
+        if (cfg.predict && cfg.optic !== 'mlGrating') {
+            assert.ok(n%4===0 && n>=16 && n<=36);
+            if (cfg.optic==='laminar') {
+                const {physical,opposite=0,compact,modes} = job.constants;
+                assert.equal(job.kernel,'grating_reduced');
+                assert.equal(physical+8,n);
+                assert.equal(physical-opposite,8);
+                assert.equal(job.layout.s,Math.abs(cfg.order));
+                assert.equal(job.layout.p,physical+Math.abs(cfg.order));
+                assert.equal(job.inputs[1].length,n*n+modes*(64+1+2*n)+1);
+                assert.equal(job.scratch,compact ? 8*job.count*3*n*n : 8);
+                assert.equal(job.constants.max_pole_doublings,8);
+            } else {
+                assert.equal(job.kernel,'grating_blazed');
+                assert.equal(job.inputs[1].length,4*n*n+5);
+                assert.equal(job.inputs[3].length,4*n*job.count);
+                assert.ok(job.inputs[3].every(Number.isFinite));
+                const cos = Math.cos((n===16 ? 70 : 80)*Math.PI/180);
+                assert.ok(Math.abs(job.inputs[1].at(-4)-cos)<1e-7);
+            }
+        }
+        if (job.kernel === 'grating_multilayer') {
+            if (cfg.predict) assert.ok([7,8,9,11,15].includes(center));
+            assert.equal(n,2*center+1);
+            assert.equal(workspace===1,center>=9);
+            assert.equal(job.layout.s,center+cfg.order);
+            assert.equal(job.layout.p,n+center+cfg.order);
+            assert.equal(job.inputs[3].length,2*n*n+n);
+            const extra = workspace===1 ? 6*n*n+3*n : 0;
+            assert.equal(job.scratch,8*job.count*((job.layout.transmit?5:4)*n*n+extra));
+        }
+        for (let j=0;j<job.count;j++) {
+            vector.push(n);
+            const one = batch(i+j,1);
+            assert.equal(one.constants.n,n);
+            assert.deepEqual(job.factors.slice(2*j,2*j+2),one.factors);
+            const stride=one.inputs[0].length;
+            assert.deepEqual(job.inputs[0].slice(j*stride,(j+1)*stride),one.inputs[0]);
+        }
+        i += job.count;
+    }
+    assert.ok(widths.size>=2);
+    // Visit the same configurations in a different order. Rebuild from
+    // isolated angle/energy pairs with no knowledge of the scan bounds.
+    for (let i=0;i<vector.length;i+=(cfg.predict ? 13 : 1)) {
+        const j = (137*i+21)%vector.length;
+        const energy = x[j%x.length];
+        const solo = await prepare(cat,{...grid, axis:'energy', points:1,
+            start:energy, stop:energy, fixed:y[Math.floor(j/x.length)]});
+        assert.equal(solo.batch(0,1).constants.n,vector[j]);
+    }
+}
 """
 
 
@@ -458,6 +635,7 @@ class TestWebReflectivity(unittest.TestCase):
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
+                     'gratingBasis.js',
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
                      'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())
@@ -590,6 +768,27 @@ for (const cfg of CONFIGS) {
 const plate = CONFIGS.at(-1);
 const crystal = CONFIGS[0];
 const laminar = CONFIGS.find(c => c.optic==='laminar');
+// Extract the -1 order from a vacuum row of the independent field map
+// inside the Ni gap. Its intensity should agree with the RK45 probe at
+// 920 eV below even when the scan basis rejects this ray.
+const ni = {...CONFIGS.find(c=>c.optic==='blazed'),density:400,axis:'energy',
+            fixed:3,substrate:{name:'Nickel',density:8.902}};
+const opts = {...settings,samples:384,tm:false,backend:'cpu'};
+const amp = await fieldMap(cat,ni,920,opts);
+const phase = await fieldMap(cat,ni,920,{...opts,kind:'Phase'});
+const s = Math.sin(Math.PI/60), shift = 2*Math.PI*1e-7*400*cat.chbar/920;
+const beta = Math.sqrt(s*s+shift*(2*Math.cos(Math.PI/60)-shift));
+const nx = amp.values.length/amp.z.length;
+for (const row of [0,10]) {
+    assert.ok(amp.z[row]<0);
+    let re=0, im=0;
+    for (let j=0; j<nx; j++) {
+        const i=row*nx+j, phi=phase.values[i]+2*Math.PI*(j+.5)/nx;
+        re += amp.values[i]*Math.cos(phi)/nx;
+        im += amp.values[i]*Math.sin(phi)/nx;
+    }
+    assert.ok(Math.abs((re*re+im*im)*beta/s-.0012286)<2e-6);
+}
 for (const cfg of [crystal,laminar,plate]) {
     const f = await fieldMap(cat,cfg,cfg.crystal?20:2,{...settings,periods:undefined});
     assert.equal(f.periods,2);
@@ -736,6 +935,199 @@ console.log(JSON.stringify(values));
                 expected = reference(check['config']).T.copy().view(float).ravel()
                 np.testing.assert_allclose(check['fields'], expected, atol=1e-7, rtol=0)
 
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the GPU checks')
+    def test_grating_basis_defaults(self):
+        html = (self.site / 'index.html').read_text(encoding='utf-8')
+        for control in ('binaryBasis', 'blazeBasis'):
+            with self.subTest(control=control):
+                options = html.split(f'<select id="{control}">', 1)[1].split('</select>', 1)[0]
+                self.assertIn('<option value="predict" selected>', options)
+                self.assertEqual(options.count(' selected'), 1)
+
+    def test_adaptive_grating_batches(self):
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=ADAPTIVE_GRATINGS, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_blazed_symmetric_scans(self):
+        # Independent complex s,p references from benchmark_blazed.py,
+        # RK45 at ±35 and 1e-7 tolerance. Include both the failed 8+4+4
+        # windows and a finite but inaccurate value at 600 lines/mm, 4.25°.
+        au = dict(name='Au', density=19.32)
+        ni = dict(name='Nickel', density=8.902)
+        probes = [
+            (au, 400, 1000., 4.25, -.023989025-.030232971j, -.024018259-.030316651j),
+            (au, 400, 1000., 5., .001689389+.017042430j, .001537027+.017101017j),
+            (au, 600, 1000., 3.8, .044513650-.083196355j, .044830874-.082819430j),
+            (au, 600, 1000., 4.25, -.009480356+.040153383j, -.009762141+.040100841j),
+            (ni, 400, 710., 3., -.140639049-.180842452j, -.140109690-.181396373j),
+            (ni, 400, 920., 3., .031394544-.015586346j, .031340020-.015457692j),
+            (ni, 400, 1060., 3., -.023115803-.002753426j, -.023063403-.002828755j)]
+        for substrate, density, energy, angle, s, p in probes:
+            cfg = dict(optic='blazed', axis='angle', start=angle, stop=angle,
+                       fixed=energy, substrate=substrate, density=density, order=-1,
+                       points=1, table='Chantler total', blaze=1.5, antiblaze=6.)
+            for n in (12, 16, 25):
+                with self.subTest(density=density, angle=angle, energy=energy, n=n):
+                    fields = reference(dict(cfg, blazeTruncation=n))[:, 0]
+                    self.assertTrue(np.isfinite(fields).all())
+                    if n == 25:
+                        # The two methods truncate different Fourier systems.
+                        # The largest amplitude difference is 0.002026
+                        # for s at 400 lines/mm, 5 degrees.
+                        np.testing.assert_allclose(fields, [s, p], atol=.0021, rtol=0)
+                        np.testing.assert_allclose(abs(fields)**2, np.abs([s, p])**2,
+                                                   atol=.00016, rtol=0)
+
+    def test_laminar_modal_reference(self):
+        # Validate the independent reference at two finite but inaccurate
+        # points in the 400 lines/mm scans. RK45 uses a different TM/TE
+        # discretization of the discontinuity, so compare at finite tolerance.
+        cfg = accuracy.profile('laminar', 400)
+        energy = np.array([1000., 1245.])
+        angle = np.array([3.475, 3.])
+        grating = rm.Grating(substrate=rm.Material('Au', rho=19.32, table=cfg['table']),
+                             truncation=25, integrationTolerance=1e-8, reducedSolver=None)
+        rk = np.array(grating.get_amplitude(
+            energy, np.sin(np.deg2rad(angle)), beamInDotG=np.cos(np.deg2rad(angle)),
+            rho=400, order=accuracy.ORDERS, aspect=.5, depth=15e-6)).transpose(2, 1, 0)
+        for n in (15, 25, 45):
+            modal = accuracy.fourier(cfg, energy, angle, n, accuracy.outputs(cfg),
+                                     accuracy.ORDERS)[0]
+            if n == 25:
+                np.testing.assert_allclose(modal, rk, atol=5e-5, rtol=0, equal_nan=False)
+            np.testing.assert_allclose(abs(modal[:, 0, 0])**2, [.07999844, .05854993],
+                                       atol=2e-5, rtol=0)
+
+    def test_laminar_projections(self):
+        cases = dict(accuracy.scans())
+        # Regression ceilings for today's 8+4+4 approximation, not accuracy
+        # targets. The browser benchmark separately rejects large errors.
+        for density, limit in ((400, .024), (600, .0096), (1200, .0008)):
+            for axis in ('angle', 'energy'):
+                cfg = dict(cases[f'laminar-{density}-{axis}'], points=61)
+                with self.subTest(density=density, axis=axis):
+                    reduced = accuracy.raw_laminar(cfg)
+                    wide = accuracy.reference(cfg, 25)
+                    self.assertLess(accuracy.power_error(reduced, wide).max(), limit)
+                    self.assertLess(accuracy.power_error(
+                        accuracy.reference(cfg, 15), wide).max(), .0007)
+        # Use the raw solve so a desktop retry cannot hide a gap. Compare
+        # all supported projections in both wings and around the +1 cutoff.
+        for name in ('laminar-1200-angle', 'laminar-1200-energy', 'laminar-400-cutoff'):
+            cfg = dict(cases[name], points=8)
+            expected = accuracy.reference(cfg, 25)
+            for solver, bound in [('4+4', .0012), ('4+4+4', .0004),
+                                  ('8+4+4', .0008), ('16+4+4', .0005)]:
+                if name.endswith('cutoff') and solver == '4+4':
+                    bound = .008  # s-only, poorest truncation close to threshold
+                with self.subTest(name=name, solver=solver):
+                    fields = accuracy.raw_laminar(cfg, solver)
+                    ref = expected[..., :fields.shape[-1]]
+                    self.assertLess(accuracy.power_error(fields, ref).max(), bound)
+        for depth in (35, 70):
+            cfg = dict(cases[f'pole-{depth}-energy'], points=5)
+            with self.subTest(depth=depth):
+                fields = accuracy.raw_laminar(cfg)
+                ref = accuracy.reference(cfg, 25)
+                self.assertLess(accuracy.power_error(fields, ref).max(), 1e-7)
+
+    def test_diffraction_validation(self):
+        # A flagged ray can still have a finite placeholder. A finite,
+        # unflagged answer can have the right intensity and wrong phase.
+        cfg = dict(accuracy.cases())['laminar-400-energy-0-0']
+        fields = np.ones((cfg['points'], 2), complex)
+        ref = fields.copy()
+        fields[0, 1] = np.nan
+        fields[2, 1] = -1
+        scan = dict(flags=[[1, 2]], sizes=[])
+        row, valid = accuracy.metrics('probe', cfg, scan, fields, ref)
+        self.assertEqual(row['invalid'], 2)
+        self.assertTrue(valid[2:].all())
+        self.assertEqual(row['max_dI'], 0)
+        self.assertEqual(row['max_phase_deg'], 180.)
+        self.assertEqual(list(accuracy.violations(row, .001, .005)), ['invalid', 'amplitude'])
+        fields[3, 0] = 1.001
+        row, _ = accuracy.metrics('probe', cfg, scan, fields, ref)
+        self.assertIn('intensity', accuracy.violations(row, .001, .005))
+
+    def test_laminar_peak_positions(self):
+        from tests.gui import benchmark_grating_trajectories as trajectories
+        cases = dict(trajectories.cases())
+        # These FP64 positions agree at ±25, ±45 and ±65. Check a smaller
+        # symmetric basis on every build. The Chrome diagnostic measures
+        # the production projection against the wider solutions.
+        for key, energy in [('peak', 1068), ('dip', 1507), ('satellite', 1835)]:
+            cfg = cases[key]
+            fields = accuracy.reference(cfg, 15)[0, :, 0]
+            position = np.argmin if key == 'dip' else np.argmax
+            with self.subTest(key=key):
+                actual = cfg['start'] + position(abs(fields), axis=0)
+                np.testing.assert_allclose(actual, energy, rtol=0, atol=1)
+
+    def test_laminar_design_points(self):
+        from tests.gui import benchmark_grating_trajectories as trajectories
+        cases = dict(trajectories.cases())
+        # s,p intensity probes from ±205, cross-checked at ±165.
+        for i, expected in [(0, [.2691386, .2677172]), (1, [.1950523, .1948319]),
+                            (3, [.1947089, .1924292]), (4, [.1425399, .1417705]),
+                            (5, [.0405659, .0405018])]:
+            cfg = dict(cases[f'{i}-sample-0'], testOrders=[-1])
+            with self.subTest(profile=trajectories.PROFILES[i][0]):
+                full = accuracy.reference(cfg, 65)[0, 0, 0]
+                np.testing.assert_allclose(abs(full)**2, expected, rtol=0, atol=2e-5)
+                if i in (4, 5):
+                    reduced = accuracy.raw_laminar(cfg)[0, 0, 0]
+                    np.testing.assert_allclose(abs(reduced)**2, expected, rtol=0, atol=3e-5)
+
+    def test_multilayer_modes(self):
+        cases = dict(accuracy.scans())
+        # Same Fourier width isolates errors in the slab construction,
+        # recursion, normalization and phase from errors in truncation.
+        for preset in ('etched', 'coated', 'checkerboard'):
+            for scan in ('cutoff', 'energy'):
+                cfg = dict(cases[f'{preset}-400-{scan}'], points=8)
+                self.check_binary_fields(cfg)
+        cfg = dict(cases['etched-400-Bragg'], points=2, stop=6.63, testOrders=[-7, -1])
+        self.check_binary_fields(cfg)
+        for n in (25, 45):
+            fields = accuracy.reference(cfg, n)
+            # Reflected -7 and transmitted -1 near the C/W Bragg peak.
+            np.testing.assert_allclose(abs(fields[[0, 1], [0, 1], [0, 1], 0])**2,
+                                       [.00046356, .11473486], rtol=0, atol=1.5e-5)
+
+    def test_zone_plate_modes(self):
+        cases = dict(accuracy.scans())
+        for name in ('zone-60-cutoff', 'zone-60-energy', 'zone-120-tilt'):
+            self.check_binary_fields(dict(cases[name], points=8))
+
+    def check_binary_fields(self, cfg):
+        same = accuracy.reference(cfg, 7)
+        zone = cfg['optic'] == 'zonePlate'
+        if zone:
+            wide = accuracy.reference(cfg, 25)
+        for b, (tr, base) in enumerate(accuracy.outputs(cfg)):
+            for j, order in enumerate(cfg.get('testOrders', accuracy.ORDERS)):
+                case = dict(cfg, order=order, base=base,
+                            geometry='transmitted' if tr else 'reflected')
+                with self.subTest(case=case):
+                    values = reference(dict(case, full=True)).T
+                    np.testing.assert_allclose(values, same[b, :, j], atol=2e-9,
+                                               rtol=0, equal_nan=False)
+                    if zone:
+                        error = accuracy.power_error(reference(case).T, wide[b, :, j])
+                        self.assertLess(error.max(), 2e-4)
+
+    def test_bent_crystal_propagation(self):
+        # Use the same tensor and direction cosines with an independent
+        # adaptive ODE integrator over the full depth, including the wings.
+        for name, cfg in accuracy.crystals():
+            if cfg['optic'] == 'bent':
+                with self.subTest(name=name):
+                    cfg = dict(cfg, points=15)
+                    np.testing.assert_allclose(reference(cfg).T, accuracy.crystal_reference(cfg),
+                                               atol=3e-8, rtol=0, equal_nan=False)
+
     def check_land_table(self, actual, ref, optic):
         # Eigensolvers can choose different signs, permutations and bases
         # within repeated eigenvalues. Compare the reconstructed operators.
@@ -758,6 +1150,7 @@ console.log(JSON.stringify(values));
         custom = (.37489, .87231)
         cases.extend(dict(c, aspect=a) for c in cases[-3:] if 'aspect' in c for a in custom)
         blazed = next(c for c in cases if c['optic'] == 'blazed')
+        cases.extend(dict(blazed, blazeTruncation=n, density=400.) for n in (12, 16, 25))
         cases.extend(dict(blazed, blaze=b, antiblaze=a)
                      for b, a in [(1.2345, 5.4321), (.725, 4.13), (4.2, 2.3)])
         ml = next(c for c in cases if c['optic'] == 'mlGrating')
@@ -833,7 +1226,7 @@ console.log(JSON.stringify(values));
                 if case['optic'] == 'blazed':
                     # Jacobi and NumPy can choose opposite signs for the same
                     # mode. Align both the facet weights and coefficient blocks.
-                    n = 16
+                    n = job['constants']['n']
                     weights = np.asarray(job['inputs'][3]).reshape(-1, n, 2)
                     ref = capture.inputs[3].view(np.float32).reshape(-1, n, 2)
                     signs = np.where((weights*ref).sum(axis=(0, 2)) < 0, -1., 1.)

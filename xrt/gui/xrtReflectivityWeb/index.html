@@ -160,6 +160,22 @@
           <label id="backLabel">Antiblaze (°)<input id="antiblaze" type="number" min="0" max="90" step="any" value="6" required></label>
         </div>
         <label id="linkLabel" hidden><input type="checkbox" id="linkFacets">Antiblaze = 90° − blaze</label>
+        <label id="binaryBasisLabel" hidden>Scan basis
+          <select id="binaryBasis">
+            <option value="predict" selected>Bethe predictor</option>
+            <option value="adaptive">Adaptive</option>
+            <option value="fixed">Reduced 8+4+4</option>
+          </select>
+        </label>
+        <label id="blazeBasisLabel" hidden>Scan basis
+          <select id="blazeBasis">
+            <option value="predict" selected>Bethe predictor</option>
+            <option value="">Reduced 8+4+4</option>
+            <option value="12">Symmetric ±12</option>
+            <option value="16">Symmetric ±16</option>
+            <option value="25">Symmetric ±25</option>
+          </select>
+        </label>
         <p id="profile"></p>
       </div>
       <div class="layer-grid" id="layerHeader">
