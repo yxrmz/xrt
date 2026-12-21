@@ -1,0 +1,194 @@
+import {names} from './palette.js';
+import {fieldPlot} from './fieldPlot.js';
+
+function limits(input) {
+    if (input.trim().toLowerCase()==='auto') return null;
+    const bounds = input.split(',').map(v => v.trim() ? Number(v) : NaN);
+    if (bounds.length!==2 || !bounds.every(Number.isFinite) || bounds[0]>=bounds[1])
+        throw new Error('Enter two increasing limits separated by a comma, or auto.');
+    return bounds;
+}
+
+export function fieldPanel(ui,run) {
+    const panel = ui('fieldPanel'), fixed = ui('fixedSlider'), probe = ui('probe');
+    const paint = fieldPlot(ui);
+    let cfg, axis, worker, active, pending, range, fixedUnit, rangeKey;
+    let scanning = false, nextFixed;
+    for (const name of names) ui('fieldColors').add(new Option(name,name));
+    ui('fieldColors').value = 'inferno';
+
+    function cancel() {
+        worker?.terminate();
+        worker = active = pending = null;
+    }
+    function visibility() {
+        const opened = ui('showField').checked && !ui('plot').hidden;
+        ui('probeBar').hidden = panel.hidden = !opened;
+        fixed.hidden = !opened || !cfg || (cfg.whole && cfg.axis==='energy');
+        ui('sliderLabel').hidden = fixed.hidden;
+        ui('fixedValue').hidden = fixed.hidden;
+        if (!opened) cancel();
+    }
+    function fail(message) {
+        ui('fieldError').textContent = message;
+        ui('fieldError').hidden = false;
+        ui('fieldTime').textContent = ui('fieldPosition').textContent = '';
+        ui('fieldNote').textContent = ui('fieldValue').textContent = '';
+    }
+    // Only one job is in flight. Coalesce intermediate positions while the
+    // worker is busy, showing completed frames during sustained dragging.
+    function send(job) {
+        if (active) { pending = job; return; }
+        if (!worker) {
+            worker = new Worker(new URL('fieldWorker.js',import.meta.url),{type:'module'});
+            worker.onmessage = ({data}) => {
+                if (!active.cancelled) {
+                    if (data.error) fail(data.error);
+                    else {
+                        paint(data);
+                        ui('fieldError').hidden = true;
+                        ui('fieldPosition').textContent = data.position;
+                        ui('fieldNote').textContent = data.note;
+                        const ms = Math.round(performance.now()-active.start);
+                        ui('fieldTime').textContent = `CPU FP64 · ${ms} ms${pending ? ' · updating' : ''}`;
+                    }
+                }
+                active = null;
+                if (pending) {
+                    const next = pending;
+                    pending = null;
+                    send(next);
+                }
+            };
+            worker.onerror = event => {
+                cancel();
+                fail(event.message || 'Could not start field worker.');
+            };
+        }
+        active = job;
+        worker.postMessage(job);
+    }
+    function request() {
+        if (panel.hidden || !cfg) return;
+        ui('fieldTime').textContent = 'Computing…';
+        const options = {tm:ui('fieldPol').value==='p',kind:ui('fieldKind').value,
+            samples:+ui('fieldSamples').value,orders:+ui('fieldOrders').value,
+            periods:+ui('fieldPeriods').value,radius:+ui('fieldRadius').value};
+        try {
+            options.limits = limits(ui('fieldDepth').value);
+            send({cfg,x:axis[probe.valueAsNumber],options,start:performance.now()});
+        } catch (error) {
+            if (active) active.cancelled = true;
+            pending = null;
+            fail(error.message);
+        }
+    }
+    function showFixed(value) {
+        const text = `${+value.toPrecision(9)} ${fixedUnit}`;
+        fixed.setAttribute('aria-valuetext',text);
+        ui('fixedValue').textContent = text;
+    }
+    function configureRange() {
+        const angular = ['energy','wavelength'].includes(cfg.axis);
+        fixedUnit = angular ? '°' : 'eV';
+        const key = [cfg.optic,cfg.geometry,cfg.axis,cfg.crystal,cfg.hkl].join();
+        if (rangeKey!==key) {
+            ui('sliderRange').value = 'auto';
+            rangeKey = key;
+        }
+        fixed.title = angular ? 'Grazing angle (°)' : 'Photon energy (eV)';
+        fixed.setAttribute('aria-label',fixed.title);
+        ui('rangeTitle').textContent = `Slider range (${fixedUnit})`;
+        const span = cfg.crystal ? (angular ? .01 : cfg.axis==='grazing' ? 5 : .1*cfg.fixed) :
+            angular ? (cfg.fixed>80 ? 5 : 2) : .5*cfg.fixed;
+        try {
+            range = limits(ui('sliderRange').value) ??
+                [Math.max(cfg.fixed-span,cfg.fixed*.1),Math.min(cfg.fixed+span,angular ? 90 : Infinity)];
+            if (range[0]<=0 || (angular && range[1]>90) || cfg.fixed<range[0] || cfg.fixed>range[1])
+                throw new Error('Use positive limits containing the fixed value. Angles cannot exceed 90°.');
+            fixed.disabled = false;
+            fixed.value = 10000*(cfg.fixed-range[0])/(range[1]-range[0]);
+            ui('sliderRange').placeholder = range.map(v => +v.toPrecision(7)).join(', ');
+            ui('sliderRange').title = ui('sliderRange').placeholder;
+            ui('sliderRange').setCustomValidity('');
+        } catch (error) {
+            fixed.disabled = true;
+            ui('sliderRange').setCustomValidity(error.message);
+            ui('sliderRange').reportValidity();
+            ui('sliderRange').setCustomValidity('');
+        }
+        showFixed(cfg.fixed);
+    }
+    function moveFixed() {
+        const value = range[0]+fixed.valueAsNumber*(range[1]-range[0])/10000;
+        showFixed(value);
+        return +value.toPrecision(14);
+    }
+    function submitFixed(value) {
+        if (scanning) { nextFixed = value; return; }
+        if (+ui('fixed').value===value) return;
+        ui('fixed').value = value;
+        scanning = true;
+        run(true);
+    }
+    fixed.oninput = () => {
+        const value = moveFixed();
+        if (ui('fieldLive').checked) submitFixed(value);
+    };
+    fixed.onchange = () => submitFixed(moveFixed());
+    ui('showField').onchange = () => {
+        visibility();
+        if (cfg && !panel.hidden) { configureRange(); request(); }
+    };
+    ui('fieldSettings').onclick = () => {
+        const options = ui('fieldOptions');
+        options.hidden = !options.hidden;
+        ui('fieldSettings').setAttribute('aria-expanded',String(!options.hidden));
+    };
+    ui('sliderRange').onchange = () => { if (cfg) configureRange(); };
+    panel.onchange = event => {
+        if (['fieldColors','fieldEdges','sliderRange','fieldLive'].includes(event.target.id)) return;
+        if (active) cancel();
+        if (event.target.id==='fieldKind') ui('fieldColors').value =
+            ui('fieldKind').value==='Phase' ? 'twilight' : 'inferno';
+        request();
+    };
+    panel.onkeydown = event => {
+        if (event.key==='Enter' && event.target.type==='text') {
+            event.preventDefault();
+            event.target.blur();
+        }
+    };
+    return {
+        request, visibility,
+        clear() {
+            scanning = false;
+            nextFixed = cfg = pending = null;
+            if (active) cancel();
+            visibility();
+            if (!panel.hidden) fail('Waiting for spectrum…');
+        },
+        failed() {
+            scanning = false;
+            nextFixed = pending = null;
+            if (active) active.cancelled = true;
+            if (!panel.hidden) fail('Check the scan parameters.');
+        },
+        set(config,x,sliding) {
+            cfg = config;
+            axis = x;
+            scanning = false;
+            visibility();
+            if (!sliding && !panel.hidden) configureRange();
+            ui('ordersLabel').hidden = ui('periodsLabel').hidden = cfg.order==null;
+            ui('radiusLabel').hidden = !cfg.whole || cfg.axis==='radius';
+            ui('fieldEdges').parentElement.hidden = Boolean(cfg.crystal);
+            request();
+            if (nextFixed!=null) {
+                const next = nextFixed;
+                nextFixed = null;
+                submitFixed(next);
+            }
+        }
+    };
+}

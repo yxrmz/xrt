@@ -1,12 +1,14 @@
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
+import {fieldPanel} from './fieldPanel.js';
 import {heatmap} from './map.js';
 import {crystalSketch, gratingSketch, zoneSketch, plateSketch} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
-const plot = chart(ui);
+const field = fieldPanel(ui,run);
+const plot = chart(ui,field.request);
 const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'});
 const map = heatmap(ui, worker);
 const mapping = () => form.elements.mode.value === 'map';
@@ -28,7 +30,7 @@ const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
 const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9', zone:'#bd8421'};
-let catalog, revision = 0, config, timer, result, runtimeTimer, percent;
+let catalog, revision = 0, config, timer, result, runtimeTimer, percent, sliding;
 
 function addLayer(key, name, width) {
     const element = document.createElement('div');
@@ -193,6 +195,7 @@ function layout() {
     show(ui('curveSettings'), !grid);
     show(ui('mapSettings'), grid);
     ui('curveTools').hidden = ui('plot').hidden = grid;
+    field.visibility();
     ui('mapTools').hidden = ui('map').hidden = !grid;
     const surface = grid && form.elements.projection.value === 'surface';
     ui('map').classList.toggle('surface', surface);
@@ -542,6 +545,7 @@ function stopRuntime(elapsed) {
 }
 
 function fail(message) {
+    field.failed();
     stopRuntime();
     ui('status').textContent = 'Scan unavailable';
     ui('light').className = 'light error';
@@ -550,7 +554,9 @@ function fail(message) {
     ui('download').disabled = true;
 }
 
-function run() {
+function run(fromSlider=false) {
+    sliding = fromSlider===true;
+    if (!sliding) field.clear();
     clearTimeout(timer);
     stopRuntime();
     ui('gpuDetails').hidden = true;
@@ -598,7 +604,7 @@ worker.onmessage = ({data}) => {
     if (config.axis === 'radius') data.axisLabel = ['Normalized radius','r/R'];
     data.transmit = config.geometry?.endsWith('transmitted');
     if (data.y) map.set(data);
-    else plot(data, config);
+    else plot(data, config, sliding);
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
@@ -619,6 +625,7 @@ worker.onmessage = ({data}) => {
         ui('download').disabled = true;
         worker.postMessage({type:'export', id:data.id});
     };
+    if (!data.y) field.set(config,data.x,sliding);
 };
 
 async function init() {
@@ -658,16 +665,19 @@ async function init() {
         updateFacets();
     };
     if (['#map', '#surface'].includes(location.hash)) form.elements.mode.value = 'map';
+    if (location.hash === '#field') ui('showField').checked = true;
     if (location.hash === '#surface') form.elements.projection.value = 'surface';
     layout();
     ui('backend').onchange = run;
     form.onsubmit = event => { event.preventDefault(); run(); };
     form.addEventListener('change', event => {
-        if (['mode', 'projection'].includes(event.target.name)) {
+        if (['mode', 'projection'].includes(event.target.name) || event.target.id==='showField') {
             const fragment = form.elements.projection.value === 'surface' ? '#surface' : '#map';
-            history.replaceState(null, '', location.pathname + location.search + (mapping() ? fragment : ''));
+            const curve = ui('showField').checked ? '#field' : '';
+            history.replaceState(null, '', location.pathname + location.search + (mapping() ? fragment : curve));
         }
         if (event.target.closest('.chart')) return;
+        field.clear();
         if (event.target.id === 'family') changeFamily();
         if (event.target.id === 'axis') swapAxis();
         if (['crystal','hkl','geometry','axis','asymmetry'].includes(event.target.id) && crystal()) checkBraggRange();

@@ -19,21 +19,25 @@ export function channels(fields, phase) {
     return data;
 }
 
-export function chart(ui) {
+export function chart(ui, onProbe) {
     const canvas = ui('plot'), ctx = canvas.getContext('2d');
     const style = getComputedStyle(canvas);
     const keys = ['s', 'p', 'mean'];
     let x, fields, efficiency, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
-    function setScan(result, config) {
+    const probe = ui('probe');
+    const linked = () => !ui('fieldPanel').hidden;
+    function setScan(result, config, keepProbe=false) {
         ({x, fields, efficiency, transmit} = result);
         [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
             ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
-        lo = 0;
-        hi = x.length - 1;
+        if (!keepProbe) {
+            lo = 0;
+            hi = x.length - 1;
+        }
         drag = null;
-        update();
+        update(keepProbe);
     }
-    function update() {
+    function update(keepProbe=false) {
         phase = !efficiency && document.querySelector('[name=quantity]:checked').value === 'phase';
         log = !phase && ui('log').checked;
         ui('log').disabled = ui('mean').disabled = phase;
@@ -47,10 +51,12 @@ export function chart(ui) {
         }
         if (!fields && !efficiency) return;
         data = efficiency ? {mean:efficiency} : channels(fields, phase);
-        cursor = lo;
-        for (let i = lo + 1; i <= hi; ++i) {
-            if (!Number.isFinite(data[active[0]][cursor]) ||
-                data[active[0]][i] > data[active[0]][cursor]) cursor = i;
+        if (!keepProbe) {
+            cursor = lo;
+            for (let i = lo + 1; i <= hi; ++i) {
+                if (!Number.isFinite(data[active[0]][cursor]) ||
+                    data[active[0]][i] > data[active[0]][cursor]) cursor = i;
+            }
         }
         draw();
     }
@@ -67,6 +73,13 @@ export function chart(ui) {
         ctx.clearRect(0, 0, w, h);
         const left = w < 450 ? 57 : 68, right = w - 20, top = 15, bottom = h - 54;
         bounds = {left, right};
+        probe.min = lo;
+        probe.max = hi;
+        probe.value = cursor;
+        if (linked()) {
+            ui('probeBar').style.marginLeft = left-7+'px';
+            ui('probeBar').style.width = right-left+14+'px';
+        }
         const xStep = tickStep(x[hi] - x[lo], Math.max(2, (right - left) / 80));
         const xp = i => left + (right - left) * (x[i] - x[lo]) / (x[hi] - x[lo]);
         let min = Infinity, max = 0;
@@ -171,7 +184,9 @@ export function chart(ui) {
         cursor = Math.max(lo, Math.min(hi, lo + Math.round(fraction * (hi - lo))));
         draw();
     }
-    canvas.onpointermove = inspect;
+    canvas.onpointermove = event => {
+        if (!linked() || drag!=null) inspect(event);
+    };
     canvas.onpointerdown = event => {
         if (!bounds) return;
         inspect(event);
@@ -184,6 +199,7 @@ export function chart(ui) {
         if (Math.abs(drag - cursor) >= 2) [lo, hi] = [Math.min(drag, cursor), Math.max(drag, cursor)];
         drag = null;
         draw();
+        if (linked()) onProbe();
     };
     canvas.onpointercancel = () => { drag = null; draw(); };
     canvas.ondblclick = ui('reset').onclick = () => {
@@ -197,10 +213,17 @@ export function chart(ui) {
         event.preventDefault();
         cursor = Math.min(hi, Math.max(lo, cursor + (event.key === 'ArrowLeft' ? -1 : 1)));
         draw();
+        if (linked()) onProbe();
     };
+    probe.oninput = () => {
+        cursor = probe.valueAsNumber;
+        draw();
+        if (ui('fieldLive').checked) onProbe();
+    };
+    probe.onchange = () => { if (!ui('fieldLive').checked) onProbe(); };
     new ResizeObserver(draw).observe(canvas);
-    document.querySelector('.chart').addEventListener('change', () => {
-        if (!canvas.hidden) update();
+    document.querySelector('.chart').addEventListener('change', event => {
+        if (!canvas.hidden && event.target.matches('#s,#p,#mean,#log,[name=quantity]')) update(linked());
     });
     return setScan;
 }

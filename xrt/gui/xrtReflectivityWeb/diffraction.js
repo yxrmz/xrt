@@ -58,7 +58,7 @@ function strain(S, rm, rs) {
     return [coeff(2), coeff(4)*Math.cos(alpha)-coeff(3)*Math.sin(alpha), x];
 }
 
-async function crystal(catalog, cfg, energies) {
+export async function crystal(catalog, cfg, energies) {
     const cell = catalog.crystals[cfg.crystal];
     const cut = reflection(cell, cfg.hkl);
     const factors = await structure(cell, cut, cfg.table);
@@ -88,27 +88,33 @@ async function crystal(catalog, cfg, energies) {
         if (sinB >= 1) throw new Error('Energy below the Bragg cutoff for this reflection.');
         return {k, sinB, thetaB: Math.asin(sinB), ...factors(energy, wavelength)};
     });
+    // The field probe needs the same geometry and strain before FP32 packing.
+    function ray({k, sinB, thetaB, chi0, ch, cb}, angle) {
+        // Rocking curves and maps follow the Bragg angle of each column.
+        const theta = reference ?? (cfg.axis === 'angle' || cfg.axis === 'map'
+            ? thetaB + angle*1e-6 : (laue ? 90-angle : angle)*pi/180 - alpha);
+        if (!(theta > 0 && theta <= pi/2))
+            throw new Error('Check grazing angle and asymmetry. The angle to the planes must be in (0°, 90°].');
+        const limit = laue ? pi/2-theta : theta;
+        if (Math.abs(alpha) >= limit - Number.EPSILON)
+            throw new Error(`${cfg.geometry} requires |asymmetry| below ${(limit*180/pi).toFixed(5)}° at this sample. Adjust the cut or scan range.`);
+        const sin = Math.sin(theta);
+        const incident = laue ? -Math.cos(theta+alpha) : -Math.sin(theta+alpha);
+        const outgoing = laue ? -Math.cos(theta-alpha) : Math.sin(theta-alpha);
+        const g0 = scale(chi0, -5000*k/incident);
+        const hgh = 1e4*h/outgoing;
+        const d0 = scale(chi0, 5000*k*(-1/incident+1/outgoing));
+        d0[0] += hgh*(sin-sinB);
+        const sh = Math.sin(theta-phi), chCos = Math.cos(theta-phi);
+        const gradient = flat ? 0 : hgh*(sp*sh*c2 - sp*chCos*invR + cp*sh*c1 +
+            invR/Math.tan(theta+phi)*(sp*sh-cp*chCos));
+        return {incident, outgoing, g0, d0, gradient, pol:1-2*sinB*sinB,
+                B:scale(cb,-5000*k/incident), H:scale(ch,5000*k/outgoing)};
+    }
     function allocate(count) {
         const rays = floats(10*count);
-        function write(j, {k, sinB, thetaB, chi0, ch, cb}, angle) {
-            // Rocking curves and maps follow the Bragg angle of each column.
-            const theta = reference ?? (cfg.axis === 'angle' || cfg.axis === 'map'
-                ? thetaB + angle*1e-6 : (laue ? 90-angle : angle)*pi/180 - alpha);
-            if (!(theta > 0 && theta <= pi/2))
-                throw new Error('Check grazing angle and asymmetry. The angle to the planes must be in (0°, 90°].');
-            const limit = laue ? pi/2-theta : theta;
-            if (Math.abs(alpha) >= limit - Number.EPSILON)
-                throw new Error(`${cfg.geometry} requires |asymmetry| below ${(limit*180/pi).toFixed(5)}° at this sample. Adjust the cut or scan range.`);
-            const sin = Math.sin(theta);
-            const incident = laue ? -Math.cos(theta+alpha) : -Math.sin(theta+alpha);
-            const outgoing = laue ? -Math.cos(theta-alpha) : Math.sin(theta-alpha);
-            const g0 = scale(chi0, -5000*k/incident);
-            const hgh = 1e4*h/outgoing;
-            const d0 = scale(chi0, 5000*k*(-1/incident+1/outgoing));
-            d0[0] += hgh*(sin-sinB);
-            const sh = Math.sin(theta-phi), chCos = Math.cos(theta-phi);
-            const gradient = flat ? 0 : hgh*(sp*sh*c2 - sp*chCos*invR + cp*sh*c1 +
-                invR/Math.tan(theta+phi)*(sp*sh-cp*chCos));
+        function write(j, column, angle) {
+            const {incident,outgoing,g0,d0,gradient,pol,B,H} = ray(column,angle);
             const rear = d0[0] - gradient*thickness;
             const reduce = d => {
                 if (!gradient) return 0;
@@ -116,8 +122,7 @@ async function crystal(catalog, cfg, energies) {
                 return a - 2*pi*Math.round(a/(2*pi));
             };
             const phases = [reduce(d0[0]), reduce(rear)];
-            rays.set([...d0, ...scale(cb, -5000*k/incident), ...scale(ch, 5000*k/outgoing),
-                      gradient, 1-2*sinB*sinB, ...(laue ? phases : phases.reverse())], 10*j);
+            rays.set([...d0, ...B, ...H, gradient, pol, ...(laue ? phases : phases.reverse())], 10*j);
             const flux = transmitted ? 1 : Math.sqrt(Math.abs(outgoing/incident));
             if (!laue && !transmitted) return [flux, 0];
             // Restore the removed trace. The flat Laue diffracted field in
@@ -136,7 +141,7 @@ async function crystal(catalog, cfg, energies) {
                 constants:!laue && transmitted ? {} : {laue, transmitted}, groups:Math.ceil(count/64),
                 layout:{stride:3, s:0, p:1, flag:2, grating:false}};
     }
-    return {columns, allocate};
+    return {columns, allocate, ray};
 }
 
 export function susceptibility([dr,di]) {

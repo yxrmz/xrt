@@ -1,0 +1,111 @@
+// Single-ray fields, in nm, with the tangential carrier removed. As in
+// raycing field_map, the propagated pair is (Ey, -Z0 Hx) or (Z0 Hy, Ex).
+import {material, multiply as mul, divide, root, exponential} from './materials.js';
+import {susceptibility} from './diffraction.js';
+
+const pi = Math.PI, one = [1,0], zero = [0,0];
+const plus = ([a,b],[x,y]) => [a+x,b+y];
+const minus = ([a,b],[x,y]) => [a-x,b-y];
+const wave = ([x,y],d) => exponential([-d*y,d*x]);
+
+export function grid({limits,samples}, height, margin) {
+    const [lo,hi] = limits ?? [-margin,height+margin];
+    if (!(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo))
+        throw new Error('Enter increasing depth limits in nm.');
+    const dz = (hi-lo)/samples;
+    const z = Float64Array.from({length:samples},(_,i) => lo+(i+.5)*dz);
+    return {z,lo,hi,dz,edges:[],width:0};
+}
+
+export function quantity({kind,tm,k}, [a,b], [c,d], [x,y], eps) {
+    if (kind === 'Phase') return Math.atan2(b,a);
+    if (kind === 'Normal flux') return a*c+b*d;
+    const intensity = tm ? c*c+d*d+x*x+y*y : a*a+b*b;
+    if (kind === 'Absorption') return k*eps[1]*intensity;
+    return kind === 'Amplitude' ? Math.sqrt(intensity) : intensity;
+}
+
+async function planar(catalog,cfg,probe) {
+    const {energy,angle,tm,k} = probe;
+    const s = Math.sin(angle), c = Math.cos(angle);
+    const stack = Boolean(cfg.bottom), plate = cfg.geometry === 'transmitted';
+    const medium = async m => {
+        const offset = m ? (await material(catalog,cfg.table,m))(energy) : zero;
+        const chi = susceptibility(offset), eps = plus(one,chi);
+        const q = root(plus([s*s,0],stack ? [2*offset[0],-2*offset[1]] : chi));
+        return {eps,q,y:tm ? divide(q,eps) : q};
+    };
+    const [air,top,bottom,base] = await Promise.all([null,cfg.top,cfg.bottom,cfg.substrate].map(medium));
+    const layers = [{...air,z:0,a:one}];
+    let height = 0;
+    function append(m,d) {
+        layers.push({...m,z:height,d,p:wave(m.q,k*d)});
+        height += d;
+    }
+    if (stack) for (let i=0; i<(cfg.pairs ?? 1); i++) {
+        if (cfg.top) append(top,cfg.top.width);
+        append(bottom,cfg.bottom.width);
+    }
+    const margin = Math.min(100,Math.max(5,3*pi/(k*s)));
+    // Default to the entrance region of a thick plate, as in Qt.
+    const field = grid(probe,height,margin);
+    if (plate) append(base,1e6*cfg.thickness);
+    layers.push({...(plate ? air : base),z:height,b:zero});
+    // Backward Fresnel recursion. Measure each wave's path from the face
+    // where it enters the layer, so evanescent waves never grow.
+    let load = zero;
+    for (let i=layers.length-1; i>0; --i) {
+        const layer = layers[i], y = layers[i-1].y;
+        const r = divide(minus(y,layer.y),plus(y,layer.y));
+        layer.b = mul(load,layer.p ?? one);
+        const echo = mul(layer.b,layer.p ?? one);
+        const den = plus(one,mul(r,echo));
+        layer.a = divide(plus(one,r),den);
+        load = plate && !cfg.rear && i===layers.length-1 ? zero : divide(plus(r,echo),den);
+    }
+    layers[0].b = load;
+    let next = one;
+    for (const layer of layers.slice(1)) {
+        layer.a = mul(next,layer.a);
+        layer.b = mul(layer.a,layer.b);
+        next = mul(layer.a,layer.p ?? one);
+        if (layer.z>=field.lo && layer.z<=field.hi) field.edges.push([0,layer.z,1,layer.z]);
+    }
+    let i = 0;
+    field.values = field.z.map(z => {
+        while (i+1<layers.length && layers[i+1].z<=z) i++;
+        const layer = layers[i];
+        const a = mul(layer.a,wave(layer.q,k*(z-layer.z)));
+        const b = layer.d == null && i ? zero : mul(layer.b,wave(layer.q,k*(layer.z+(layer.d ?? 0)-z)));
+        const f = plus(a,b);
+        return quantity(probe,f,mul(layer.y,minus(a,b)),divide(mul([-c,0],f),layer.eps),layer.eps);
+    });
+    field.note = cfg.roughness || cfg.substrateRms ? 'Smooth interfaces · RMS omitted' : 'Uniform along surface';
+    if (plate) {
+        field.note += cfg.rear ? ' · Coherent rear face' : ' · Single pass';
+        if (height>field.hi) field.note += ` · Rear face at ${+height.toPrecision(7)} nm`;
+    }
+    return field;
+}
+
+export async function fieldMap(catalog,cfg,x,options) {
+    const {axis,fixed} = cfg;
+    const {samples,kind,tm} = options;
+    if (!(Number.isInteger(samples) && samples>=32 && samples<=4096))
+        throw new Error('Use 32–4096 depth samples.');
+    const energy = axis==='energy' ? x : axis==='energyOffset' ? fixed+x :
+        axis==='wavelength' ? catalog.ch/(10*x) : fixed;
+    const degrees = axis==='radius' || cfg.whole ? 90 :
+        axis==='angle' || axis==='grazing' ? x : fixed;
+    const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar};
+    const solver = cfg.crystal ? (await import('./fieldCrystal.js')).crystalField :
+        cfg.order != null ? (await import('./fieldGrating.js')).gratingField : planar;
+    const field = await solver(catalog,cfg,probe,x);
+    if (!field.values.every(Number.isFinite)) throw new Error('Nonfinite field. Check depth and orders.');
+    const quantityLabel = {Intensity:'|E|²',Amplitude:'|E|',Phase:cfg.crystal ? 'Projected phase (rad)' :
+        (tm ? 'Hᵧ' : 'Eᵧ')+' phase (rad)',Absorption:'Absorption (nm⁻¹)','Normal flux':'Normal flux'};
+    const mean = cfg.crystal && !field.width;
+    const label = mean ? 'Mean '+quantityLabel[kind].toLowerCase() : quantityLabel[kind];
+    const grazing = field.grazing ?? degrees;
+    return {...field,label,kind,position:`${+energy.toPrecision(8)} eV · ${+grazing.toPrecision(8)}°`};
+}

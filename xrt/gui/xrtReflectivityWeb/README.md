@@ -65,6 +65,39 @@ No Python, npm, external CDN or calculation service is required at runtime.
   to zoom. CSV export includes the entire scan, complex s and p amplitudes,
   intensities, parameters and the backend that produced the data.
 
+### Local field map
+
+Select **Field map** on a 1D scan or open the calculator with `#field`.
+Click the curve, use the arrow keys or move the horizontal slider to probe
+a sample. The vertical slider changes the fixed energy or grazing angle
+and recalculates the spectrum. Change its range under **Settings**.
+Clear **Live** to calculate on slider release. Dragging the curve still zooms.
+
+The field runs locally in a separate JavaScript FP64 worker. The timer
+above the map includes the wait for the worker and canvas drawing. The
+spectrum keeps its selected backend. During a drag only the latest pending
+position is retained. The map shows the energy and grazing angle of the
+displayed result, which can trail the slider on slower devices.
+
+Choose s or p and amplitude, intensity, phase (radians), absorption per nm
+or normal flux. Fields are relative to unit incident electric amplitude.
+Depth increases into the sample from zero in nm. Enter two comma-separated
+limits to zoom in depth. Hover or touch the image for a numerical value.
+
+- Planar fields use smooth interfaces and omit interface RMS. A plate
+  opens near the entrance. Extend the depth range to see the back face.
+  The coherent rear-face option includes the return through the substrate.
+- Crystal fields use two-wave propagation with the scan's asymmetry and
+  elastic data. The horizontal coordinate covers one lattice spacing.
+  Absorption and flux are averaged over that spacing.
+- Gratings and zone plates use a local Fourier expansion with independent
+  truncation (default ±8), including all retained orders together. A
+  scattering matrix propagates both directions through the pattern.
+  Blazed profiles use one horizontal slice per four depth samples.
+  Increasing **Periods** repeats the same cell. For whole-plate spectra,
+  choose the illuminated local radius in **Settings**. The centre has
+  no finite local period.
+
 ### Mirrors and plates
 
 Use **Mirrors and multilayers** for reflection from the front surface or

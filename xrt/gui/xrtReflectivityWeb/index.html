@@ -211,12 +211,14 @@
         <label class="p"><input id="p" type="checkbox" checked>p</label>
         <label class="mean"><input id="mean" type="checkbox">Unpolarized</label>
         <span class="mean" id="meanEfficiency" hidden>Diffraction efficiency η</span>
+        <label class="field-toggle"><input id="showField" type="checkbox">Field map</label>
         <button id="reset" type="button" hidden>Reset zoom</button>
         </div>
         <label class="log"><input id="log" type="checkbox" checked>Log scale</label>
       </div>
       <div class="plot">
         <canvas id="plot" tabindex="0" aria-label="Reflectivity plot. Use arrow keys to inspect values or drag horizontally to zoom."></canvas>
+        <input type="range" id="fixedSlider" min="0" max="10000" aria-label="Fixed scan parameter" hidden>
         <div id="map" hidden>
           <canvas id="grid" hidden></canvas>
           <div id="viewport"><canvas id="gpuMap"></canvas><canvas id="cpuMap"></canvas></div>
@@ -224,7 +226,41 @@
         </div>
         <div id="error" role="alert" hidden></div>
       </div>
-      <div id="readout"><span id="position"></span><span class="s" id="sValue"></span><span class="p" id="pValue"></span><span class="mean" id="meanValue"></span></div>
+      <div id="probeBar" hidden>
+        <input type="range" id="probe" aria-label="Field probe on spectrum" min="0" max="1">
+      </div>
+      <div id="readout"><span id="position"></span><span class="s" id="sValue"></span><span class="p" id="pValue"></span><span class="mean" id="meanValue"></span><span id="fixedValue"></span></div>
+      <div id="fieldPanel" hidden>
+        <div class="field-tools">
+          <h2>Field map</h2>
+          <select id="fieldKind" aria-label="Field quantity">
+            <option>Amplitude</option><option>Intensity</option><option>Phase</option>
+            <option>Absorption</option><option>Normal flux</option>
+          </select>
+          <select id="fieldPol" aria-label="Field polarization">
+            <option value="s">s · TE</option><option value="p">p · TM</option>
+          </select>
+          <label><input id="fieldLive" type="checkbox" checked>Live</label>
+          <button type="button" id="fieldSettings" aria-expanded="false" aria-controls="fieldOptions">Settings</button>
+        </div>
+        <div id="fieldOptions" hidden>
+          <label>Depth (nm)<input id="fieldDepth" type="text" value="auto" placeholder="−10, 100"></label>
+          <label>Samples<input id="fieldSamples" inputmode="numeric" type="text" value="384"></label>
+          <label>Colormap<select id="fieldColors"></select></label>
+          <label id="ordersLabel">Orders ±<input id="fieldOrders" type="text" inputmode="numeric" value="8"></label>
+          <label id="periodsLabel">Periods<input id="fieldPeriods" type="text" inputmode="numeric" value="1"></label>
+          <label id="radiusLabel">Local r/R<input id="fieldRadius" type="text" inputmode="decimal" value="1"></label>
+          <label id="sliderLabel"><span id="rangeTitle">Slider range</span><input id="sliderRange" type="text" value="auto"></label>
+          <label class="edges"><input id="fieldEdges" type="checkbox" checked>Interfaces</label>
+          <p>Enter ranges as min, max or auto. Depth increases into the sample. Click the spectrum or slide below it to move the probe.</p>
+        </div>
+        <div class="field-info"><span id="fieldPosition"></span><output id="fieldTime"></output></div>
+        <div class="field-plot">
+          <canvas id="fieldCanvas" aria-label="Field as a function of depth"></canvas>
+          <div id="fieldError" role="alert" hidden></div>
+        </div>
+        <div class="field-info"><span id="fieldNote"></span><span id="fieldValue"></span></div>
+      </div>
       <div id="cameraTools" hidden>
         <span>Drag to rotate · Scroll or pinch to zoom</span>
         <label>Height <input id="height" type="range" min="25" max="200" step="5" value="100">

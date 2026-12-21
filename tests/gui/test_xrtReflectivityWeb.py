@@ -456,8 +456,90 @@ class TestWebReflectivity(unittest.TestCase):
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
-                     'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js'):
+                     'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
+                     'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
+                     'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for field reconstruction')
+    def test_field_maps(self):
+        # Uniform normal flux before the stack or beyond a finite plate.
+        # Compare with the NumPy amplitude at smooth interfaces.
+        mirror, _, coated, stack = list(cases())[:4]
+        probes = []
+        plates = [c for c in transmission_cases() if c.get('bottom') and c['axis']=='angle']
+        for cfg in (mirror, coated, stack, *plates):
+            cfg = dict(cfg, start=.22, stop=.23, points=2)
+            ref = reference(dict(cfg, roughness=0., substrateRms=0.))
+            for tm in (False, True):
+                power = abs(ref[int(tm), 0])**2
+                probes.append([cfg, tm, power if 'thickness' in cfg else 1-power])
+        diff = list(diffraction_cases())
+        crystals = [dict(c, axis='angle', fixed=9000., asymmetry=2., rotation=13.)
+                    for c in diff[:4]]
+        laminar, blazed, ml = diff[6:]
+        gratings = [laminar, blazed, ml,
+                    dict(ml, preset='coated', depth=7.5, pairs=5, base=20., geometry='transmitted'),
+                    dict(ml, preset='checkerboard', pairs=6, bottom=dict(ml['bottom'], width=3.)),
+                    dict(laminar, optic='zonePlate', zone=laminar['substrate'], height=150.,
+                         period=80., base=20., geometry='transmitted')]
+        configs = crystals + [dict(c, axis='angle', fixed=1000.) for c in gratings]
+        script = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {fieldMap} from './field.js';
+globalThis.fetch = async url => ({ok:true, json:async()=>JSON.parse(await readFile(url))});
+const cat = JSON.parse(await readFile('data/catalog.json'));
+const settings = {samples:64, orders:8, periods:2, kind:'Amplitude'};
+for (const [cfg,tm,power] of PROBES) {
+    const limits = cfg.thickness ? [50,70] : [-20,0];
+    const flux = await fieldMap(cat,cfg,.22,{...settings,tm,limits,kind:'Normal flux'});
+    const expected = Math.sin(.22*Math.PI/180)*power;
+    assert.ok(flux.values.every(v => Math.abs(v-expected)<1e-10));
+}
+const values = [];
+for (const cfg of CONFIGS) {
+    const x = cfg.crystal ? 20 : cfg.zone ? 90 : 2;
+    for (const tm of [false,true]) {
+        const f = await fieldMap(cat,cfg,x,{...settings,tm});
+        assert.equal(f.values.length,64*256);
+        values.push([f.values[7*256+41],f.values[29*256+181],f.values[58*256+90]]);
+        if (!cfg.crystal) assert.equal(f.periods,2);
+    }
+}
+const plate = CONFIGS.at(-1);
+await assert.rejects(fieldMap(cat,plate,90,{...settings,orders:0}),/orders/);
+await assert.rejects(fieldMap(cat,plate,90,{...settings,limits:[3,2]}),/depth/);
+console.log(JSON.stringify(values));
+""".replace('PROBES', json.dumps(probes)).replace('CONFIGS', json.dumps(configs))
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=script, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Qt field_map NumPy FP64 at three pixel centres, s then p per
+        # geometry. Its Fourier solver uses eigendecomposition, independent
+        # of the browser's scattering matrix doubling.
+        np.testing.assert_allclose(json.loads(result.stdout), [
+            [.001085731005687, 2.627556e-14, 3.759291e-26],
+            [.002438616993005, 1.516737e-12, 2.552557e-23],
+            [.001418696970832, .000154718466073, .000045928671676],
+            [.003372836634329, .000564144186110, .000176440505744],
+            [.8161723175426, .9789064792418, .2962303279149],
+            [.7797546454241, .9302029327720, .5708519408611],
+            [.8090394806738, .9813095687715, .5346295133940],
+            [.7735729325019, .8947587809909, .5443908511775],
+            [1.357388232229, .3940603313701, .1570225453146],
+            [1.356267840305, .3944682179588, .1570924191503],
+            [1.515550883492, .9472766055869, .1144089217664],
+            [1.514621404491, .9488458150718, .1141726957248],
+            [1.055525809273, .3601534181421, .05505300298507],
+            [1.055302706021, .3579210732163, .05486405916710],
+            [1.506182339277, .0337375725617, .06646804966390],
+            [1.505476020191, .0344053568788, .06617542374916],
+            [1.551837690038, .0932088566770, .01591505548020],
+            [1.550308816882, .0933325713844, .01592145559112],
+            [1.001030607787, .7096585662078, .9611650468966],
+            [1.001021069233, .7098399315864, .9616382194466],
+        ], rtol=1e-8, atol=2e-10)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the optical sketches')
     def test_sketches(self):
