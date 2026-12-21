@@ -3,12 +3,24 @@
 // Check two propagating rays before trusting a kernel on this device.
 import {prepare} from './materials.js';
 
-// NumPy FP64, [Re(s), Im(s), Re(p), Im(p)] at 2 and 3 degrees.
+// NumPy FP64, [Re(s), Im(s), Re(p), Im(p)] at two scan points.
 // test_xrtReflectivityWeb checks these values against the desktop solver.
 const gold = {name:'Au', density:19.32};
+const plate = {optic:'zonePlate', zone:gold, height:100, period:60, aspect:.5, order:1,
+    substrate:{name:'Si',density:2.33},base:100, axis:'energy',start:900,stop:1000};
 const bilayer = {substrate:{name:'Si', density:2.33}, aspect:.3,
     top:{name:'C', density:1.7, width:3}, bottom:{name:'W', density:19.3, width:2}};
 export const checks = {
+    zonePlate: {
+        shape: {...plate,fixed:90,geometry:'transmitted'},
+        fields: [-.29030154,-.05557222,-.29023215,-.05555066,
+                 -.27267166,-.08478200,-.27261873,-.08476029]
+    },
+    zoneTilt: {
+        shape: {...plate,fixed:70,geometry:'reflected'},
+        fields: [.00070847,.00009845,-.00053303,-.00007340,
+                 .00045573,-.00008108,-.00034279,.00006218]
+    },
     laminar: {
         shape: {substrate:gold, aspect:.5, depth:15},
         fields: [-.24468564, -.02355391, -.24414246, -.02451320,
@@ -41,7 +53,11 @@ export function checkConfig(optic) {
 // to storage buffers using the same compact layout as the desktop runner.
 function compactJob(job) {
     const c = job.constants, n = c.n;
-    if (job.kernel === 'grating_multilayer') {
+    if (job.kernel === 'zone_plate') {
+        job.scratch = 8 * job.count * c.workspace;
+        c.spill = true;
+        c.workspace = 1;
+    } else if (job.kernel === 'grating_multilayer') {
         job.scratch += 8 * job.count * c.workspace;
         c.workspace = 1; // grating_slab.local_size() == 0
     } else {

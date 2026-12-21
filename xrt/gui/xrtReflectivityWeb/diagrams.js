@@ -141,6 +141,35 @@ export function crystalSketch({direct, cut, name, geometry, alpha, bent, rm, rs}
         text(266,130,`d = ${cut.d.toFixed(3)} Å`,center));
 }
 
+// Plan view uses the paraxial r² spacing. The enlarged local section
+// shows one zone and gap per period, with the optional support below.
+export function zoneSketch({aspect, height, order, period, outerWidth, stopRatio = 0,
+                            name, substrate, geometry, colors}) {
+    const ring = (r,fill) => `<circle cx="60" cy="66" r="${r}" fill="${fill}"/>`;
+    const nm = value => `${+value.toPrecision(4)} nm`;
+    const p = period ?? 2*outerWidth;
+    const gap = substrate ? '#d1dce3' : '#f3f7f9';
+    let svg = ring(51,gap);
+    for (let i = 10; i > 0; --i) {
+        svg += ring(51*Math.sqrt(i/10),colors.zone) + ring(51*Math.sqrt((i-aspect)/10),gap);
+    }
+    if (stopRatio) svg += ring(51*stopRatio,'#31475b');
+    const floor = 79, w = 44*aspect, h = height ? clamp(20*(height/p)**.25,7,30) : 0;
+    const top = floor-h;
+    svg += stroke('M101 59h10v14h-10Z M111 59L143 44 M111 73L143 91','#57768a',1,'stroke-dasharray="3 2"');
+    if (substrate) svg += slab(148,floor,148,11,colors.substrate,'#c0d0db');
+    for (let i = 2; h && i >= 0; --i)
+        svg += slab(178+44*i-w/2,top,w,h,colors.zone,'#edc873');
+    const arrow = (a,b) => stroke(line([a,b]),'#da6329',2,'marker-end="url(#arrow)"');
+    svg += arrow([229,5],[229,top-9]);
+    const transmit = geometry === 'transmitted';
+    const start = transmit ? floor+(substrate ? 13 : 2) : top-9;
+    svg += arrow([229,start],[229+(order ? 41*Math.sign(order) : 0), transmit ? 114 : 8]);
+    svg += stroke('M178 89v12m0 -6h44m0 -6v12','#597884') + text(200,108,'p',center+' font-style="italic"');
+    svg += text(60,135,short(name)+(substrate ? ' / '+short(substrate) : ''),center);
+    return svg + text(228,131,`${outerWidth ? 'Rim ' : ''}p = ${nm(p)} · h = ${nm(height)}`,center);
+}
+
 // Extrude a cross section towards the upper right, drawing from back to front.
 const back = ([x,y]) => [x+14,y-13];
 function slab(x, y, width, height, color, surface) {

@@ -23,9 +23,9 @@ export function chart(ui) {
     const canvas = ui('plot'), ctx = canvas.getContext('2d');
     const style = getComputedStyle(canvas);
     const keys = ['s', 'p', 'mean'];
-    let x, fields, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
+    let x, fields, efficiency, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
     function setScan(result, config) {
-        ({x, fields, transmit} = result);
+        ({x, fields, efficiency, transmit} = result);
         [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
             ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
         lo = 0;
@@ -34,18 +34,19 @@ export function chart(ui) {
         update();
     }
     function update() {
-        phase = document.querySelector('[name=quantity]:checked').value === 'phase';
+        phase = !efficiency && document.querySelector('[name=quantity]:checked').value === 'phase';
         log = !phase && ui('log').checked;
         ui('log').disabled = ui('mean').disabled = phase;
-        ui('title').textContent = transmit ? (phase ? 'Transmission phase' : 'Transmittance') :
+        ui('title').textContent = efficiency ? 'Diffraction efficiency' :
+            transmit ? (phase ? 'Transmission phase' : 'Transmittance') :
             phase ? 'Reflection phase' : 'Reflectivity';
-        active = keys.filter(k => ui(k).checked && (!phase || k !== 'mean'));
+        active = efficiency ? ['mean'] : keys.filter(k => ui(k).checked && (!phase || k !== 'mean'));
         if (!active.length) {
             ui('s').checked = true;
             active = ['s'];
         }
-        if (!fields) return;
-        data = channels(fields, phase);
+        if (!fields && !efficiency) return;
+        data = efficiency ? {mean:efficiency} : channels(fields, phase);
         cursor = lo;
         for (let i = lo + 1; i <= hi; ++i) {
             if (!Number.isFinite(data[active[0]][cursor]) ||
@@ -114,7 +115,7 @@ export function chart(ui) {
         ctx.save();
         ctx.translate(13, (top + bottom) / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText(phase ? 'Phase (°)' : transmit ? 'Transmittance' : 'Reflectivity', 0, 0);
+        ctx.fillText(efficiency ? 'Efficiency η' : phase ? 'Phase (°)' : transmit ? 'Transmittance' : 'Reflectivity', 0, 0);
         ctx.restore();
         ctx.save();
         ctx.beginPath();
@@ -151,7 +152,7 @@ export function chart(ui) {
                 value.textContent = 'Unconverged';
                 continue;
             }
-            value.textContent = (key === 'mean' ? 'avg' : key) + '  ' +
+            value.textContent = (efficiency ? 'η' : key === 'mean' ? 'avg' : key) + '  ' +
                 (phase ? v.toFixed(3) + '°' : v.toPrecision(5));
             ctx.beginPath();
             ctx.arc(xp(cursor), Math.min(bottom, py(key, cursor)), 4, 0, tau);

@@ -48,6 +48,7 @@
         <option value="laminar">Laminar grating</option>
         <option value="blazed">Blazed grating</option>
         <option value="mlGrating">Multilayer grating</option>
+        <option value="zonePlate">Zone plate</option>
       </select>
       <div class="segments optics">
         <label><input type="radio" name="optic" value="mirror">Mirror</label>
@@ -96,6 +97,32 @@
         </div>
         <p id="spacing"></p>
       </div>
+      <div id="zoneSettings" hidden>
+        <div class="row">
+          <label>Output beam<select id="zoneBeam">
+            <option value="transmitted">Transmitted</option>
+            <option value="reflected">Reflected</option>
+          </select></label>
+          <label>Order<input id="zoneOrder" type="number" min="-7" max="7" value="1" required></label>
+          <label id="zoneModeLabel">Calculation mode<select id="zoneMode">
+            <option value="local">Local</option>
+            <option value="whole">Whole plate</option>
+          </select></label>
+          <label>Zone solver<select id="zoneSolver">
+            <option value="auto">Reduced (auto)</option>
+            <option value="full">Fourier slab</option>
+          </select></label>
+          <label id="periodLabel">Local period (nm)<input id="period" type="number" min="0" step="any" value="60" required></label>
+          <label id="outerLabel">Outer zone width (nm)<input id="outerWidth" type="number" min="0" step="any" value="30" required></label>
+          <label>Zone / period<input id="zoneRatio" type="number" min="0" max="1" step="any" value="0.5" required></label>
+          <label id="stopLabel">Stop / diameter<input id="stopRatio" type="number" min="0" max="1" step="any" value="0" required></label>
+          <label id="radialLabel">Radial points<input id="radialPoints" type="number" min="1" max="256" value="32" required></label>
+          <label>Zone height (nm)<input id="zoneHeight" type="number" min="0" step="any" value="100" required></label>
+          <label id="supportLabel">Support (nm)<input id="supportWidth" type="text" value="100" required></label>
+        </div>
+        <label id="membraneLabel"><input id="membrane" type="checkbox">Include support</label>
+        <p id="zoneInfo"></p>
+      </div>
       <div id="gratingSettings" hidden>
         <div id="stackSettings" class="row" hidden>
           <label>Stack preset
@@ -142,7 +169,7 @@
     <section class="chart">
       <div class="chart-title">
         <div><h2 id="title">Reflectivity</h2><div id="subtitle"></div></div>
-        <div class="segments">
+        <div class="segments" id="quantitySelector">
           <label><input type="radio" name="quantity" value="intensity" checked>Intensity</label>
           <label><input type="radio" name="quantity" value="phase">Phase</label>
         </div>
@@ -173,6 +200,7 @@
         <label class="s"><input id="s" type="checkbox" checked>s</label>
         <label class="p"><input id="p" type="checkbox" checked>p</label>
         <label class="mean"><input id="mean" type="checkbox">Unpolarized</label>
+        <span class="mean" id="meanEfficiency" hidden>Diffraction efficiency η</span>
         <button id="reset" type="button" hidden>Reset zoom</button>
         </div>
         <label class="log"><input id="log" type="checkbox" checked>Log scale</label>

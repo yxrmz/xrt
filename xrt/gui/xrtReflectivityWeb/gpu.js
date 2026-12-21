@@ -12,7 +12,7 @@ export async function openGPU() {
     device.lost.then(() => { lost = true; });
 
     async function shader(name) {
-        const parts = name === 'grating_multilayer' ? ['grating_slab', name] :
+        const parts = ['grating_multilayer','zone_plate'].includes(name) ? ['grating_slab', name] :
             name === 'bragg_transmit' ? ['pytte_reduced', name] :
             name.startsWith('grating_') || name === 'pytte_reduced' ? [name] : ['fresnel', name];
         const source = await Promise.all(parts.map(async shader =>
@@ -62,7 +62,10 @@ export async function openGPU() {
         }
         const inputs = (job.inputs ?? (shared ? [rays, shared] : [rays])).map(upload);
         const output = buffer('out', total * resultBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-        const result = {buffer: output, offset: first * resultBytes, size:count*resultBytes};
+        // Zone basis changes can split a row at any ray. Bind from an aligned
+        // offset and let collect skip the leading slots in that binding.
+        const prefix = layout ? first % 32 : 0;
+        const result = {buffer: output, offset:(first-prefix)*resultBytes, size:(count+prefix)*resultBytes};
         const commands = device.createCommandEncoder();
         function dispatchPass(pipe, resources, groups) {
             const entries = resources.map((resource, binding) => ({binding, resource}));

@@ -2,7 +2,7 @@ import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {heatmap} from './map.js';
-import {crystalSketch, gratingSketch} from './diagrams.js';
+import {crystalSketch, gratingSketch, zoneSketch} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
@@ -13,12 +13,15 @@ const mapping = () => form.elements.mode.value === 'map';
 const optic = () => ui('family').value === 'planar' ? form.elements.optic.value : ui('family').value;
 const crystal = () => ['crystal', 'bent'].includes(optic());
 const grating = () => ['laminar', 'blazed', 'mlGrating'].includes(optic());
+const zone = () => optic() === 'zonePlate';
+const radial = () => zone() && !mapping() && ui('axis').value === 'radius';
+const whole = () => zone() && !mapping() && ui('axis').value !== 'angle' && ui('zoneMode').value === 'whole';
 const number = id => ui(id).valueAsNumber;
 const cell = () => catalog.crystals[ui('crystal').value];
 const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
-const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9'};
+const colors = {top: '#219a93', bottom: '#365c82', substrate: '#9dabb9', zone:'#bd8421'};
 let catalog, revision = 0, config, timer, result, runtimeTimer, percent;
 
 function addLayer(key, name, width) {
@@ -94,6 +97,25 @@ function gratingProfile() {
     return cfg;
 }
 
+function zoneProfile() {
+    const geometry = ui('zoneBeam').value;
+    const cfg = {geometry, order:number('zoneOrder'), aspect:number('zoneRatio'),
+        height:number('zoneHeight'), whole:whole(), full:ui('zoneSolver').value === 'full'};
+    if (radial() || whole()) cfg.outerWidth = number('outerWidth');
+    else cfg.period = number('period');
+    if (whole()) {
+        cfg.stopRatio = number('stopRatio');
+        if (!radial()) cfg.radialPoints = number('radialPoints');
+    }
+    if (ui('membrane').checked) {
+        const width = ui('supportWidth').value.trim();
+        cfg.base = geometry === 'reflected' && /^(\+?inf(inity)?|∞)$/i.test(width) ? null : +width;
+        if (cfg.base !== null && !(Number.isFinite(cfg.base) && cfg.base > 0))
+            throw new Error('Use a positive support thickness. Only reflection accepts inf.');
+    }
+    return cfg;
+}
+
 function diagram() {
     const planar = ui('family').value === 'planar';
     const figure = ui('schematic');
@@ -110,7 +132,15 @@ function diagram() {
         figure.parentElement.hidden = true;
         return;
     }
-    if (crystal()) {
+    if (zone()) {
+        let profile;
+        try { profile = zoneProfile(); }
+        catch { figure.parentElement.hidden = true; return; }
+        drawing.innerHTML = zoneSketch({...profile,colors,name:ui('zone').value,
+            substrate:ui('membrane').checked ? ui('substrate').value : null});
+        figure.setAttribute('aria-label', `Zone plate with concentric ${ui('zone').value} zones, ` +
+            `${profile.geometry} order ${profile.order}. Cross section shows zone height and period.`);
+    } else if (crystal()) {
         const bent = optic() === 'bent', name = ui('crystal').value;
         const geometry = ui('geometry').value, alpha = number('asymmetry');
         let indices, rm, rs;
@@ -168,6 +198,27 @@ function layout() {
     braggTransmission.disabled = optic() === 'bent';
     if (braggTransmission.disabled && braggTransmission.selected) ui('geometry').selectedIndex = 0;
     show(ui('gratingSettings'), grating());
+    show(ui('zoneSettings'), zone());
+    show(ui('zoneModeLabel'), zone() && !grid && ui('axis').value !== 'angle');
+    show(ui('periodLabel'), zone() && !radial() && !whole());
+    show(ui('outerLabel'), radial() || whole());
+    show(ui('stopLabel'), whole());
+    show(ui('radialLabel'), whole() && !radial());
+    show(ui('supportLabel'), zone() && ui('membrane').checked);
+    ui('quantitySelector').hidden = whole();
+    ui('meanEfficiency').hidden = !whole();
+    for (const field of ['s','p','mean']) ui(field).parentElement.hidden = whole();
+    if (whole() && !radial()) {
+        ui('fixed').value = '90';
+        ui('fixed').disabled = true;
+    }
+    ui('zoneInfo').textContent = whole() ? (radial() ?
+        'Ring mean at normal incidence. Efficiency is zero inside the central stop.' :
+        'Normal incidence · Power averaged over the illuminated area.') : radial() ?
+        'Normal incidence · Local period decreases toward the rim.' :
+        'One material zone and a gap per period. Normal incidence is 90°.';
+    if (zone() && ui('membrane').checked && ui('zoneBeam').value === 'reflected')
+        ui('zoneInfo').textContent += ' Use inf for a semi-infinite support.';
     show(ui('stackSettings'), ml);
     show(ui('baseLabel'), ml);
     show(ui('reliefLabel'), ml && preset === 'coated');
@@ -211,10 +262,12 @@ function layout() {
         crystal() && ui('axis').value === 'energyOffset' ? 'ΔE is relative to the reference photon energy at fixed incidence.' :
         crystal() && fixedAngle(ui('axis').value) ? 'Use auto to center the Bragg condition on the scan midpoint.' : grating() ?
         `In-plane ${transmitting ? 'transmission' : 'reflection'} · Negative orders decrease the tangential wave number.` :
+        zone() ? 'At normal incidence s is along a zone and p is across it.' :
         'Grazing angles are measured from the surface.';
     if (grid && !planar) ui('convention').textContent += ' Magenta marks failed cells.';
     ui('layerHeader').hidden = crystal();
-    show(ui('substrateLayer'), !crystal());
+    show(ui('zoneLayer'), zone());
+    show(ui('substrateLayer'), !crystal() && (!zone() || ui('membrane').checked));
     document.querySelectorAll('.stack-only').forEach(el => show(el, stack));
     show(ui('roughLabel'), stack && planar);
     show(ui('topLayer'), multi);
@@ -233,7 +286,8 @@ function layout() {
     ui('topTitle').textContent = 'Top layer';
     ui('bottomTitle').textContent = bottom.readOnly ? 'Bottom layer · matches top thickness' :
         multi ? 'Bottom layer' : 'Coating';
-    ui('substrateTitle').textContent = 'Substrate';
+    ui('zoneTitle').textContent = 'Zone material';
+    ui('substrateTitle').textContent = zone() ? 'Support' : 'Substrate';
     ui('roughTitle').textContent = multi ? 'Interface RMS (nm)' : 'Surface RMS (nm)';
     diagram();
 }
@@ -249,7 +303,7 @@ const crystalAxes = {
 function swapAxis() {
     const axis = ui('axis').value;
     const angle = axis === 'angle';
-    const unit = crystal() ? crystalAxes[axis][1] : (angle ? '°' : 'eV');
+    const unit = crystal() ? crystalAxes[axis][1] : axis === 'radius' ? 'r/R' : (angle ? '°' : 'eV');
     ui('from').textContent = `Start (${unit})`;
     ui('to').textContent = `Stop (${unit})`;
     ui('fixedTitle').textContent = fixedAngle(axis) ? 'Grazing angle (°)' : 'Photon energy (eV)';
@@ -259,10 +313,12 @@ function swapAxis() {
         const offset = crystal() && id !== 'fixed' && (angle || axis === 'energyOffset');
         if (offset) ui(id).removeAttribute('min');
         else ui(id).min = 0;
-        if (isAngle) ui(id).max = 90;
+        if (axis === 'radius' && id !== 'fixed') ui(id).max = 1;
+        else if (isAngle) ui(id).max = 90;
         else ui(id).removeAttribute('max');
     }
     const defaults = crystal() ? crystalAxes[axis].slice(2) :
+        zone() ? (angle ? [85,90,1000] : axis === 'radius' ? [0,1,1000] : [300,2000,90]) :
         optic() === 'blazed' ? (angle ? [.5, 4, 1000] : [500, 1200, 3]) :
         grating() ? (angle ? [0.5, 6, 1000] : [300, 2000, 3]) :
         angle ? [0.05, 3, 8050] : [200, 2000, 4.5];
@@ -280,8 +336,9 @@ function changeFamily() {
     const axis = ui('axis').value;
     const axes = crystal() ? Object.entries(crystalAxes).map(([id, [name]]) => new Option(name, id)) :
         [new Option('Grazing angle','angle'), new Option('Photon energy','energy')];
+    if (zone()) axes.push(new Option('Normalized radius','radius'));
     ui('axis').replaceChildren(...axes);
-    ui('axis').value = saved?.[0] ?? (axes.some(o => o.value === axis) ? axis : 'angle');
+    ui('axis').value = saved?.[0] ?? (zone() ? 'energy' : axes.some(o => o.value === axis) ? axis : 'angle');
     ui('aminTitle').textContent = crystal() ? 'Min (µrad)' : 'Min (°)';
     ui('amaxTitle').textContent = crystal() ? 'Max (µrad)' : 'Max (°)';
     for (const id of ['amin','amax']) {
@@ -289,10 +346,11 @@ function changeFamily() {
         ui(id).max = crystal() ? 1e6 : 90;
     }
     const grid = crystal() ? [8000, 15000, -120, 160, 384, 256] :
+        zone() ? [300,2000,85,90,96,64] :
         optic() === 'blazed' ? [500, 1200, .5, 4, 96, 64] :
         grating() ? [500, 2000, .5, 6, 96, 64] : [4000, 15000, .05, 4, 640, 384];
     ['emin','emax','amin','amax','columns','rows'].forEach((id, i) => ui(id).value = grid[i]);
-    ui('points').value = crystal() ? 901 : grating() ? 301 : 2001;
+    ui('points').value = crystal() ? 901 : grating() || zone() ? 301 : 2001;
     ui('substrate').value = ['blazed','laminar'].includes(optic()) ? 'Au' : 'Si';
     ui('substrate').onchange();
     swapAxis();
@@ -354,7 +412,7 @@ function parameters() {
         fixed: number('fixed'), points: number('points')});
     if (crystal() && fixedAngle(cfg.axis)) cfg.fixed = grazingAngle(cfg);
     const offset = crystal() && ['angle','energyOffset'].includes(cfg.axis);
-    if (!((cfg.start > 0 || offset) && cfg.stop > cfg.start && (mapping()
+    if (!((cfg.start > 0 || offset || (radial() && cfg.start === 0)) && cfg.stop > cfg.start && (mapping()
         ? (crystal() || cfg.angleStart > 0) && cfg.angleStop > cfg.angleStart : cfg.fixed > 0)))
         throw new Error('Use positive energies and angles, with stop greater than start.');
     const narrow = (a,b,n) => (b-a)/(n-1) <= Number.EPSILON*Math.max(Math.abs(a), Math.abs(b));
@@ -364,7 +422,7 @@ function parameters() {
     for (const key of Object.keys(colors)) {
         if (ui(key).disabled) continue;
         const layer = {name: ui(key).value, density: number(key + 'Density')};
-        if (key !== 'substrate') layer.width = number(key + 'Width');
+        if (key === 'top' || key === 'bottom') layer.width = number(key + 'Width');
         if (layer.density <= 0 || layer.width <= 0) throw new Error('Density and layer thickness must be positive.');
         cfg[key] = layer;
     }
@@ -383,6 +441,7 @@ function parameters() {
         }
     }
     if (grating()) Object.assign(cfg, gratingProfile());
+    if (zone()) Object.assign(cfg, zoneProfile());
     if (cfg.bottom && !grating()) cfg.roughness = number('roughness');
     if (cfg.top) cfg.pairs = number('pairs');
     if (cfg.optic === 'coated') cfg.substrateRms = number('substrateRms');
@@ -390,7 +449,8 @@ function parameters() {
 }
 
 function describe(cfg) {
-    let name = cfg.crystal ? `${cfg.crystal} (${cfg.hkl}) · ${cfg.geometry}` : cfg.substrate.name;
+    let name = cfg.crystal ? `${cfg.crystal} (${cfg.hkl}) · ${cfg.geometry}` : cfg.substrate?.name;
+    if (cfg.zone) name = `${cfg.zone.name}${name ? ' on '+name : ''} · ${cfg.geometry}`;
     if (cfg.crystal) name += ` · α = ${cfg.asymmetry}°`;
     if (cfg.top) name = `(${cfg.top.name} / ${cfg.bottom.name}) × ${cfg.pairs} on ${name}`;
     else if (cfg.bottom) name = `${cfg.bottom.name} on ${name}`;
@@ -401,15 +461,16 @@ function describe(cfg) {
     return `${name}  ·  ${fixed}  ·  ${cfg.table}`;
 }
 
-function exportCsv({x, y, fields, backend}, config) {
+function exportCsv({x, y, fields, efficiency, backend}, config) {
     const angle = config.crystal ? 'bragg_offset_urad' : 'angle_deg';
     const header = y ? 'energy_eV,' + angle :
-        {angle, grazing:'angle_deg', energyOffset:'bragg_offset_eV', wavelength:'wavelength_nm', energy:'energy_eV'}[config.axis];
-    const fieldsHeader = config.geometry?.endsWith('transmitted') ?
+        {angle, radius:'radius_over_R', grazing:'angle_deg', energyOffset:'bragg_offset_eV', wavelength:'wavelength_nm', energy:'energy_eV'}[config.axis];
+    const fieldsHeader = config.whole ? 'efficiency' : config.geometry?.endsWith('transmitted') ?
         'Ts,Tp,T_unpolarized,ts_real,ts_imag,tp_real,tp_imag' : 'Rs,Rp,R_unpolarized,rs_real,rs_imag,rp_real,rp_imag';
     const parts = ['# xrtReflectivity ' + backend, '# ' + JSON.stringify(config),
         header + ',' + fieldsHeader].map(line => line + '\n');
-    for (let row = 0; row < (y?.length ?? 1); row++) {
+    if (efficiency) parts.push(Array.from(x,(v,i) => `${v},${efficiency[i]}\n`).join(''));
+    for (let row = 0; fields && row < (y?.length ?? 1); row++) {
         const values = fields.subarray(4 * row * x.length, 4 * (row + 1) * x.length);
         const {s, p, mean} = channels(values, false);
         const lines = [];
@@ -496,6 +557,7 @@ worker.onmessage = ({data}) => {
     result = data;
     data.offset = Boolean(config.crystal);
     if (config.crystal && !data.y) data.axisLabel = crystalAxes[config.axis].slice(0, 2);
+    if (config.axis === 'radius') data.axisLabel = ['Normalized radius','r/R'];
     data.transmit = config.geometry?.endsWith('transmitted');
     if (data.y) map.set(data);
     else plot(data, config);
@@ -503,18 +565,19 @@ worker.onmessage = ({data}) => {
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
     ui('status').textContent = `${data.backend} · ${points} points · ${Math.round(data.elapsed)} ms`;
-    if (data.fields) {
-        const failed = data.fields.reduce((n, v) => n + Number(Number.isNaN(v)), 0)/4;
+    if (data.fields || data.efficiency) {
+        const failed = (data.fields ?? data.efficiency).reduce((n,v) => n + Number(Number.isNaN(v)), 0) /
+            (data.fields ? 4 : 1);
         if (failed) ui('status').textContent += ` · ${failed} unconverged`;
     }
     ui('status').title = data.reason;
-    if (grating() && data.reason) {
+    if ((grating() || zone()) && data.reason) {
         ui('gpuDetails').querySelector('span').textContent = data.reason;
         ui('gpuDetails').hidden = false;
     }
     ui('download').disabled = false;
     ui('download').onclick = () => {
-        if (data.fields) return exportCsv(data, config);
+        if (data.fields || data.efficiency) return exportCsv(data, config);
         ui('download').disabled = true;
         worker.postMessage({type:'export', id:data.id});
     };
@@ -524,6 +587,7 @@ async function init() {
     catalog = await (await readAsset('data/catalog.json')).json();
     addLayer('top', 'C', 3);
     addLayer('bottom', 'W', 2);
+    addLayer('zone', 'Au');
     addLayer('substrate', 'Si');
     ui('topWidth').oninput = () => {
         if (ui('bottomWidth').readOnly) ui('bottomWidth').value = ui('topWidth').value;
