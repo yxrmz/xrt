@@ -182,9 +182,8 @@ function treeInput(layers,field,probe,tangent,beta2,beta,sub,admittance,y,substr
 
 export async function gratingField(catalog,cfg,probe,x) {
     const {angle,k,tm,orders,periods} = probe;
-    if (!(Number.isInteger(orders) && orders>=1 && orders<=64 &&
-          Number.isInteger(periods) && periods>=1 && periods<=8))
-        throw new Error('Use 1–64 orders per side and 1–8 periods.');
+    if (!(Number.isInteger(orders) && orders>=1 && orders<=64))
+        throw new Error('Use 1–64 orders per side.');
     const radius = cfg.axis==='radius' ? x : probe.radius;
     if (cfg.outerWidth && (!(radius>0 && radius<=1) || (cfg.whole && radius<cfg.stopRatio)))
         throw new Error('Choose a positive radius in the illuminated part of the plate.');

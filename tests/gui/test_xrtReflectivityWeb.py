@@ -504,6 +504,14 @@ for (const [cfg,tm,power] of PROBES) {
     const expected = Math.sin(.22*Math.PI/180)*power;
     assert.ok(flux.values.every(v => Math.abs(v-expected)<1e-10));
     assert.equal(regionAt(flux,limits[0]+1)[1],'vacuum');
+    if (cfg.thickness) {
+        const coating = cfg.top ? cfg.pairs*(cfg.top.width+cfg.bottom.width) : cfg.bottom.width;
+        const h = coating + cfg.thickness*1e6;
+        const auto = await fieldMap(cat,cfg,90,{...settings,tm});
+        const margin = Math.max(10,.3*h);
+        assert.deepEqual([auto.lo,auto.hi],[-margin,h+margin]);
+        assert.equal(regionAt(auto,h+1)[1],'vacuum');
+    }
     if (cfg.top) {
         const rear = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[24,205]});
         assert.deepEqual(regionAt(rear,24),['W','bottom',5]);
@@ -534,8 +542,25 @@ for (const cfg of CONFIGS) {
                                    {...settings,tm,mapAngle:x});
         assert.deepEqual(map.values,f.values);
         if (cfg.crystal) assert.ok(map.position.includes('Δθ 20 µrad'));
-        values.push([f.values[7*256+41],f.values[29*256+181],f.values[58*256+90]]);
-        if (!cfg.crystal) assert.equal(f.periods,2);
+        let ref = f;
+        if (cfg.geometry==='transmitted') {
+            const h = cfg.base + (cfg.zone ? cfg.height :
+                cfg.pairs*(cfg.top.width+cfg.bottom.width)+cfg.depth);
+            assert.ok(Math.abs(f.lo+.3*h)<1e-10 && Math.abs(f.hi-1.3*h)<1e-10);
+            assert.equal(regionAt(f,h+1)[1],'vacuum');
+            // Keep the stored NumPy probes at their original physical depths.
+            const margin = Math.max(5,.12*h);
+            ref = await fieldMap(cat,cfg,x,{...settings,tm,limits:[-margin,h+margin]});
+        }
+        values.push([ref.values[7*256+41],ref.values[29*256+181],ref.values[58*256+90]]);
+        assert.equal(f.periods,2);
+        assert.deepEqual(f.xRange,[0,2]);
+        if (cfg.crystal) {
+            assert.equal(f.xUnit,'x/d');
+            assert.equal(f.width,2);
+            const second = await fieldMap(cat,cfg,x,{...settings,tm,xRange:[1,2]});
+            assert.deepEqual(second.values,f.values);
+        }
         if (cfg.preset==='checkerboard') {
             assert.deepEqual(regionAt(f,7,.2),['W','bottom',1]);
             assert.deepEqual(regionAt(f,7,.8),['C','top',2]);
@@ -563,6 +588,25 @@ for (const cfg of CONFIGS) {
     }
 }
 const plate = CONFIGS.at(-1);
+const crystal = CONFIGS[0];
+const laminar = CONFIGS.find(c => c.optic==='laminar');
+for (const cfg of [crystal,laminar,plate]) {
+    const f = await fieldMap(cat,cfg,cfg.crystal?20:2,{...settings,periods:undefined});
+    assert.equal(f.periods,2);
+}
+const thin = await fieldMap(cat,{...plate,height:5,base:0},90,settings);
+assert.deepEqual([thin.lo,thin.hi],[-10,15]);
+const reflected = await fieldMap(cat,{...plate,height:5,base:null,geometry:'reflected'},90,settings);
+assert.deepEqual([reflected.lo,reflected.hi],[-5,10]);
+for (const kind of ['Intensity','Phase','Absorption','Normal flux']) {
+    const one = await fieldMap(cat,crystal,20,{...settings,kind,periods:1});
+    const two = await fieldMap(cat,crystal,20,{...settings,kind});
+    assert.deepEqual(one.values,two.values);
+    const mean = ['Absorption','Normal flux'].includes(kind);
+    assert.equal(two.width,mean ? 0 : 2);
+    assert.equal(two.values.length,64*(mean ? 1 : 256));
+}
+await assert.rejects(fieldMap(cat,crystal,20,{...settings,periods:9}),/spacings/);
 await assert.rejects(fieldMap(cat,{...plate,axis:'map'},1000,settings),/Select a point/);
 for (const cfg of CONFIGS) {
     if (cfg.crystal || globalThis.navigator?.gpu) continue;

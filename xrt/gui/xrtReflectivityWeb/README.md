@@ -108,17 +108,22 @@ sketch. Hover or touch a sample to identify vacuum, the substrate or the
 layer even when labels are hidden. Pairs are numbered from 1 at the top
 of each stack, independently on the land and in the groove.
 
-- Planar fields use smooth interfaces and omit interface RMS. A plate
-  opens near the entrance. Extend the depth range to see the back face.
+- In transmission, plates, multilayer gratings and zone plates show the
+  full thickness including any support. The automatic view adds at least
+  30% of that thickness or 10 nm of vacuum on each side, whichever is
+  larger. Zoom or enter depth limits to resolve coatings on thick plates.
+- Planar fields use smooth interfaces and omit interface RMS.
   The coherent rear-face option includes the return through the substrate.
 - Crystal fields use two-wave propagation with the scan's asymmetry and
-  elastic data. The horizontal coordinate covers one lattice spacing.
-  Absorption and flux are averaged over that spacing.
+  elastic data. Amplitude, intensity and phase show two lattice spacings
+  by default. **Settings → Lattice spacings** accepts 1–8. Absorption and
+  normal flux are averaged over one spacing and shown as depth profiles.
 - Gratings and zone plates use a local Fourier expansion with independent
   truncation (default ±8), including all retained orders together. A
   scattering matrix propagates both directions through the pattern.
   Blazed profiles use one horizontal slice per four depth samples.
-  Increasing **Periods** repeats the same cell. For whole-plate spectra,
+  Gratings and zone plates start with two periods. **Settings → Periods**
+  repeats the same cell 1–8 times. For whole-plate spectra,
   choose the illuminated local radius in **Settings**. The centre has
   no finite local period.
 
