@@ -42,8 +42,11 @@ function addLayer(key, name, width) {
         </div>`;
     ui('layers').append(element);
     const select = ui(key);
-    for (const preset of Object.keys(catalog.materials).sort((a, b) => a.localeCompare(b))) {
-        select.add(new Option(preset, preset));
+    for (const [title, entries] of Object.entries(catalog.materialGroups)) {
+        const group = document.createElement('optgroup');
+        group.label = title;
+        for (const [preset, label] of entries) group.append(new Option(label, preset));
+        select.append(group);
     }
     select.value = name;
     select.onchange = () => { ui(key + 'Density').value = catalog.materials[select.value].density; };
@@ -55,12 +58,16 @@ function show(el, enabled) {
     for (const field of el.querySelectorAll('input,select')) field.disabled = !enabled;
 }
 
+const layerSymbol = key => catalog.materials[ui(key).value].symbol;
+const stackSymbols = () => ({
+    top:layerSymbol('top'), bottom:layerSymbol('bottom'), substrate:layerSymbol('substrate')
+});
+
 function planarDiagram() {
     const multi = optic() === 'multilayer', coated = optic() === 'coated';
     ui('reflectionBeam').style.display = plate() ? 'none' : '';
     if (plate()) {
-        ui('slab').innerHTML = plateSketch({colors, coated, multi, rear:ui('rear').checked,
-            top:ui('top').value, bottom:ui('bottom').value, substrate:ui('substrate').value});
+        ui('slab').innerHTML = plateSketch({colors, coated, multi, rear:ui('rear').checked, ...stackSymbols()});
         return;
     }
     const layers = multi ? ['top', 'bottom', 'top', 'bottom', 'top', 'bottom'] : coated ? ['bottom'] : [];
@@ -78,7 +85,7 @@ function planarDiagram() {
     const labels = multi ? [['top', 49], ['bottom', 72], ['substrate', 104]] :
         coated ? [['bottom', 53], ['substrate', 82]] : [['substrate', 60]];
     for (const [key, height] of labels) {
-        const text = ui(key).value;
+        const text = layerSymbol(key);
         svg += `<rect x="236" y="${height - 8}" width="8" height="8" rx="1" fill="${colors[key]}"/>
             <text x="250" y="${height}" font-size="12" fill="#234559">${text.length > 10 ? text.slice(0, 9) + '…' : text}</text>`;
     }
@@ -156,9 +163,10 @@ function diagram() {
         let profile;
         try { profile = zoneProfile(); }
         catch { figure.parentElement.hidden = true; return; }
-        drawing.innerHTML = zoneSketch({...profile,colors,name:ui('zone').value,
-            substrate:ui('membrane').checked ? ui('substrate').value : null});
-        figure.setAttribute('aria-label', `Zone plate with concentric ${ui('zone').value} zones, ` +
+        const name = layerSymbol('zone');
+        drawing.innerHTML = zoneSketch({...profile,colors,name,
+            substrate:ui('membrane').checked ? layerSymbol('substrate') : null});
+        figure.setAttribute('aria-label', `Zone plate with concentric ${name} zones, ` +
             `${profile.geometry} order ${profile.order}. Cross section shows zone height and period.`);
     } else if (crystal()) {
         const bent = optic() === 'bent', name = ui('crystal').value;
@@ -184,7 +192,7 @@ function diagram() {
             profile = gratingProfile();
             drawing.innerHTML = gratingSketch({optic:optic(), colors, ...profile,
                 topWidth:number('topWidth'), bottomWidth:number('bottomWidth'), pairs:number('pairs'),
-                materials:{top:ui('top').value, bottom:ui('bottom').value, substrate:ui('substrate').value}});
+                materials:stackSymbols()});
         } catch {
             figure.parentElement.hidden = true;
             return;
@@ -329,6 +337,8 @@ function layout() {
         multi ? 'Bottom layer' : 'Coating';
     ui('zoneTitle').textContent = 'Zone material';
     ui('substrateTitle').textContent = zone() ? 'Support' : 'Substrate';
+    for (const select of ui('layers').querySelectorAll('select'))
+        select.title = select.selectedOptions[0].text;
     ui('roughTitle').textContent = multi ? 'Interface RMS (nm)' : 'Surface RMS (nm)';
     diagram();
 }
@@ -507,11 +517,13 @@ function parameters() {
 }
 
 function describe(cfg) {
-    let name = cfg.crystal ? `${cfg.crystal} (${cfg.hkl}) · ${cfg.geometry}` : cfg.substrate?.name;
-    if (cfg.zone) name = `${cfg.zone.name}${name ? ' on '+name : ''} · ${cfg.geometry}`;
+    const symbol = layer => catalog.materials[layer.name].symbol;
+    let name = cfg.crystal ? `${cfg.crystal} (${cfg.hkl}) · ${cfg.geometry}` :
+        cfg.substrate && symbol(cfg.substrate);
+    if (cfg.zone) name = `${symbol(cfg.zone)}${name ? ' on '+name : ''} · ${cfg.geometry}`;
     if (cfg.crystal) name += ` · α = ${cfg.asymmetry}°`;
-    if (cfg.top) name = `(${cfg.top.name} / ${cfg.bottom.name}) × ${cfg.pairs} on ${name}`;
-    else if (cfg.bottom) name = `${cfg.bottom.name} on ${name}`;
+    if (cfg.top) name = `(${symbol(cfg.top)} / ${symbol(cfg.bottom)}) × ${cfg.pairs} on ${name}`;
+    else if (cfg.bottom) name = `${symbol(cfg.bottom)} on ${name}`;
     if (cfg.preset) name += ` · ${cfg.preset}`;
     if (cfg.geometry === 'transmitted' && cfg.thickness) name += ` · ${cfg.thickness} mm`;
     if (cfg.order != null) name += ` · order ${cfg.order}`;

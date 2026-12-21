@@ -10,8 +10,8 @@ from matplotlib import colormaps
 import numpy as np
 
 from xrt.backends.raycing.materials import (
-    CrystalDiamond, crystals, element, grating_blazed as blaze, grating_reduced as reduced,
-    pytte_reduced)
+    CrystalDiamond, crystals, element, elemental, grating_blazed as blaze,
+    grating_reduced as reduced, pytte_reduced)
 from xrt.backends.raycing.physconsts import AVOGADRO, CH, CHBAR, PI2, R0
 from xrt.backends.raycing.pyTTE_x.crystal_vectors import crystal_vectors
 from xrt.backends.raycing.pyTTE_x.elastic_tensors import CRYSTALS, elastic_matrices
@@ -23,11 +23,48 @@ PROJECT = SOURCE.parents[2]
 SHADERS = Path(element.dataDir) / 'wgpu'
 COLORMAPS = ('viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo',
              'jet', 'gnuplot', 'gray', 'coolwarm', 'twilight', 'hsv')
+COMPOUND_NAMES = {
+    'CVDDiamond': 'CVD diamond', 'ULEGlass': 'ULE glass', 'PMMA': 'PMMA',
+    'ParyleneC': 'Parylene C', 'ParyleneN': 'Parylene N',
+    'Cromium3Oxide': 'Chromium(III) oxide', 'Indium3Oxide': 'Indium(III) oxide',
+    'Manganese2Oxide': 'Manganese(II) oxide', 'Manganese4Oxide': 'Manganese(IV) oxide',
+    'Molybdenum4Oxide': 'Molybdenum(IV) oxide', 'Molybdenum6Oxide': 'Molybdenum(VI) oxide',
+    'Ruthenium4Oxide': 'Ruthenium(IV) oxide', 'Uranium4Oxide': 'Uranium(IV) oxide',
+}
+SUBSCRIPTS = str.maketrans('0123456789', '₀₁₂₃₄₅₆₇₈₉')
 
 
 def write_json(path, data):
     path.write_text(json.dumps(data, allow_nan=False, separators=(',', ':')),
                     encoding='utf-8')
+
+
+def material_catalog():
+    """Keep every lookup alias, but offer each preset class only once."""
+    materials, presets = {}, {}
+    groups = {'Elements': [], 'Compounds': []}
+    for alias, (cls, density) in CATALOGUE.items():
+        if density <= 0:
+            continue
+        if cls not in presets:
+            key = cls.__name__
+            m = medium(key)
+            if key in elemental.__all__:
+                group, symbol, name = 'Elements', key, m.name
+            else:
+                group = 'Compounds'
+                words = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', key)
+                name = COMPOUND_NAMES.get(key, words.capitalize())
+                # Air and optical glasses have lengthy fractional compositions.
+                symbol = name if '.' in m.name else m.name.translate(SUBSCRIPTS)
+            label = name if symbol == name else f'{symbol} — {name}'
+            groups[group].append((key, label))
+            presets[cls] = dict(symbol=symbol, density=m.rho, mass=m.mass, atoms=[
+                [atom.name, atom.Z, count] for atom, count in zip(m.elements, m.quantities)])
+        materials[alias] = presets[cls]
+    for entries in groups.values():
+        entries.sort(key=lambda entry: entry[1].casefold())
+    return materials, groups
 
 
 def crystal_catalog():
@@ -132,17 +169,12 @@ def build(target, revision=None, measurement_id=None):
         'export default ' + json.dumps(tables, separators=(',', ':')) + ';\n',
         encoding='utf-8')
 
-    presets = {}
-    for name, (_, density) in CATALOGUE.items():
-        if density > 0:
-            m = medium(name)
-            presets[name] = dict(density=m.rho, mass=m.mass, atoms=[
-                [atom.name, atom.Z, count]
-                for atom, count in zip(m.elements, m.quantities)])
+    presets, groups = material_catalog()
     write_json(data / 'catalog.json', dict(
         crystals=crystal_catalog(), coefficients=pytte_reduced._packed_coefficients(np.float32).tolist(),
         gratings=grating_tables(data),
-        materials=presets, ch=CH, chbar=CHBAR, factor=1e-24 * AVOGADRO * R0 / PI2))
+        materials=presets, materialGroups=groups, ch=CH, chbar=CHBAR,
+        factor=1e-24 * AVOGADRO * R0 / PI2))
     for table, columns in element.read_f1f2_all().items():
         for key in columns:
             if key.endswith('_E'):

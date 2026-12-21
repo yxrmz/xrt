@@ -67,6 +67,11 @@ No Python, npm, external CDN or calculation service is required at runtime.
 
 ## Calculation
 
+The material menus group presets into **Elements** and **Compounds**.
+Select **Au — Gold** to see **Au** in the schematic, plot subtitle and
+field map. Presets with the same formula, such as **SiO₂ — Quartz** and
+**SiO₂ — Silica**, retain their own editable default densities.
+
 - A module worker loads the selected elements on demand and caches the data.
   JavaScript uses FP64 for linear interpolation, composition, index offsets,
   normal wavevectors and propagation phases. A fixed energy scan evaluates each

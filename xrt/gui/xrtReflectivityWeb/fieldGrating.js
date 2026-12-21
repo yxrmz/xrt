@@ -192,7 +192,7 @@ export async function gratingField(catalog,cfg,probe,x) {
         throw new Error('Use a positive grazing angle and a finite period.');
     const {layers,substrate,edges,height,media} = await profile(catalog,cfg,probe,period);
     const field = grid(probe,height,Math.max(5,.12*height));
-    const region = materialRegions(field,cfg);
+    const region = materialRegions(field,cfg,catalog);
     const roles = ['vacuum','substrate','bottom','top','zone'];
     region('vacuum',field.lo,0);
     for (const {z,end,cuts} of layers) {
