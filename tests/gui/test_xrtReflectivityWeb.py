@@ -16,7 +16,7 @@ from xrt.backends.raycing import materials as rm, mywgpu
 from xrt.backends.raycing.materials import crystals, pytte_reduced, grating_reduced
 from xrt.gui.commons.crystalscan import direction_cosines, parse_hkl
 from xrt.backends.raycing.physconsts import CH, CHBAR
-from xrt.gui.commons.opticalmaterials import medium, plate_transmission
+from xrt.gui.commons.opticalmaterials import CATALOGUE, medium, plate_transmission
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
 from xrt.version import __version__
 
@@ -704,6 +704,27 @@ class TestWebReflectivity(unittest.TestCase):
                      'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())
 
+    def test_material_selector(self):
+        catalog = json.loads((self.site / 'data/catalog.json').read_text(encoding='utf-8'))
+        groups, materials = catalog['materialGroups'], catalog['materials']
+        self.assertEqual(list(groups), ['Elements', 'Compounds'])
+        keys = [key for entries in groups.values() for key, _ in entries]
+        self.assertCountEqual(keys, {cls.__name__ for cls, rho in CATALOGUE.values() if rho > 0})
+        for entries in groups.values():
+            labels = [label for _, label in entries]
+            self.assertEqual(labels, sorted(labels, key=str.casefold))
+        self.assertEqual(dict(groups['Elements'])['Au'], 'Au — Gold')
+        self.assertEqual(materials['Gold'], materials['Au'])
+        self.assertEqual(materials['Au']['symbol'], 'Au')
+        compounds = dict(groups['Compounds'])
+        for key, rho in [('Quartz', 2.65), ('Silica', 2.2)]:
+            self.assertEqual(compounds[key], f'SiO₂ — {key}')
+            self.assertEqual(materials[key]['symbol'], 'SiO₂')
+            self.assertEqual(materials[key]['density'], rho)
+        self.assertEqual(materials['SiO2'], materials['Silica'])
+        self.assertEqual(materials['Diamond'], materials['CVDDiamond'])
+        self.assertNotEqual(materials['C']['density'], materials['CVDDiamond']['density'])
+
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for field reconstruction')
     def test_field_maps(self):
         # Uniform normal flux before the stack or beyond a finite plate.
@@ -740,6 +761,9 @@ function regionAt(field,z,x=.5) {
     const {name,role,pair} = hits[0];
     return [name,role,pair];
 }
+const quartz = await fieldMap(cat,{optic:'mirror',axis:'angle',fixed:8050,table:'Chantler total',
+    substrate:{name:'Quartz',density:2.65}},.22,{...settings,tm:false,limits:[-2,2]});
+assert.equal(regionAt(quartz,1)[0],cat.materials.Quartz.symbol);
 for (const [cfg,tm,power] of PROBES) {
     const limits = cfg.thickness ? [50,70] : [-20,0];
     const flux = await fieldMap(cat,cfg,.22,{...settings,tm,limits,kind:'Normal flux'});

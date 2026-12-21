@@ -23,7 +23,7 @@ export function grid({limits,samples,xRange,periods,transmission}, height, margi
 // Collect the actual material boundaries used for this field. Each column
 // starts its own pair count at its surface. A face in the other column
 // may split a layer into several computational slices.
-export function materialRegions(field,cfg) {
+export function materialRegions(field,cfg,catalog) {
     const last = new Map();
     field.regions = [];
     return (role,lo,hi,left=0,right=1) => {
@@ -34,7 +34,7 @@ export function materialRegions(field,cfg) {
             prev.hi = hi;
             return;
         }
-        const name = role==='vacuum' ? 'Vacuum' : cfg[role].name;
+        const name = role==='vacuum' ? 'Vacuum' : catalog.materials[cfg[role].name].symbol;
         const region = {left,right,lo,hi,role,name};
         if (cfg.top && (role==='top' || role==='bottom'))
             region.pair = (prev?.pair ?? 0)+(role==='top' ? 1 : 0);
@@ -77,7 +77,7 @@ async function planar(catalog,cfg,probe) {
     if (plate) append(base,1e6*cfg.thickness);
     const field = grid(probe,height,margin);
     layers.push({...(plate ? air : base),z:height,b:zero});
-    const region = materialRegions(field,cfg);
+    const region = materialRegions(field,cfg,catalog);
     region('vacuum',field.lo,0);
     for (let i=1; i<layers.length; i++)
         region(layers[i].role,layers[i].z,layers[i+1]?.z ?? field.hi);
