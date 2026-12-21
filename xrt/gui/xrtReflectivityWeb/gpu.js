@@ -44,7 +44,7 @@ export async function openGPU() {
 
     // The worker serializes submissions. Bind only active ranges so that
     // arrayLength and the final partial workgroup agree on the ray count.
-    async function dispatch(job, first, total) {
+    async function dispatch(job, first, total, outputKey='out') {
         const {rays, shared, count, kernel, constants, layout, scratch, factors} = job;
         if (lost) throw new Error('WebGPU device lost. Reload or select CPU.');
         const compute = await pipeline(kernel ?? (shared ? 'multilayer' : 'planar'), constants);
@@ -61,7 +61,7 @@ export async function openGPU() {
             return {buffer: input, size: data.byteLength};
         }
         const inputs = (job.inputs ?? (shared ? [rays, shared] : [rays])).map(upload);
-        const output = buffer('out', total * resultBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+        const output = buffer(outputKey, total * resultBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
         // Zone basis changes can split a row at any ray. Bind from an aligned
         // offset and let collect skip the leading slots in that binding.
         const prefix = layout ? first % 32 : 0;
@@ -100,8 +100,8 @@ export async function openGPU() {
         }
     }
 
-    function readFields(first, count) {
-        return readBuffer('out', first * resultBytes, count * resultBytes, bytes => {
+    function readFields(first, count, outputKey='out') {
+        return readBuffer(outputKey, first * resultBytes, count * resultBytes, bytes => {
             const values = new Float32Array(bytes), status = new Uint32Array(bytes);
             const fields = new Float64Array(4 * count);
             for (let i = 0; i < count; ++i) {
@@ -139,7 +139,7 @@ export async function openGPU() {
 
     let context, mapModule, depth;
     const format = navigator.gpu.getPreferredCanvasFormat();
-    async function draw(canvas, width, height, conjugate, view) {
+    async function draw(canvas, width, height, conjugate, view, outputKey='out') {
         if (lost) throw new Error('WebGPU device lost. Reload or select CPU.');
         if (!context) {
             context = canvas.getContext('webgpu');
@@ -183,7 +183,7 @@ export async function openGPU() {
         const settings = buffer('view', data.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         device.queue.writeBuffer(settings, 0, data);
         const group = device.createBindGroup({layout: render.getBindGroupLayout(0), entries: [
-            {binding: 0, resource: {buffer: buffers.get('out'), size: width * height * resultBytes}},
+            {binding: 0, resource: {buffer: buffers.get(outputKey), size: width * height * resultBytes}},
             {binding: 1, resource: {buffer: settings}}
         ]});
         const encoder = device.createCommandEncoder();

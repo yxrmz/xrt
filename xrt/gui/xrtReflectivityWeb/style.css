@@ -99,7 +99,7 @@ label > :is(input[type=number],input[type=text],select) { display:block; margin-
 .chart:has(.surface) .plot { min-height:clamp(365px, 48vh, 640px); }
 .surface #viewport { background:transparent; }
 .surface #viewport canvas { image-rendering:auto; }
-.surface #axes { cursor:grab; touch-action:none; }
+.surface #axes { cursor:grab; }
 .surface #axes:active { cursor:grabbing; }
 .surface #grid { inset:0; }
 main:has(.surface) #plotHint { display:none; }
@@ -108,7 +108,7 @@ main:has(.surface) #plotHint { display:none; }
     #cameraTools input { width:80px; }
     #cameraTools { padding:7px; gap:5px; }
 }
-#axes { inset:0; }
+#axes { inset:0; touch-action:none; }
 .tools label { display:flex; align-items:center; gap:6px; font-size:13px; }
 .tools input { margin:0; width:15px; height:15px; accent-color:currentColor; }
 .s { color:var(--s); } .p { color:var(--p); } .mean { color:var(--mean); }

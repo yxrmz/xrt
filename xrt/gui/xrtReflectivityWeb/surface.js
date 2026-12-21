@@ -73,7 +73,8 @@ export function drawGrid(canvas, frame, w, h, x, y, view, offset) {
             const u = (value - min) / (max - min);
             line(edge(u, false, 0), edge(u, true, 0));
             line(edge(u, true, 0), edge(u, true, 1));
-            if (length > 70 && u > 0.04 && u < 0.96) labels.push([u, +value.toPrecision(6)]);
+            const digits = Math.min(15,Math.max(6,2+Math.ceil(Math.log10(Math.abs(value)/step))));
+            if (length > 70 && u > 0.04 && u < 0.96) labels.push([u, +value.toPrecision(digits)]);
         }
         line(edge(0, false, 0), edge(1, false, 0), '#7d98a9');
         if (length < 34) return;

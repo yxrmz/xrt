@@ -2,7 +2,7 @@ import {prepare, readAsset} from './materials.js';
 import {openGPU} from './gpu.js';
 import {cpu} from './cpu.js';
 
-let gpu, catalog, canvas, resident, running = false;
+let gpu, catalog, canvas, resident, original, latest, zoomTimer, running = false;
 let queue = [];
 const gratingPlans = new Map();
 
@@ -13,9 +13,22 @@ function correctSign(fields, conjugate) {
     return fields;
 }
 
-async function calculate({id, config, view}) {
+async function calculate({id, config, view, detail, restore}) {
     resident = null;
     const started = performance.now();
+    // The original CPU samples and both axes stay in the window. GPU maps
+    // keep their original result in 'out' while refinements reuse 'detail'.
+    if (restore) {
+        if (original) {
+            original = resident = {...original,id};
+            await gpu.draw(canvas,original.width,original.height,original.conjugate,view);
+            await gpu.done();
+        }
+        postMessage({id,restore,view,elapsed:performance.now()-started});
+        return;
+    }
+    if (!detail) original = null;
+    const outputKey = detail ? 'detail' : 'out';
     // The window and worker have separate time origins. Start the display
     // when the scan leaves the queue, even if GPU compilation takes a while.
     postMessage({id, started: performance.timeOrigin + started});
@@ -57,11 +70,11 @@ async function calculate({id, config, view}) {
                              : Math.min(8192, Math.floor(50000 / pairs));
     let lastUpdate = started;
     for (let first = 0; first < count;) {
-        if (queue.some(req => req.config)) return;
+        if (id!==latest) return;
         const input = batch(first, Math.min(size,count-first), accelerated ? Float32Array : Float64Array);
         const n = input.count;
         if (accelerated) {
-            await gpu.dispatch(plan ? plan.apply(input) : input, efficiency ? 0 : first, efficiency ? n : count);
+            await gpu.dispatch(plan ? plan.apply(input) : input, efficiency ? 0 : first, efficiency ? n : count, outputKey);
             // Bound queued uploads and allow cancellation between submissions.
             if (efficiency) accumulate(efficiency,await gpu.readFields(0,n),first);
             else if (plan || (first / size) % 8 === 7) await gpu.done();
@@ -75,10 +88,12 @@ async function calculate({id, config, view}) {
             lastUpdate = performance.now();
         }
     }
+    if (id!==latest) return;
     if (accelerated && y) {
-        await gpu.draw(canvas, x.length, y.length, conjugate, view);
+        await gpu.draw(canvas, x.length, y.length, conjugate, view, outputKey);
         await gpu.done();
-        resident = {id, width: x.length, height: y.length, conjugate};
+        resident = {id, width: x.length, height: y.length, conjugate, outputKey};
+        if (!detail) original = resident;
     } else if (!efficiency) {
         if (accelerated) fields = await gpu.readFields(0, count);
         if (fields.some(v => !Number.isFinite(v) && !(gpuOnly && Number.isNaN(v))))
@@ -89,20 +104,24 @@ async function calculate({id, config, view}) {
     if (y) transfer.push(y.buffer);
     if (fields) transfer.push(fields.buffer);
     if (efficiency) transfer.push(efficiency.buffer);
-    postMessage({id, x, y, fields, efficiency, reason, backend, view,
+    postMessage({id, x, y, fields, efficiency, reason, backend, view, detail,
                  elapsed: performance.now() - started}, transfer);
 }
 
 async function mapCommand({id, type, view, index}) {
-    if (resident?.id !== id) return;
-    const {width, height, conjugate} = resident;
+    // A preview draw queued during computation must never overwrite the
+    // finished refinement on the shared OffscreenCanvas.
+    if (resident?.id===latest && id!==latest) return;
+    const source = resident?.id===id ? resident : original;
+    if (source?.id !== id) return;
+    const {width, height, conjugate, outputKey} = source;
     if (type === 'draw') {
-        await gpu.draw(canvas, width, height, conjugate, view);
+        await gpu.draw(canvas, width, height, conjugate, view, outputKey);
         // Keep only the newest camera update while a dense mesh is drawing.
         if (view.camera) await gpu.done();
     } else {
         const sample = type === 'pick';
-        const raw = await gpu.readFields(sample ? index : 0, sample ? 1 : width * height);
+        const raw = await gpu.readFields(sample ? index : 0, sample ? 1 : width * height, outputKey);
         const fields = correctSign(raw, conjugate);
         postMessage({id, type, index, fields}, [fields.buffer]);
     }
@@ -110,13 +129,26 @@ async function mapCommand({id, type, view, index}) {
 
 // Serialize compute, render and readback on the same device. Coalesce
 // pointer moves and view changes without cancelling an active scan.
-self.onmessage = async ({data}) => {
+self.onmessage = ({data}) => {
     if (data.canvas) {
         canvas = data.canvas;
         return;
     }
-    if (data.config) queue = [];
-    else queue = queue.filter(req => req.type !== data.type);
+    if (data.config) {
+        latest = data.id;
+        clearTimeout(zoomTimer);
+        queue = [];
+        // Cancel obsolete batches immediately, but wait for wheel bursts
+        // to settle before starting another full grid.
+        if (data.detail) {
+            zoomTimer = setTimeout(() => enqueue(data),100);
+            return;
+        }
+    } else queue = queue.filter(req => req.type !== data.type);
+    enqueue(data);
+};
+
+async function enqueue(data) {
     queue.push(data);
     if (running) return;
     running = true;
@@ -130,4 +162,4 @@ self.onmessage = async ({data}) => {
         }
     }
     running = false;
-};
+}

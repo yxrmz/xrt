@@ -298,17 +298,24 @@ colormaps. The 2D map, 3D surface and color key share the same selection.
 Intensity and phase remember separate choices while the page is open.
 For wrapped phase, try the cyclic xrt phase or twilight palette.
 
-Drag a rectangle to inspect the original samples at a larger scale. Double-click
-to reset. Enter narrower bounds to recalculate with finer spacing. The cursor
-and arrow keys inspect one sample. CSV includes the entire grid in ascending
-angle order with energy varying fastest.
+Scroll over the 2D map to zoom around the pointer, or drag a rectangle
+to select a region. The existing samples give an immediate preview. After
+100 ms without another zoom gesture the calculator recomputes the selected
+energy and angle ranges with the original numbers of columns and rows.
+The form retains the original scan limits. Double-click in 2D or use
+**Reset zoom** in either view to restore the cached full map.
+
+The cursor and arrow keys inspect one sample. CSV export becomes available
+when the calculation finishes and includes the displayed grid and its
+limits, in ascending angle order with energy varying fastest.
 
 The worker prepares each material once per energy and dispatches batches into
-aligned slices of a single storage buffer. The map fragment shader reads those
+aligned slices of a storage buffer. The map fragment shader reads those
 same complex fields and draws into an OffscreenCanvas on the same GPU device.
 Changing the polarization, quantity or scale redraws the map without another
-solve. Zoom crops the canvas. Inspection reads one 24-byte result, and CSV
-export reads the full buffer. At the maximum grid size the result uses 24 MiB.
+solve. Inspection reads one 24-byte result, and CSV export reads the active
+buffer. Zoom retains the original buffer and reuses a second one for the
+refined grid. Each uses up to 24 MiB at the maximum grid size.
 Without WebGPU or OffscreenCanvas, Auto uses JavaScript FP64 and a 2D canvas
 for planar optics.
 
@@ -319,11 +326,12 @@ scroll or pinch to zoom and adjust **Height** to scale the vertical axis.
 Double-click or use **Reset view** to restore the camera. With the plot focused,
 the arrow keys rotate, + and − zoom, and Home resets the camera.
 
-The surface uses the current 2D selection. To isolate a peak, drag a rectangle
-in 2D and switch to 3D. **Reset zoom** restores the full grid. Switch back to
+The surface uses the current 2D grid. To isolate a peak, zoom in 2D and switch
+to 3D. The surface updates when the refined grid is ready. The 3D wheel
+and **Reset view** control the camera independently. Switch back to
 2D for individual cell values. Both views use the same color and height limits.
 In phase mode, triangles spanning more than 180° are omitted to avoid drawing
-across phase wraps. CSV export always contains the original complex samples.
+across phase wraps. Camera changes leave the exported samples unchanged.
 
 WebGPU draws a depth-tested strip between each pair of angle rows directly
 from the resident buffer. Moving the camera and switching views do not require
