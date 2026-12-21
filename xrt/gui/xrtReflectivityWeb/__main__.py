@@ -102,12 +102,14 @@ def checkout_revision():
         return None
 
 
-def build(target, revision=None):
+def build(target, revision=None, measurement_id=None):
     """Export only static assets. The browser fetches tables by element."""
     # Every module, worker, shader and data URL resolves relative to app.js
     # or one of its imports. Keep the entire dependency tree in one release.
     if revision is not None and not re.fullmatch(r'[0-9a-f]{7,64}', revision):
         raise ValueError('Expected a hexadecimal Git revision.')
+    if measurement_id and not re.fullmatch(r'G-[A-Z0-9]+', measurement_id):
+        raise ValueError('Expected a GA4 web measurement ID starting with G-.')
     root = target
     prefix = f'assets/{revision}/' if revision else ''
     target = root / prefix
@@ -154,6 +156,9 @@ def build(target, revision=None):
     html = (SOURCE / 'index.html').read_text(encoding='utf-8')
     html = html.replace('href="style.css"', f'href="{prefix}style.css"')
     html = html.replace('src="app.js"', f'src="{prefix}app.js"')
+    analytics = (f'<script defer src="{prefix}analytics.js" '
+                 f'data-measurement-id="{measurement_id}"></script>') if measurement_id else ''
+    html = html.replace('{{analytics}}', analytics)
     commit = revision or checkout_revision()
     link = 'Local build'
     if commit:
@@ -174,6 +179,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', nargs='?', type=Path, default=Path('build/reflectivity'))
     parser.add_argument('--revision', help='Git commit for versioned deployment assets')
+    parser.add_argument('--ga-measurement-id', help='Optional GA4 ID for the GitHub Pages calculator')
     args = parser.parse_args()
-    build(args.output, revision=args.revision)
+    build(args.output, revision=args.revision, measurement_id=args.ga_measurement_id)
     print(f'Static calculator built in {args.output.resolve()}')

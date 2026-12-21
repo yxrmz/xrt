@@ -33,7 +33,9 @@ jobs:
       - name: Compare the browser solver with NumPy
         run: python -m unittest discover -s tests/gui -p test_xrtReflectivityWeb.py -v
       - name: Build static calculator
-        run: python -m xrt.gui.xrtReflectivityWeb --revision "$GITHUB_SHA"
+        env:
+          GA_MEASUREMENT_ID: G-W0T2K4N5MJ
+        run: python -m xrt.gui.xrtReflectivityWeb --revision "$GITHUB_SHA" --ga-measurement-id "$GA_MEASUREMENT_ID"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: build/reflectivity
