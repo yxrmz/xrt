@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
@@ -173,7 +174,7 @@ def reference(case, gpu=None):
             m = rm.MultilayerGrating(
                 substrate=m, tLayer=mat('top'), tThickness=case['top']['width']*10,
                 bLayer=mat('bottom'), bThickness=case['bottom']['width']*10,
-                nPairs=case['pairs'], preset=case['preset'],
+                nPairs=case['pairs'], preset=case['preset'], truncation=7,
                 substThickness=np.inf if base is None else base*10,
                 geom=case.get('geometry', 'reflected'))
             shape = dict(aspect=case['aspect'], depth=case.get('depth', 0)*1e-6)
@@ -967,6 +968,17 @@ console.log(JSON.stringify(values));
             cfg = dict(optic='blazed', axis='angle', start=angle, stop=angle,
                        fixed=energy, substrate=substrate, density=density, order=-1,
                        points=1, table='Chantler total', blaze=1.5, antiblaze=6.)
+            # The native predictor should cover these failed or inaccurate
+            # windows without falling back to the reference integrator.
+            metal = rm.Material('Au' if substrate is au else 'Ni',
+                                rho=substrate['density'], table=cfg['table'])
+            auto = rm.Grating(substrate=metal, reducedSolver='auto')
+            with patch.object(auto, 'get_amplitude_grating_numpy', side_effect=AssertionError):
+                fields = np.asarray(auto.get_amplitude(
+                    energy, np.sin(np.deg2rad(angle)), rho=density, order=-1,
+                    blaze=np.deg2rad(1.5), antiblaze=np.deg2rad(6.)))
+            np.testing.assert_allclose(abs(fields)**2, np.abs([s, p])**2,
+                                       atol=.00012, rtol=0)
             for n in (12, 16, 25):
                 with self.subTest(density=density, angle=angle, energy=energy, n=n):
                     fields = reference(dict(cfg, blazeTruncation=n))[:, 0]
@@ -1010,6 +1022,8 @@ console.log(JSON.stringify(values));
                     reduced = accuracy.raw_laminar(cfg)
                     wide = accuracy.reference(cfg, 25)
                     self.assertLess(accuracy.power_error(reduced, wide).max(), limit)
+                    predicted = accuracy.raw_laminar(cfg, 'auto')
+                    self.assertLess(accuracy.power_error(predicted, wide).max(), .001)
                     self.assertLess(accuracy.power_error(
                         accuracy.reference(cfg, 15), wide).max(), .0007)
         # Use the raw solve so a desktop retry cannot hide a gap. Compare

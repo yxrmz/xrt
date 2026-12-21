@@ -9,6 +9,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from .grating_basis import groups, stack_widths
 from .grating_reduced import _land_modes, _transpose
 
 # Keep a typed Taylor limit for ZMQ precision selection, older workers
@@ -322,36 +323,51 @@ def solve(grating, energy, k, normal, tangent, density, orders, aspect, depth, p
     exit2 = z[:, None]**2 - shift*(2*x[:, None] + shift)
     active = (exit2 > 0) & (raw > 0)
     out = np.zeros((len(k), len(pols), orders.shape[1]), complex)
-    keep = active.any(axis=1)
-    if not keep.any():
+    if not active.any():
         return out
 
-    n = grating.truncation
-    modes = np.arange(-n, n+1)
-    mask = aspect*np.sinc(aspect*(modes[:, None]-modes))
-    spectrum = _land_modes(n, aspect) if 1 in pols else None
     rays = np.column_stack((z, x, step, k))
     transmit = grating.geom == 'transmitted'
-    support = None
-    if np.isfinite(grating.substThickness):
-        from .zone_plate import _support
-        offset = step[keep, None]*modes
-        beta = np.sqrt(z[keep, None]**2-offset*(2*x[keep, None]+offset)+0j)
-        support = _support(beta, chi[keep, 1], k[keep]*grating.substThickness, pols)
-    args = (rays[keep], chi[keep], layers, n+harmonic[keep], pols, mask, spectrum,
-            support, transmit)
-    if ucl is None:
-        out[keep] = _numpy(*args)
-    elif getattr(ucl, 'useZMQ', False) or getattr(ucl, 'cl_program', ()):
-        out[keep] = _opencl(*args, ucl, grating.openCLWorkGroupSize)
-    else:
-        fields, retry = ucl.run_grating_multilayer(*args)
-        out[keep] = fields
-        if retry.any():
-            rows = np.flatnonzero(keep)[retry]
-            out[rows] = _numpy(
-                rays[rows], chi[rows], layers, n+harmonic[rows], pols, mask,
-                spectrum, None if support is None else support[retry], transmit)
+    opencl = getattr(ucl, 'useZMQ', False) or getattr(ucl, 'cl_program', ())
+    widths = None
+    if (isinstance(grating, MultilayerGrating)
+            and grating._truncation is None and grating.preset != 'custom'
+            and len(grating.ridge) == 2):
+        # _plan merges repeated materials, including vacuum and substrate.
+        (bottom, b), (top, t) = grating.ridge
+        lossless = (chi.imag == 0).all(axis=1)
+        widths = stack_widths(z, x, step, harmonic, k, aspect,
+                              chi[:, materials.index(bottom)], chi[:, materials.index(top)],
+                              b, t, grating.nPairs, grating.preset == 'etched', transmit,
+                              lossless[:, None])
+        if lossless.any():
+            widths[lossless] = widths[lossless].max(axis=1, keepdims=True)
+
+    for width, rows, keep in groups(active, widths):
+        n = grating.truncation if width is None else int(width)
+        modes = np.arange(-n, n+1)
+        mask = aspect*np.sinc(aspect*(modes[:, None]-modes))
+        spectrum = _land_modes(n, aspect) if 1 in pols else None
+        support = None
+        if np.isfinite(grating.substThickness):
+            from .zone_plate import _support
+            offset = step[rows, None]*modes
+            beta = np.sqrt(z[rows, None]**2-offset*(2*x[rows, None]+offset)+0j)
+            support = _support(beta, chi[rows, 1], k[rows]*grating.substThickness, pols)
+        selected = n+np.where(keep, harmonic[rows], 0)
+        args = rays[rows], chi[rows], layers, selected, pols, mask, spectrum, support, transmit
+        if ucl is None:
+            fields = _numpy(*args)
+        elif opencl:
+            fields = _opencl(*args, ucl, grating.openCLWorkGroupSize)
+        else:
+            fields, retry = ucl.run_grating_multilayer(*args)
+            if retry.any():
+                failed = rows[retry]
+                fields[retry] = _numpy(
+                    rays[failed], chi[failed], layers, selected[retry], pols, mask,
+                    spectrum, None if support is None else support[retry], transmit)
+        out[rows] += np.where(keep[:, None, :], fields, 0.)
     if not np.isfinite(out).all():
         raise FloatingPointError('Nonfinite multilayer grating amplitude')
     # Restore the same groove origin, reference plane and flux as Grating.
