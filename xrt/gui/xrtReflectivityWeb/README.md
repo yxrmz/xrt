@@ -23,6 +23,28 @@ commit ID to the exact calculator revision on the fork. Local builds use
 the checkout's HEAD or show “Local build” when Git metadata is unavailable.
 The documentation, PyPI package and MIT license open in separate tabs.
 
+## Optional Google Analytics on GitHub Pages
+
+Use a GA4 web stream for [the calculator](https://yxrmz.github.io/xrt/).
+In Google Analytics, open **Admin → Data streams → Web** and copy the
+[measurement ID](https://support.google.com/analytics/answer/12270356)
+starting with `G-`. Turn off enhanced measurement on this stream to
+avoid counting view switches as new page views and recording form events.
+
+The fork's Pages workflow passes the public `GA_MEASUREMENT_ID` to the
+build step. The ID appears in the published HTML. Set it to an empty
+string in the workflow to disable analytics on the next deployment.
+The local build command below omits the tag. Even a configured build
+only offers analytics at `https://yxrmz.github.io/xrt/`.
+
+Visitors can allow or decline Google Analytics cookies and change their
+choice using **Analytics settings** in the footer. The calculator remembers
+the choice in local storage when available. It loads Google's tag only
+after opt-in. The tag configuration uses the calculator URL without query
+parameters or fragments and the referring site's origin. It disables
+advertising features and does not pass scan inputs or results to Google.
+Check **Reports → Realtime** in GA4 after allowing analytics on the live site.
+
 ## Run locally
 
 From the root of an xrt checkout with the Python dependencies installed, run

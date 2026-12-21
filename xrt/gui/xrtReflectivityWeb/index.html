@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="data:,">
   <script type="module" src="app.js"></script>
+  {{analytics}}
 </head>
 <body>
 <header>
@@ -38,6 +39,14 @@
   </div>
 </header>
 <main>
+  <aside id="analytics" aria-label="Optional analytics" hidden>
+    <span>Allow Google Analytics cookies to count visits and referrals?
+      Calculations stay in your browser.
+      <a href="https://policies.google.com/technologies/partner-sites" target="_blank" rel="noopener">How Google uses data</a>
+    </span>
+    <button type="button" id="declineAnalytics">Decline</button>
+    <button type="button" id="allowAnalytics">Allow</button>
+  </aside>
   <form id="setup">
     <section class="sample">
       <h2>Optical system</h2>
@@ -352,6 +361,7 @@
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true"><path d="M4 12L12 4M4.5 4H12V11.5"/></svg>
       </a>
       <a href="LICENSE.txt" target="_blank" rel="noopener">MIT License</a>
+      <button type="button" id="analyticsSettings" aria-controls="analytics" hidden>Analytics settings</button>
     </nav>
   </footer>
 </main>

@@ -398,6 +398,69 @@ console.log(JSON.stringify(results));
 """
 
 
+ANALYTICS = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+const source = readFileSync('analytics.js', 'utf8');
+const id = 'G-TEST123456';
+const site = 'https://yxrmz.github.io/xrt/';
+const store = new Map();
+
+function open(url=site, storage=store) {
+    const tags = [], ui = {}, handlers = {};
+    const window = {addEventListener(name, fn) { handlers[name] = fn; }};
+    const document = {
+        currentScript:{dataset:{measurementId:id}},
+        referrer:'https://example.org/private?q=test',
+        getElementById(name) { return ui[name] = {hidden:true,focus(){}}; },
+        head:{append(tag) { tags.push(tag); }},
+        createElement(name) { assert.equal(name,'script'); return {}; }
+    };
+    const localStorage = {
+        getItem(key) {return storage.get(key);},
+        setItem(key, value) {storage.set(key,value);}
+    };
+    runInNewContext(source, {document, window, location:new URL(url), URL, localStorage});
+    return {tags,ui,window,handlers};
+}
+
+const first = open();
+assert.equal(first.tags.length,0);
+assert.equal(first.ui.analytics.hidden,false);
+first.ui.declineAnalytics.onclick();
+assert.equal(first.tags.length,0);
+const next = open(site+'?energy=123#field');
+assert.equal(next.tags.length,0);
+assert.equal(next.ui.analytics.hidden,true);
+next.ui.analyticsSettings.onclick();
+assert.equal(next.ui.analytics.hidden,false);
+next.ui.allowAnalytics.onclick();
+assert.equal(next.tags[0].src,'https://www.googletagmanager.com/gtag/js?id='+id);
+const [consent,js,config] = next.window.dataLayer;
+assert.equal(consent[2].ad_storage,'denied');
+assert.equal(config[0],'config');
+assert.equal(config[1],id);
+assert.equal(config[2].page_location,site);
+assert.equal(config[2].page_referrer,'https://example.org');
+assert.equal(open().tags.length,1);
+assert.equal(open('http://localhost:8765/xrt/').tags.length,0);
+assert.equal(open('https://yxrmz.github.io/other/').tags.length,0);
+next.ui.declineAnalytics.onclick();
+assert.equal(next.window['ga-disable-'+id],true);
+assert.equal(open().tags.length,0);
+next.ui.allowAnalytics.onclick();
+assert.equal(next.tags.length,1);
+assert.equal(next.window.dataLayer.length,3);
+next.handlers.storage({key:null,newValue:null});
+assert.equal(next.window['ga-disable-'+id],true);
+const blocked = open(site,null);
+assert.equal(blocked.tags.length,0);
+blocked.ui.allowAnalytics.onclick();
+assert.equal(blocked.tags.length,1);
+"""
+
+
 ADAPTIVE_GRATINGS = """
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -909,22 +972,36 @@ console.log(JSON.stringify(values));
         self.assertEqual((self.site / 'LICENSE.txt').read_bytes(), license_path.read_bytes())
 
     def test_pages_assets(self):
+        local = (self.site / 'index.html').read_text(encoding='utf-8')
+        self.assertNotIn('analytics.js', local)
+        self.assertNotIn('{{analytics}}', local)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             revision = 'abc12345' * 5
-            build(root, revision=revision)
+            with self.assertRaises(ValueError):
+                build(root, revision=revision, measurement_id='G-TEST" onload="alert(1)')
+            build(root, revision=revision, measurement_id='G-TEST123456')
             prefix = f'assets/{revision}/'
             html = (root / 'index.html').read_text(encoding='utf-8')
             self.assertIn(f'src="{prefix}app.js"', html)
+            self.assertIn(f'src="{prefix}analytics.js"', html)
+            self.assertIn('data-measurement-id="G-TEST123456"', html)
+            self.assertNotIn('googletagmanager.com', html)
             self.assertIn(f'href="{prefix}style.css"', html)
             self.assertIn(f'href="https://github.com/yxrmz/xrt/commit/{revision}"', html)
             self.assertIn(f'>{revision[:8]}</a>', html)
             self.assertTrue((root / 'LICENSE.txt').is_file())
-            for name in ('style.css', 'app.js', 'worker.js', 'diffraction.js',
+            for name in ('style.css', 'app.js', 'analytics.js', 'worker.js', 'diffraction.js',
                          'gratingCheck.js', 'gratingStack.js', 'collect.wgsl', 'grating_reduced.wgsl',
                          'colormaps.js', 'data/catalog.json', 'data/laminar-0.5.json'):
                 self.assertTrue((root / prefix / name).is_file(), name)
                 self.assertFalse((root / name).exists(), name)
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the analytics checks')
+    def test_analytics_consent(self):
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=ANALYTICS, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the GPU checks')
     def test_grating_checks(self):
