@@ -62,5 +62,5 @@ export function stackPlan(cfg) {
         widths[4*i] = width;
         plan.set([land,gap,count],4*i+1);
     });
-    return {plan,height:10*height,relief:10*relief};
+    return {plan,layers,height:10*height,relief:10*relief};
 }

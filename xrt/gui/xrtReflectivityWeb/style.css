@@ -130,6 +130,32 @@ canvas { position:absolute; width:100%; height:100%; cursor:crosshair; touch-act
 #gpuDetails summary { cursor:pointer; }
 #gpuDetails, #error { overflow-wrap:anywhere; overflow:auto; }
 #position { font-variant-numeric:tabular-nums; }
+.field-toggle, #fixedValue, #fieldTime { color:var(--accent); }
+#fixedValue { margin-left:auto; }
+.chart:has(#fieldPanel:not([hidden])) .plot { min-height:clamp(190px,24vh,310px); }
+.plot:has(#fixedSlider:not([hidden])) { margin-right:28px; }
+#fixedSlider, #probe, #fieldPanel input[type=checkbox] { accent-color:var(--accent); cursor:pointer; margin:0; }
+#fixedSlider { position:absolute; right:-25px; top:8px; height:calc(100% - 54px); writing-mode:vertical-lr; direction:rtl; }
+#probeBar { height:26px; }
+#probe { width:100%; }
+#fieldPanel { margin-top:16px; }
+.field-tools, .field-info, #fieldPanel label:has(input[type=checkbox]) { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+.field-tools h2 { margin-right:auto; font-size:17px; }
+.field-tools > select, #fieldSettings { width:auto; height:31px; padding:0 7px; font-size:13px; }
+#fieldSettings { color:var(--accent); }
+#fieldSettings[aria-expanded=true] { background:#e7f5f4; }
+#fieldOptions { margin-top:9px; display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); background:#f3f7fa; gap:10px; padding:12px; border-radius:6px; }
+#fieldOptions p { grid-column:1/-1; margin:0; font-size:12px; color:var(--muted); }
+.field-info { justify-content:space-between; margin-top:7px; min-height:19px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+#fieldValue { font-family:Consolas,monospace; }
+.field-plot { position:relative; height:clamp(225px,31vh,430px); }
+#fieldError { position:absolute; inset:0; display:grid; place-items:center; background:white; color:#a6361d; text-align:center; }
+@media(max-width:640px) {
+    .field-tools h2 { width:100%; }
+    .field-tools > select, #fieldSettings { padding:0 3px; font-size:12px; }
+    #fieldOptions { grid-template-columns:1fr 1fr; }
+    #fixedValue { margin-left:0; }
+}
 .primary { background:var(--accent); color:white; border:0; padding:0 17px; }
 .primary:enabled:hover { background:#00645f; }
 .hints { flex-wrap:wrap; gap:4px 14px; color:var(--muted); padding:13px 2px 15px; font-size:12px; }
