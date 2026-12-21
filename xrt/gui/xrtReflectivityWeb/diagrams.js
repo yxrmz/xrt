@@ -237,7 +237,9 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
                 slab(x,row,w,top,colors.top,j === 0 ? 'url(#face)' : null);
         }
     }
-    for (let i = full ? 0 : 2; i >= 0; i--) {
+    // The extrusion points up and right. Paint left to right so the next
+    // column covers the buried part of its neighbour's right wall.
+    for (let i = 0; i < (full ? 1 : 3); i++) {
         const x = left+i*p, w = full ? 3*p : fraction*p;
         if (blazed) {
             const a = [x,floor], crest = [x+w,y], b = [x+p,floor];
@@ -248,9 +250,9 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
             const shown = offset >= pairs ? repeats+Math.min(1,offset-pairs) :
                 Math.min(repeats-1,Math.floor(offset))+offset%1;
             const pitch = h/(repeats+shown);
-            if (profile.coated && !full) bilayers(x+w,p-w,floor-repeats*pitch,pitch);
             if (shown) svg += slab(x,floor-shown*pitch,w,shown*pitch,substrate);
             bilayers(x,w,y,pitch);
+            if (profile.coated && !full) bilayers(x+w,p-w,floor-repeats*pitch,pitch);
         } else {
             svg += slab(x,y,w,h,substrate,'#b9ced9');
         }
