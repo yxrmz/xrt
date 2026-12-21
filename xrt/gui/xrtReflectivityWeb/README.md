@@ -67,8 +67,18 @@ No Python, npm, external CDN or calculation service is required at runtime.
 
 ### Local field map
 
-Select **Field map** on a 1D scan or open the calculator with `#field`.
-Click the curve, use the arrow keys or move the horizontal slider to probe
+Select **Real-space field** beside **Intensity** and **Phase**. Open
+`#field` for a 1D scan or `#map-field` for an energy–angle map.
+
+On a **2D map**, click or tap a cell to place the circular field marker.
+The arrow keys move it one sample at a time. Hovering inspects intensity
+without moving the marker. The field uses the selected energy and grazing
+angle or, for crystals, the Bragg offset at that energy. The field
+polarization can be chosen independently. Zooming selects the nearest
+new sample, or the central sample if the previous point is outside the
+new bounds. Switching to 3D retains the field. Return to 2D to move the marker.
+
+On a **1D scan**, click the curve, use the arrow keys or move the horizontal slider to probe
 a sample. The vertical slider changes the fixed energy or grazing angle
 and recalculates the spectrum. Change its range under **Settings**.
 Clear **Live** to calculate on slider release. Dragging the curve still zooms.

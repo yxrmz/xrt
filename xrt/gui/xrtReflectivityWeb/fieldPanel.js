@@ -12,7 +12,7 @@ function limits(input) {
 export function fieldPanel(ui,run) {
     const panel = ui('fieldPanel'), fixed = ui('fixedSlider'), probe = ui('probe');
     const plot = fieldPlot(ui,request);
-    let cfg, axis, worker, active, pending, range, fixedUnit, rangeKey;
+    let cfg, axis, point, worker, active, pending, range, fixedUnit, rangeKey;
     let scanning = false, nextFixed;
     for (const name of names) ui('fieldColors').add(new Option(name,name));
     ui('fieldColors').value = 'inferno';
@@ -22,9 +22,12 @@ export function fieldPanel(ui,run) {
         worker = active = pending = null;
     }
     function visibility() {
-        const opened = ui('showField').checked && !ui('plot').hidden;
-        ui('probeBar').hidden = panel.hidden = !opened;
-        fixed.hidden = !opened || !cfg || (cfg.whole && cfg.axis==='energy');
+        const opened = ui('showField').checked, map = ui('plot').hidden;
+        panel.hidden = !opened;
+        ui('probeBar').hidden = !opened || map;
+        ui('fieldLive').parentElement.hidden = map;
+        ui('mapProbeHint').hidden = !map;
+        fixed.hidden = !opened || map || !cfg || (cfg.whole && cfg.axis==='energy');
         ui('sliderLabel').hidden = fixed.hidden;
         ui('fixedValue').hidden = fixed.hidden;
         if (!opened) cancel();
@@ -78,7 +81,10 @@ export function fieldPanel(ui,run) {
         try {
             if (plot.view) Object.assign(options,plot.view);
             else options.limits = limits(ui('fieldDepth').value);
-            send({cfg,x:axis[probe.valueAsNumber],options,start:performance.now()});
+            if (point) options.mapAngle = point.angle;
+            const x = point ? point.energy : axis[probe.valueAsNumber];
+            if (point && active) active.cancelled = true;
+            send({cfg,x,options,start:performance.now()});
         } catch (error) {
             if (active) active.cancelled = true;
             pending = null;
@@ -140,7 +146,10 @@ export function fieldPanel(ui,run) {
     fixed.onchange = () => submitFixed(moveFixed());
     ui('showField').onchange = () => {
         visibility();
-        if (cfg && !panel.hidden) { configureRange(); request(); }
+        if (cfg && !panel.hidden) {
+            if (!point) configureRange();
+            request();
+        }
     };
     ui('fieldSettings').onclick = () => {
         const options = ui('fieldOptions');
@@ -168,7 +177,7 @@ export function fieldPanel(ui,run) {
         clear() {
             plot.clear();
             scanning = false;
-            nextFixed = cfg = pending = null;
+            nextFixed = cfg = axis = point = pending = null;
             if (active) cancel();
             visibility();
             if (!panel.hidden) fail('Waiting for spectrum…');
@@ -179,12 +188,13 @@ export function fieldPanel(ui,run) {
             if (active) active.cancelled = true;
             if (!panel.hidden) fail('Check the scan parameters.');
         },
-        set(config,x,sliding) {
+        set(config,{x,selection,sliding}) {
             cfg = config;
             axis = x;
+            point = selection;
             scanning = false;
             visibility();
-            if (!sliding && !panel.hidden) configureRange();
+            if (!point && !sliding && !panel.hidden) configureRange();
             ui('ordersLabel').hidden = ui('periodsLabel').hidden = cfg.order==null;
             ui('fieldBackendLabel').hidden = cfg.order==null;
             ui('radiusLabel').hidden = !cfg.whole || cfg.axis==='radius';

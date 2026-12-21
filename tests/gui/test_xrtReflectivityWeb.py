@@ -516,6 +516,9 @@ for (const [cfg,tm,power] of PROBES) {
         }
     }
     const stack = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[0,12]});
+    const map = await fieldMap(cat,{...cfg,axis:'map',fixed:undefined},cfg.fixed,
+                               {...settings,tm,limits:[0,12],mapAngle:.22});
+    assert.deepEqual(map.values,stack.values);
     const detail = await fieldMap(cat,cfg,.22,{...settings,tm,limits:[4,8]});
     assert.equal(detail.values.length,64);
     for (let i=0; i<64; i+=3)
@@ -527,6 +530,10 @@ for (const cfg of CONFIGS) {
     for (const tm of [false,true]) {
         const f = await fieldMap(cat,cfg,x,{...settings,tm});
         assert.equal(f.values.length,64*256);
+        const map = await fieldMap(cat,{...cfg,axis:'map',fixed:undefined},cfg.fixed,
+                                   {...settings,tm,mapAngle:x});
+        assert.deepEqual(map.values,f.values);
+        if (cfg.crystal) assert.ok(map.position.includes('Δθ 20 µrad'));
         values.push([f.values[7*256+41],f.values[29*256+181],f.values[58*256+90]]);
         if (!cfg.crystal) assert.equal(f.periods,2);
         if (cfg.preset==='checkerboard') {
@@ -556,6 +563,7 @@ for (const cfg of CONFIGS) {
     }
 }
 const plate = CONFIGS.at(-1);
+await assert.rejects(fieldMap(cat,{...plate,axis:'map'},1000,settings),/Select a point/);
 for (const cfg of CONFIGS) {
     if (cfg.crystal || globalThis.navigator?.gpu) continue;
     const angle = cfg.zone ? 90 : 2;

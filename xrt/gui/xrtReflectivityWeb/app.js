@@ -10,7 +10,7 @@ const form = ui('setup');
 const field = fieldPanel(ui,run);
 const plot = chart(ui,field.request);
 const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'});
-const map = heatmap(ui, worker, refineMap);
+const map = heatmap(ui, worker, refineMap, selection => field.set(config,{selection}));
 const mapping = () => form.elements.mode.value === 'map';
 const plate = () => ui('family').value === 'plate';
 const planarFamily = () => plate() || ui('family').value === 'planar';
@@ -643,7 +643,7 @@ worker.onmessage = ({data}) => {
         ui('download').disabled = true;
         worker.postMessage({type:'export', id:data.id});
     };
-    if (!data.y) field.set(config,data.x,sliding);
+    if (!data.y) field.set(config,{x:data.x,sliding});
 };
 
 async function init() {
@@ -682,17 +682,18 @@ async function init() {
         else back.value = manualBack;
         updateFacets();
     };
-    if (['#map', '#surface'].includes(location.hash)) form.elements.mode.value = 'map';
-    if (location.hash === '#field') ui('showField').checked = true;
-    if (location.hash === '#surface') form.elements.projection.value = 'surface';
+    const mode = location.hash.split('-')[0];
+    if (['#map', '#surface'].includes(mode)) form.elements.mode.value = 'map';
+    if (['#field','#map-field','#surface-field'].includes(location.hash)) ui('showField').checked = true;
+    if (mode === '#surface') form.elements.projection.value = 'surface';
     layout();
     ui('backend').onchange = run;
     form.onsubmit = event => { event.preventDefault(); run(); };
     form.addEventListener('change', event => {
         if (['mode', 'projection'].includes(event.target.name) || event.target.id==='showField') {
-            const fragment = form.elements.projection.value === 'surface' ? '#surface' : '#map';
-            const curve = ui('showField').checked ? '#field' : '';
-            history.replaceState(null, '', location.pathname + location.search + (mapping() ? fragment : curve));
+            let fragment = mapping() ? (form.elements.projection.value === 'surface' ? '#surface' : '#map') : '';
+            if (ui('showField').checked) fragment += mapping() ? '-field' : '#field';
+            history.replaceState(null, '', location.pathname + location.search + fragment);
         }
         if (event.target.closest('.chart')) return;
         map.clear();
