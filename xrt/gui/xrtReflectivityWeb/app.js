@@ -10,7 +10,7 @@ const form = ui('setup');
 const field = fieldPanel(ui,run);
 const plot = chart(ui,field.request);
 const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'});
-const map = heatmap(ui, worker);
+const map = heatmap(ui, worker, refineMap);
 const mapping = () => form.elements.mode.value === 'map';
 const plate = () => ui('family').value === 'plate';
 const planarFamily = () => plate() || ui('family').value === 'planar';
@@ -29,7 +29,7 @@ const cell = () => catalog.crystals[ui('crystal').value];
 const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
-let catalog, revision = 0, config, timer, result, runtimeTimer, percent, sliding;
+let catalog, revision = 0, config, timer, result, originalMap, runtimeTimer, percent, sliding;
 
 function addLayer(key, name, width) {
     const element = document.createElement('div');
@@ -201,6 +201,8 @@ function layout() {
     ui('cameraTools').hidden = !surface;
     ui('readout').hidden = surface;
     ui('runTitle').textContent = grid ? 'Run map' : 'Run scan';
+    ui('plotHint').textContent = grid ? 'Scroll or drag to refine the map · Double-click to reset' :
+        'Drag to zoom · Double-click to reset';
     const planar = planarFamily();
     const ml = optic() === 'mlGrating', preset = ui('preset').value;
     const multi = optic() === 'multilayer' || ml, stack = multi || optic() === 'coated';
@@ -561,7 +563,7 @@ function run(fromSlider=false) {
     ui('gpuDetails').hidden = true;
     revision++;
     map.clear();
-    result = null;
+    originalMap = result = null;
     ui('download').disabled = true;
     if (!form.checkValidity()) {
         const invalid = form.querySelector(':invalid');
@@ -578,6 +580,19 @@ function run(fromSlider=false) {
     } catch (error) {
         fail(error.message);
     }
+}
+
+// Keep the form limits as the reset range. CSV metadata and readback
+// follow the completed grid, including after a change of projection.
+function refineMap(range,restore) {
+    stopRuntime();
+    config = {...config,...range};
+    ui('download').disabled = true;
+    ui('error').hidden = true;
+    ui('error').textContent = '';
+    ui('status').textContent = restore ? 'Restoring map…' : 'Refining map…';
+    ui('light').className = 'light';
+    worker.postMessage({id:++revision,config,view:map.options(),detail:!restore,restore});
 }
 
 worker.onerror = event => fail(event.message);
@@ -597,12 +612,16 @@ worker.onmessage = ({data}) => {
         return;
     }
     stopRuntime(data.elapsed);
+    if (data.restore) data = {...originalMap,...data};
     result = data;
     data.offset = Boolean(config.crystal);
     if (config.crystal && !data.y) data.axisLabel = crystalAxes[config.axis].slice(0, 2);
     if (config.axis === 'radius') data.axisLabel = ['Normalized radius','r/R'];
     data.transmit = config.geometry?.endsWith('transmitted');
-    if (data.y) map.set(data);
+    if (data.y) {
+        if (!data.detail) originalMap = data;
+        map.set(data,originalMap);
+    }
     else plot(data, config, sliding);
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
@@ -676,6 +695,7 @@ async function init() {
             history.replaceState(null, '', location.pathname + location.search + (mapping() ? fragment : curve));
         }
         if (event.target.closest('.chart')) return;
+        map.clear();
         field.clear();
         if (event.target.id === 'family') changeFamily();
         if (event.target.id === 'axis') swapAxis();

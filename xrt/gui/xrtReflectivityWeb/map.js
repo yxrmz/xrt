@@ -3,11 +3,38 @@ import {home, cameraFor, drawGrid, drawSoftware} from './surface.js';
 import {channels, superscript, tickStep} from './plot.js';
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
-const format = n => String(+n.toPrecision(7));
+const format = (n,step) => String(+n.toPrecision(Math.min(15,
+    Math.max(7,2+Math.ceil(Math.log10(Math.abs(n)/step))))));
+
+function limits({x,y}) {
+    return {start:x[0],stop:x.at(-1),angleStart:y[0],angleStop:y.at(-1)};
+}
+
+// Limits specify the first and last sample centres, half a cell in
+// from the edges of the displayed texture.
+const fraction = (t,n) => clamp((t*n-.5)/(n-1),0,1);
+
+// Keep the point under the pointer fixed until an original edge is reached.
+// Keep adjacent samples representable even after repeated wheel gestures.
+export function zoomAxis(a,b,lo,hi,anchor,scale,count) {
+    const min = Math.max(1,Math.abs(lo),Math.abs(hi))*Number.EPSILON*count*4;
+    const span = Math.max(min,(b-a)*scale);
+    if (span>=(hi-lo)*(1-1e-12)) return [lo,hi];
+    const start = clamp(a+anchor*((b-a)-span),lo,hi-span);
+    return [start,Math.min(hi,start+span)];
+}
+
+// A provisional crop uses integer sample indices for both the texture
+// and the 3D mesh. The replacement grid uses the exact requested limits.
+export function previewAxis(values,a,b) {
+    const last = values.length-1, factor = last/(values[last]-values[0]);
+    const start = clamp(Math.round((a-values[0])*factor),0,last-1);
+    return [start,clamp(Math.round((b-values[0])*factor),start+1,last)];
+}
 
 // Only the axes, color key and crosshair live on the 2D overlay. The
 // transferred canvas is presented by the worker without copying pixels.
-export function heatmap(ui, worker) {
+export function heatmap(ui, worker, refine) {
     const canvas = ui('axes'), ctx = canvas.getContext('2d');
     const gpu = ui('gpuMap'), cpu = ui('cpuMap');
     if (gpu.transferControlToOffscreen) {
@@ -15,6 +42,7 @@ export function heatmap(ui, worker) {
         worker.postMessage({canvas: surface}, [surface]);
     }
     let scan, view, image, bounds, zoom, cursor, drag, sample, pickTimer;
+    let original, target, hover;
     let surface = false, camera = home(), heights, frameRequest;
     const pointers = new Map();
     const flatLabel = canvas.getAttribute('aria-label');
@@ -89,7 +117,8 @@ export function heatmap(ui, worker) {
             ui('position').textContent = 'Move over the map to inspect a cell';
             return;
         }
-        ui('position').textContent = `${format(scan.x[cursor.col])} eV · ${format(scan.y[cursor.row])}` +
+        const {x,y} = scan;
+        ui('position').textContent = `${format(x[cursor.col],x[1]-x[0])} eV · ${format(y[cursor.row],y[1]-y[0])}` +
             (scan.offset ? ' µrad' : '°');
         if (!sample) return;
         if (sample.error || !Number.isFinite(sample.fields[0])) {
@@ -132,7 +161,7 @@ export function heatmap(ui, worker) {
         const {c0, c1, r0, r1} = zoom;
         const cols = c1 - c0 + 1, rows = r1 - r0 + 1;
         Object.assign(ui('viewport').style, {left: left+'px', top: top+'px', width: width+'px', height: height+'px'});
-        // Crop by scaling the original canvas. Zooming never resamples the physics.
+        // Give immediate feedback while the finer grid is in flight.
         Object.assign(image.style, {
             width: (100 * x.length / cols) + '%', height: (100 * y.length / rows) + '%',
             left: (-100 * c0 / cols) + '%', top: (-100 * (y.length - 1 - r1) / rows) + '%'
@@ -154,10 +183,10 @@ export function heatmap(ui, worker) {
                 ctx.beginPath();
                 if (horizontal) {
                     ctx.moveTo(p, bottom); ctx.lineTo(p, bottom + 4);
-                    ctx.fillText(format(v), p, bottom + 19);
+                    ctx.fillText(format(v,step), p, bottom + 19, width/count-3);
                 } else {
                     ctx.moveTo(left, p); ctx.lineTo(left - 4, p);
-                    ctx.fillText(format(v), left - 8, p + 4);
+                    ctx.fillText(format(v,step), left - 8, p + 4,left-21);
                 }
                 ctx.stroke();
             }
@@ -174,7 +203,6 @@ export function heatmap(ui, worker) {
         ctx.restore();
         colorBar(w, right, top, bottom);
         if (cursor) drawCursor(px, py, left, top, right, bottom);
-        ui('unzoom').hidden = cols === x.length && rows === y.length;
     }
     function colorBar(w, right, top, bottom) {
         const height = bottom - top;
@@ -210,14 +238,16 @@ export function heatmap(ui, worker) {
         ctx.stroke();
         if (drag) {
             ctx.fillStyle = '#ffffff33';
-            ctx.fillRect(px(drag.col), py(drag.row), cx - px(drag.col), cy - py(drag.row));
-            ctx.strokeRect(px(drag.col), py(drag.row), cx - px(drag.col), cy - py(drag.row));
+            const x = left+drag.u*bounds.width, y = bottom-drag.v*bounds.height;
+            const w = (drag.end.u-drag.u)*bounds.width, h = (drag.v-drag.end.v)*bounds.height;
+            ctx.fillRect(x,y,w,h);
+            ctx.strokeRect(x,y,w,h);
         }
     }
 
     function pick(col, row) {
         const index = row * scan.x.length + col;
-        if (index === cursor?.index) return;
+        if (index === cursor?.index) { if (drag) draw(); return; }
         cursor = {col, row, index};
         sample = null;
         clearTimeout(pickTimer);
@@ -231,9 +261,41 @@ export function heatmap(ui, worker) {
         const {left, bottom, width, height} = bounds;
         const {c0, c1, r0, r1} = zoom;
         const u = (e.offsetX - left) / width, v = (bottom - e.offsetY) / height;
-        if (!drag && (u < 0 || v < 0 || u > 1 || v > 1)) return;
+        if (!drag && (u < 0 || v < 0 || u > 1 || v > 1)) {
+            hover = null;
+            return;
+        }
+        const point = {u:clamp(u,0,1),v:clamp(v,0,1)};
+        hover = point;
+        if (drag) drag.end = point;
         pick(clamp(c0 + Math.floor(u * (c1 - c0 + 1)), c0, c1),
              clamp(r0 + Math.floor(v * (r1 - r0 + 1)), r0, r1));
+        return point;
+    }
+    function changeRange(range) {
+        const full = limits(original);
+        const restore = Object.keys(full).every(key => range[key]===full[key]);
+        if (restore && !target) return;
+        const narrow = (a,b,n) => (b-a)/(n-1)<=Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b));
+        if (narrow(range.start,range.stop,scan.x.length) ||
+            narrow(range.angleStart,range.angleStop,scan.y.length)) return;
+        target = restore ? null : range;
+        ui('unzoom').hidden = restore;
+        clearTimeout(pickTimer);
+        cursor = sample = drag = null;
+        const {start,stop,angleStart,angleStop} = range;
+        const wider = start<scan.x[0] || stop>scan.x.at(-1) ||
+            angleStart<scan.y[0] || angleStop>scan.y.at(-1);
+        if (wider) scan = original;
+        const [c0,c1] = previewAxis(scan.x,start,stop);
+        const [r0,r1] = previewAxis(scan.y,angleStart,angleStop);
+        zoom = {c0,c1,r0,r1};
+        refine(range,restore);
+        if (wider && scan.fields) paintCPU(view);
+        if (wider && !scan.fields && !surface && !restore)
+            worker.postMessage({id:scan.id,type:'draw',view});
+        if (!surface) readout();
+        draw();
     }
     function redraw() {
         if (frameRequest) return;
@@ -261,7 +323,22 @@ export function heatmap(ui, worker) {
     };
     ui('home').onclick = resetCamera;
     canvas.onwheel = e => {
-        if (!surface || !scan) return;
+        if (!scan || drag || !e.deltaY) return;
+        if (!surface) {
+            if (e.ctrlKey || !bounds) return;
+            const u = (e.offsetX-bounds.left)/bounds.width, v = (bounds.bottom-e.offsetY)/bounds.height;
+            if (u<0 || v<0 || u>1 || v>1) return;
+            e.preventDefault();
+            hover = {u,v};
+            const scale = Math.exp(clamp(e.deltaY*(e.deltaMode===1 ? .048 : e.deltaMode===2 ? .9 : .003),-1,1));
+            const full = limits(original), from = target ?? full;
+            const [start,stop] = zoomAxis(from.start,from.stop,full.start,full.stop,
+                fraction(u,scan.x.length),scale,scan.x.length);
+            const [angleStart,angleStop] = zoomAxis(from.angleStart,from.angleStop,
+                full.angleStart,full.angleStop,fraction(v,scan.y.length),scale,scan.y.length);
+            changeRange({start,stop,angleStart,angleStop});
+            return;
+        }
         e.preventDefault();
         magnify(Math.exp(clamp(-e.deltaY * (e.deltaMode ? 0.04 : 0.0015), -0.3, 0.3)));
     };
@@ -286,28 +363,33 @@ export function heatmap(ui, worker) {
             canvas.setPointerCapture(e.pointerId);
             return;
         }
-        inspect(e);
-        drag = cursor;
+        if (!e.isPrimary || e.button!==0) return;
+        const point = inspect(e);
+        if (!point) return;
+        drag = {...point,end:point};
         canvas.setPointerCapture(e.pointerId);
     };
     canvas.onpointerup = e => {
         if (surface) { pointers.delete(e.pointerId); return; }
         if (!drag) return;
         inspect(e);
-        const [c0, c1] = [cursor.col, drag.col].sort((a,b) => a-b);
-        const [r0, r1] = [cursor.row, drag.row].sort((a,b) => a-b);
-        if (c1 - c0 >= 2 && r1 - r0 >= 2) zoom = {c0, c1, r0, r1};
+        const {u,v,end} = drag;
         drag = null;
+        if (Math.abs(u-end.u)*bounds.width>=5 && Math.abs(v-end.v)*bounds.height>=5) {
+            const from = target ?? limits(original);
+            const x = t => Math.min(from.stop,from.start+fraction(t,scan.x.length)*(from.stop-from.start));
+            const y = t => Math.min(from.angleStop,from.angleStart+fraction(t,scan.y.length)*(from.angleStop-from.angleStart));
+            changeRange({start:x(Math.min(u,end.u)),stop:x(Math.max(u,end.u)),
+                         angleStart:y(Math.min(v,end.v)),angleStop:y(Math.max(v,end.v))});
+        }
         draw();
     };
     canvas.onlostpointercapture = e => pointers.delete(e.pointerId);
+    canvas.onpointerleave = () => { hover = null; };
     canvas.onpointercancel = () => { pointers.clear(); drag = null; draw(); };
     canvas.ondblclick = () => surface ? resetCamera() : ui('unzoom').click();
     ui('unzoom').onclick = () => {
-        if (!scan) return;
-        zoom = {c0:0, r0:0, c1:scan.x.length - 1, r1:scan.y.length - 1};
-        ui('unzoom').hidden = true;
-        draw();
+        if (scan) changeRange(limits(original));
     };
     canvas.onkeydown = e => {
         if (surface) {
@@ -338,7 +420,7 @@ export function heatmap(ui, worker) {
         if (surface !== wasSurface) {
             clearTimeout(pickTimer);
             pointers.clear();
-            drag = cursor = sample = null;
+            drag = cursor = sample = hover = null;
         }
         if (!scan) return;
         if (scan.fields) paintCPU(next);
@@ -358,10 +440,13 @@ export function heatmap(ui, worker) {
         clear() {
             clearTimeout(pickTimer);
             pointers.clear();
-            scan = sample = cursor = drag = heights = null;
+            scan = original = target = sample = cursor = drag = heights = hover = null;
             ui('unzoom').hidden = true;
         },
-        set(result) {
+        set(result,base) {
+            clearTimeout(pickTimer);
+            cursor = sample = null;
+            original = base;
             scan = result;
             view = result.view;
             gpu.hidden = !!result.fields;
@@ -369,6 +454,10 @@ export function heatmap(ui, worker) {
             image = result.fields ? cpu : gpu;
             zoom = {c0:0, r0:0, c1:result.x.length - 1, r1:result.y.length - 1};
             update();
+            // A stationary pointer should report the newly sampled value.
+            if (!surface && hover && !drag)
+                pick(Math.min(zoom.c1,Math.floor(hover.u*scan.x.length)),
+                     Math.min(zoom.r1,Math.floor(hover.v*scan.y.length)));
         },
         picked(data) {
             if (scan && data.index === cursor?.index) {

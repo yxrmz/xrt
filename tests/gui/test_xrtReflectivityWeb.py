@@ -826,6 +826,53 @@ console.log(JSON.stringify(values));
         for a, b in zip(got, expected):
             np.testing.assert_allclose(a*np.outer(signs, signs), b, atol=2e-7)
 
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for map refinement')
+    def test_map_zoom(self):
+        script = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {zoomAxis,previewAxis} from './map.js';
+assert.deepEqual(zoomAxis(-120,160,-120,160,.25,.5,256),[-85,55]);
+assert.deepEqual(zoomAxis(-85,55,-120,160,.25,2,256),[-120,160]);
+assert.deepEqual(zoomAxis(5,15,0,20,.9,1.5,256),[.5,15.5]);
+assert.deepEqual(zoomAxis(0,10,0,20,.9,1.5,256),[0,15]);
+const axis = [1,2,3,4,5];
+assert.deepEqual(previewAxis(axis,2,4),[1,3]);
+assert.deepEqual(previewAxis(axis,4.95,4.99),[3,4]);
+assert.deepEqual(previewAxis([1,2],1,1.1),[0,1]);
+
+globalThis.fetch = async url => ({ok:true, json:async()=>JSON.parse(await readFile(url))});
+globalThis.self = globalThis;
+await import('./worker.js');
+const config = {...CONFIG,backend:'cpu',points:13,rows:7};
+const started = [];
+function run(...jobs) {
+    return new Promise((resolve,reject) => {
+        globalThis.postMessage = data => {
+            if (data.error) reject(Error(data.error));
+            if (data.started!=null) started.push(data.id);
+            if (data.x || data.restore) resolve(data);
+        };
+        for (const job of jobs) self.onmessage({data:{config,...job}});
+    });
+}
+const full = await run({id:1});
+const detail = {...config,start:8000,stop:8100,angleStart:.2,angleStop:.3};
+const zoom = await run({id:2,detail:true},{id:3,detail:true,config:detail});
+assert.deepEqual(started,[1,3]);
+assert.equal(zoom.fields.length,full.fields.length);
+assert.deepEqual([zoom.x[0],zoom.x.at(-1),zoom.y[0],zoom.y.at(-1)],[8000,8100,.2,.3]);
+assert.notDeepEqual(zoom.fields,full.fields);
+const reset = await run({id:4,detail:true},{id:5,restore:true});
+assert.equal(reset.restore,true);
+assert.deepEqual(started,[1,3]);
+const direct = await run({id:6,config:detail});
+assert.deepEqual(zoom.fields,direct.fields);
+""".replace('CONFIG', json.dumps(next(c for c in cases() if c['axis']=='map')))
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the surface renderer')
     def test_surface(self):
         result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
