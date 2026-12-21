@@ -112,9 +112,15 @@ Select a single reflected order from −7 through +7 for in-plane incidence.
 Negative orders decrease the tangential wave number. A nonpropagating
 order has zero efficiency. Thickness and groove depth are in nm.
 
+- For laminar and etched gratings, **Land / period** accepts any fraction
+  greater than zero and at most one. At one the surface is continuous and
+  only order zero reflects. The worker loads precomputed Fourier tables for
+  common fractions and computes other tables locally in FP64.
 - Laminar and blazed gratings use bare semi-infinite substrates, truncation
-  25 and the 8+4+4 reduced basis. Land fractions and facet angles are
-  discrete presets. The browser loads the selected projection on demand.
+  25 and the 8+4+4 reduced basis. **Blaze angle** and **Antiblaze** accept
+  decimal degrees strictly between 0° and 90°. Optionally link antiblaze
+  to 90° minus blaze. The worker computes custom geometry in FP64. The
+  FP32 solver can lose accuracy when either facet angle exceeds 6°.
 - Etched gratings use a repeating bilayer ridge with sharp interfaces on
   a flat semi-infinite substrate. The full Fourier solver uses truncation 7.
 - The browser retains the WGSL convergence checks, including the conditional

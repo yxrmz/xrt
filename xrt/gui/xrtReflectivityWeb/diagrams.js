@@ -151,6 +151,7 @@ function slab(x, y, width, height, color, surface) {
 export function gratingSketch({optic, density, order, aspect, depth, blaze, antiblaze,
                                pairs, topWidth, bottomWidth, materials, colors}) {
     const etched = optic === 'etched', blazed = optic === 'blazed';
+    const full = !blazed && aspect === 1;
     const p = 57, left = 24, floor = 102, substrate = colors.substrate;
     const period = 1e6/density; // nm
     const front = Math.tan(blaze*rad), rear = Math.tan(antiblaze*rad);
@@ -163,8 +164,8 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
     // the top/bottom width ratio and show representative pairs for tall stacks.
     const repeats = Math.min(5,pairs);
     const pitch = h/repeats, top = pitch*topWidth/(topWidth+bottomWidth);
-    for (let i = 2; i >= 0; i--) {
-        const x = left+i*p, w = fraction*p;
+    for (let i = full ? 0 : 2; i >= 0; i--) {
+        const x = left+i*p, w = full ? 3*p : fraction*p;
         if (blazed) {
             const a = [x,floor], crest = [x+w,y], b = [x+p,floor];
             svg += face([crest,b,back(b),back(crest)],'#536f89') +
@@ -182,8 +183,9 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
     const x = left+p+fraction*p*(blazed ? 1 : .5)+7;
     const z = y-6.5;
     const run = Math.min(68,206-x);
-    svg += beams([x-82,z-35],[x,z],[x+run,z-run*(.43-.16*Math.sign(order))]);
-    svg += stroke(`M12 ${y}h9m-5 0V${floor}m-4 0h9`,'#597884') +
+    svg += full && order !== 0 ? stroke(line([[x-82,z-35],[x,z]]),'#da6329',2.3,'marker-end="url(#arrow)"') :
+        beams([x-82,z-35],[x,z],[x+run,z-run*(.43-.16*Math.sign(order))]);
+    if (!full || etched) svg += stroke(`M12 ${y}h9m-5 0V${floor}m-4 0h9`,'#597884') +
         text(5,(floor+y)/2+4,'h','font-style="italic"');
     svg += stroke(`M${left} 124v12m0 -6h${p}m0 -6v12`,'#597884') +
         text(left+p/2,141,'p',center+' font-style="italic"');
@@ -195,8 +197,10 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
             text(220,82,`${pairs} ${pairs === 1 ? 'pair' : 'pairs'}`);
     } else {
         svg += legend('substrate',35);
-        if (blazed) svg += text(220,60,`Blaze  ${blaze}°`)+text(220,79,`Back  ${antiblaze}°`);
-        else svg += text(220,63,`Land  ${+(100*aspect).toFixed(2)}%`);
+        if (blazed) svg += text(220,60,`Blaze  ${+blaze.toPrecision(6)}°`)+
+            text(220,79,`Back  ${+antiblaze.toPrecision(6)}°`);
+        else svg += text(220,63,`Land  ${+(100*aspect).toPrecision(6)}%`);
     }
-    return svg + text(220,103,`p = ${nm(period)}`) + text(220,122,`h = ${nm(height)}`);
+    return svg + text(220,103,`p = ${nm(period)}`) +
+        (full && !etched ? '' : text(220,122,`h = ${nm(height)}`));
 }

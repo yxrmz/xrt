@@ -205,6 +205,20 @@ const results = [];
 for (const [optic, {fields}] of Object.entries(checks)) {
     const config = checkConfig(optic);
     results.push({config, fields});
+    if (optic !== 'blazed') {
+        for (const aspect of [0, -.1, 1.01, NaN])
+            await assert.rejects(prepare(catalog, {...config, aspect}), /Land/);
+        for (const order of [-1, 0, 1]) {
+            const full = await prepare(catalog, {...config, aspect:1, order});
+            const job = full.batch(0,2);
+            assert.ok(job.inputs.every(a => a.every(Number.isFinite)));
+            assert.ok(job.factors.every(v => order ? v === 0 : Number.isFinite(v)));
+            if (optic === 'laminar') assert.equal(job.constants.layer_count,0);
+        }
+    } else {
+        for (const field of ['blaze','antiblaze']) for (const angle of [0,-.1,90,91,NaN])
+            await assert.rejects(prepare(catalog, {...config,[field]:angle}), /Blaze/);
+    }
     const {batch} = await prepare(catalog, config);
     const baseline = batch(0, 2);
     // Simulate successful dispatches with silent zero and failed-cell results.
@@ -317,7 +331,7 @@ class TestWebReflectivity(unittest.TestCase):
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
-                     'gratingCheck.js', 'diagrams.js'):
+                     'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js'):
             self.assertTrue((self.site / name).is_file())
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the optical sketches')
@@ -391,11 +405,30 @@ class TestWebReflectivity(unittest.TestCase):
                 expected = reference(check['config']).T.copy().view(float).ravel()
                 np.testing.assert_allclose(check['fields'], expected, atol=1e-7, rtol=0)
 
+    def check_land_table(self, actual, ref, optic):
+        # Eigensolvers can choose different signs, permutations and bases
+        # within repeated eigenvalues. Compare the reconstructed operators.
+        def unpack(table):
+            if optic == 'etched':
+                v = table[240:].reshape(15, 15)
+                return table[:225], v @ (table[225:240, None] * v.T)
+            spectrum = table[256+51*64:-1].reshape(51, 33)
+            v = spectrum[:, 1:]
+            return table[:256+51*64], v.T @ (spectrum[:, :1] * v), table[-1]
+
+        for got, expected in zip(unpack(np.asarray(actual)), unpack(ref.astype(float).ravel())):
+            np.testing.assert_allclose(got, expected, atol=2e-5, rtol=2e-6)
+
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js to pack browser rays')
     def test_diffraction_uploads(self):
         cases = list(diffraction_cases())
         cases.extend(dict(c, start=999., stop=1001., angleStart=3.14,
                           angleStop=3.15, order=1) for c in cases[-3:])
+        custom = (.37489, .87231)
+        cases.extend(dict(c, aspect=a) for c in cases[-3:] if 'aspect' in c for a in custom)
+        blazed = next(c for c in cases if c['optic'] == 'blazed')
+        cases.extend(dict(blazed, blaze=b, antiblaze=a)
+                     for b, a in [(1.2345, 5.4321), (.725, 4.13), (4.2, 2.3)])
         for angle in (-5., 8.):
             cases.extend(dict(c, asymmetry=angle, rotation=27., hkl='1, -1, 1')
                          for c in cases[:6])
@@ -446,7 +479,21 @@ class TestWebReflectivity(unittest.TestCase):
                 self.assertEqual(job['kernel'], capture.kernel)
                 self.assertEqual(job['constants'], capture.constants)
                 self.assertEqual(len(job['inputs']), len(capture.inputs))
-                for actual, ref in zip(job['inputs'], capture.inputs):
+                if case['optic'] == 'blazed':
+                    # Jacobi and NumPy can choose opposite signs for the same
+                    # mode. Align both the facet weights and coefficient blocks.
+                    n = 16
+                    weights = np.asarray(job['inputs'][3]).reshape(-1, n, 2)
+                    ref = capture.inputs[3].view(np.float32).reshape(-1, n, 2)
+                    signs = np.where((weights*ref).sum(axis=(0, 2)) < 0, -1., 1.)
+                    job['inputs'][3] = (weights*signs[:, None]).ravel()
+                    table = np.asarray(job['inputs'][1])
+                    table[:4*n*n].reshape(4, n, n)[:] *= np.outer(signs, signs)
+                    job['inputs'][1] = table
+                for i, (actual, ref) in enumerate(zip(job['inputs'], capture.inputs)):
+                    if case.get('aspect') in custom and i == (1 if case['optic'] == 'laminar' else 3):
+                        self.check_land_table(actual, ref, case['optic'])
+                        continue
                     np.testing.assert_allclose(actual, ref.view(np.float32).ravel(),
                                                atol=2e-7, rtol=2e-6)
                 if case['optic'] != 'bent':

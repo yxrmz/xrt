@@ -72,9 +72,9 @@ function planarDiagram() {
 function gratingProfile() {
     const cfg = {density:number('density'), order:number('order')};
     if (optic() === 'blazed') {
-        cfg.blaze = Number(ui('blaze').value);
-        cfg.antiblaze = Number(ui('antiblaze').value) || 90-cfg.blaze;
-    } else cfg.aspect = Number(ui('aspect').value);
+        cfg.blaze = number('blaze');
+        cfg.antiblaze = ui('linkFacets').checked ? 90-cfg.blaze : number('antiblaze');
+    } else cfg.aspect = number('aspect');
     if (optic() === 'laminar') cfg.depth = number('depth');
     return cfg;
 }
@@ -148,6 +148,8 @@ function layout() {
     show(ui('depthLabel'), optic() === 'laminar');
     show(ui('blazeLabel'), optic() === 'blazed');
     show(ui('backLabel'), optic() === 'blazed');
+    show(ui('linkLabel'), optic() === 'blazed');
+    if (ui('linkFacets').checked) ui('antiblaze').disabled = true;
     ui('backend').querySelector('[value=cpu]').disabled = !planar;
     if (!planar && ui('backend').value === 'cpu') ui('backend').value = 'gpu';
     if (crystal()) {
@@ -163,9 +165,12 @@ function layout() {
         } catch (error) { ui('spacing').textContent = error.message; }
     }
     ui('profile').textContent = optic() === 'blazed' ?
-        'Triangular grooves · Reduced basis 8+4+4' :
+        'Triangular grooves · Reduced basis 8+4+4' : number('aspect') === 1 ?
+        'Full land · Only order 0 reflects.' :
         optic() === 'etched' ? 'Multilayer ridges on a flat substrate · 15 Fourier orders' :
         'Rectangular grooves · Reduced basis 8+4+4';
+    if (optic() === 'blazed' && Math.max(number('blaze'),number('antiblaze')) > 6)
+        ui('profile').textContent += ' · FP32 accuracy may decrease above 6°.';
     ui('convention').textContent = crystal() && (grid || ui('axis').value === 'angle') ?
         'Δθ is measured from the Bragg angle at each energy.' :
         crystal() && ui('axis').value === 'energyOffset' ? 'ΔE is relative to the reference photon energy at fixed incidence.' :
@@ -477,13 +482,30 @@ async function init() {
     for (const key of Object.keys(catalog.crystals)) ui('crystal').add(new Option(key, key));
     for (const hkl of ['111','220','311','400','331','422','333','511','440','531','620','444','711','800'])
         ui('reflections').append(new Option(hkl, hkl));
-    for (const a of catalog.gratings.aspects) ui('aspect').add(new Option(a, a));
-    for (const a of catalog.gratings.angles) ui('blaze').add(new Option(a, a));
-    ui('aspect').value = '0.5';
-    for (const a of catalog.gratings.backs) ui('antiblaze').add(new Option(a, a));
-    ui('antiblaze').add(new Option('90° − blaze', '0'));
-    ui('blaze').value = '1.5';
-    ui('antiblaze').value = '6';
+    ui('aspect').oninput = () => {
+        const a = number('aspect');
+        ui('aspect').setCustomValidity(a > 0 && a <= 1 ? '' :
+            'Land / period must be greater than 0 and at most 1.');
+    };
+    const back = ui('antiblaze'), link = ui('linkFacets');
+    let manualBack = back.value;
+    function updateFacets() {
+        if (link.checked) {
+            const angle = number('blaze');
+            back.value = angle > 0 && angle < 90 ? +(90-angle).toPrecision(14) : '';
+        }
+        for (const field of [ui('blaze'), back]) {
+            const angle = field.valueAsNumber;
+            field.setCustomValidity(angle > 0 && angle < 90 ? '' :
+                'Blaze and antiblaze must each be greater than 0° and less than 90°.');
+        }
+    }
+    ui('blaze').oninput = back.oninput = updateFacets;
+    link.onchange = () => {
+        if (link.checked) manualBack = back.value;
+        else back.value = manualBack;
+        updateFacets();
+    };
     if (['#map', '#surface'].includes(location.hash)) form.elements.mode.value = 'map';
     if (location.hash === '#surface') form.elements.projection.value = 'surface';
     layout();

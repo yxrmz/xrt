@@ -100,11 +100,12 @@
         <div class="row">
           <label>Lines / mm<input id="density" type="number" step="any" min="1" max="100000" value="1200" required></label>
           <label>Order<input id="order" type="number" min="-7" max="7" value="-1" required></label>
-          <label id="aspectLabel">Land fraction<select id="aspect"></select></label>
+          <label id="aspectLabel">Land / period<input id="aspect" type="number" min="0" max="1" step="any" value="0.5" required></label>
           <label id="depthLabel">Depth (nm)<input id="depth" type="number" step="any" min="0.001" max="100000" value="15" required></label>
-          <label id="blazeLabel">Blaze angle (°)<select id="blaze"></select></label>
-          <label id="backLabel">Antiblaze (°)<select id="antiblaze"></select></label>
+          <label id="blazeLabel">Blaze angle (°)<input id="blaze" type="number" min="0" max="90" step="any" value="1.5" required></label>
+          <label id="backLabel">Antiblaze (°)<input id="antiblaze" type="number" min="0" max="90" step="any" value="6" required></label>
         </div>
+        <label id="linkLabel" hidden><input type="checkbox" id="linkFacets">Antiblaze = 90° − blaze</label>
         <p id="profile"></p>
       </div>
       <div class="layer-grid" id="layerHeader">
