@@ -14,7 +14,7 @@ from xrt.backends.raycing import materials as rm, mywgpu
 from xrt.backends.raycing.materials import crystals, pytte_reduced
 from xrt.gui.commons.crystalscan import direction_cosines, parse_hkl
 from xrt.backends.raycing.physconsts import CH
-from xrt.gui.commons.opticalmaterials import medium
+from xrt.gui.commons.opticalmaterials import medium, plate_transmission
 from xrt.gui.xrtReflectivityWeb.__main__ import build, SHADERS
 from xrt.version import __version__
 
@@ -42,6 +42,30 @@ def cases():
     yield dict(base, optic='coated', roughness=.1, substrateRms=.2,
                bottom=dict(name='Au', width=20., density=19.32), **grid)
     yield dict(stack, **dict(grid, angleStop=2.5))
+    yield from transmission_cases()
+
+
+def transmission_cases():
+    plate = dict(optic='plate', geometry='transmitted', thickness=1e-6,
+                 axis='angle', start=.16, stop=.28, fixed=8050., points=515,
+                 substrate=dict(name='Si', density=2.33), table='Chantler total')
+    yield plate
+    yield dict(plate, thickness=.1, axis='energy', start=8000., stop=20000., fixed=90.)
+    yield dict(plate, thickness=.1, axis='map', start=8000., stop=20000., points=53,
+               rows=17, angleStart=70., angleStop=90.)
+    coated = dict(plate, optic='coated', thickness=1.3e-5, start=.05, stop=1.2,
+                  roughness=.1, substrateRms=.2, bottom=dict(name='Au', width=20., density=19.32))
+    stack = dict(plate, optic='multilayer', thickness=1.3e-5, start=.05, stop=3.,
+                 pairs=5, roughness=.2, top=dict(name='C', width=3., density=1.7),
+                 bottom=dict(name='W', width=2., density=19.3))
+    for rear in (False, True):
+        yield dict(coated, rear=rear)
+        yield dict(stack, rear=rear)
+        yield dict(stack, rear=rear, axis='energy', start=750., stop=1050., fixed=4.5,
+                   top=dict(name='C', width=5.25, density=1.7),
+                   bottom=dict(name='Cr', width=5.25, density=7.19), roughness=0.)
+    yield dict(stack, thickness=.1, axis='map', start=8000., stop=20000.,
+               angleStart=80., angleStop=90., points=37, rows=15, pairs=100, roughness=0.)
 
 
 def diffraction_cases():
@@ -62,9 +86,9 @@ def diffraction_cases():
 
 
 def reference(case, gpu=None):
-    def mat(key):
+    def mat(key, kind='mirror'):
         layer = case[key]
-        return medium(layer['name'], str(layer['density']), case['table'])
+        return medium(layer['name'], str(layer['density']), case['table'], kind)
 
     x = np.linspace(case['start'], case['stop'], case['points'])
     if case['axis'] == 'map':
@@ -125,6 +149,9 @@ def reference(case, gpu=None):
             return fields
         power = np.mean(abs(fields)**2, axis=0)
         return np.where(x < case['stopRatio'], 0, power) if radial else power @ (weights/2)
+    if case['optic'] == 'plate':
+        e, normal = np.broadcast_arrays(energy, np.sin(np.deg2rad(angle)))
+        return plate_transmission(mat('substrate', 'plate'), e, normal, case['thickness'], ucl=gpu)
     m = mat('substrate')
     if case['optic'] in ('laminar', 'blazed', 'mlGrating'):
         if case['optic'] == 'mlGrating':
@@ -146,15 +173,21 @@ def reference(case, gpu=None):
         return np.asarray(m.get_amplitude(
             energy, np.sin(np.deg2rad(angle)), beamInDotG=np.cos(np.deg2rad(angle)),
             rho=case['density'], order=case['order'], ucl=gpu, **shape))
+    stack = {}
+    if case.get('geometry') == 'transmitted':
+        stack = dict(geom='transmitted', substThickness=case['thickness']*1e7)
     if case['optic'] == 'multilayer':
         m = rm.Multilayer(mat('top'), case['top']['width']*10, mat('bottom'),
                           case['bottom']['width']*10, case['pairs'], m,
-                          idThickness=case['roughness']*10)
+                          idThickness=case['roughness']*10, **stack)
     elif case['optic'] == 'coated':
         m = rm.Coated(substrate=m, coating=mat('bottom'),
                       cThickness=case['bottom']['width']*10,
                       surfaceRoughness=case['roughness']*10,
-                      substRoughness=case['substrateRms']*10)
+                      substRoughness=case['substrateRms']*10, **stack)
+    if stack:
+        return np.array(m.get_amplitude(energy, np.sin(np.deg2rad(angle)), ucl=gpu,
+                                        singlePass=not case.get('rear', False)))
     return np.array(m.get_amplitude(energy, np.sin(np.deg2rad(angle)))[:2])
 
 
@@ -198,12 +231,33 @@ class Capture(mywgpu.XRT_WGPU):
     def _dispatch(self, pipeline, inputs, size, dtype, **kwargs):
         self.inputs = inputs
         data = np.zeros(size, dtype)
+        if self.kernel in ('planar', 'multilayer'):
+            return data
         if self.kernel == 'pytte_reduced':
             data['s'] = data['p'] = .125
         else:
             rays = data.reshape(kwargs['groups'], -1)
             rays[:, :-2 if self.kernel == 'grating_blazed' else -1] = .125
         return data
+
+
+TRANSMISSION_UPLOADS = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {prepare} from './materials.js';
+globalThis.fetch = async url => ({ok:true, json:async () => JSON.parse(await readFile(url))});
+const catalog = JSON.parse(await readFile('data/catalog.json'));
+const results = [];
+for (const config of JSON.parse(await readFile('plates.json'))) {
+    await assert.rejects(prepare(catalog,{...config,thickness:0}), /thickness/);
+    const {x,y,batch,conjugate} = await prepare(catalog,config);
+    const {rays,shared,constants} = batch(0,x.length*(y?.length ?? 1),Float32Array);
+    assert.equal(conjugate,false);
+    assert.ok(rays.every(Number.isFinite));
+    results.push({rays:[...rays], widths:shared ? [...new Float32Array(shared)] : null, constants});
+}
+console.log(JSON.stringify(results));
+"""
 
 
 PACK = """
@@ -313,7 +367,7 @@ console.log(JSON.stringify(results));
 SKETCHES = """
 import {readFile} from 'node:fs/promises';
 import {reflection} from './crystal.js';
-import {crystalSketch, gratingSketch, zoneSketch} from './diagrams.js';
+import {crystalSketch, gratingSketch, zoneSketch, plateSketch} from './diagrams.js';
 const {crystals} = JSON.parse(await readFile('data/catalog.json'));
 const cuts = [];
 for (const geometry of ['Bragg reflected','Bragg transmitted','Laue reflected','Laue transmitted']) {
@@ -336,7 +390,9 @@ for (const preset of ['etched','coated','checkerboard']) {
 }
 const zone = zoneSketch({aspect:.4,height:120,outerWidth:25,stopRatio:.2,order:1,
     name:'Au',substrate:'Si',geometry:'transmitted',colors:{zone:'gold',substrate:'gray'}});
-console.log(JSON.stringify({cuts, gratings, zone}));
+const plates = [{},{coated:true},{multi:true,rear:true}].map(shape =>
+    plateSketch({...shape,...options.materials,colors:options.colors}));
+console.log(JSON.stringify({cuts, gratings, zone, plates}));
 """
 
 
@@ -409,6 +465,13 @@ class TestWebReflectivity(unittest.TestCase):
                                 input=SKETCHES, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         sketches = json.loads(result.stdout)
+        for i, diagram in enumerate(sketches['plates']):
+            plate = ElementTree.fromstring('<svg>' + diagram + '</svg>')
+            self.assertNotIn('NaN', diagram)
+            self.assertEqual(len(plate.findall('path[@marker-end]')), 3 if i == 2 else 2)
+            self.assertIn('Si', diagram)
+            self.assertEqual('>W<' in diagram, i > 0)
+            self.assertEqual('>C<' in diagram, i == 2)
         self.assertIn('Rim p = 50 nm', sketches['zone'])
         self.assertIn('Au / Si', sketches['zone'])
         self.assertNotIn('NaN', sketches['zone'])
@@ -628,6 +691,33 @@ class TestWebReflectivity(unittest.TestCase):
                                 input=SURFACE, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js to pack plate rays')
+    def test_transmission_uploads(self):
+        params = list(transmission_cases())
+        (self.site / 'plates.json').write_text(json.dumps(params))
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=TRANSMISSION_UPLOADS, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        jobs = json.loads(result.stdout)
+        self.assertEqual(len(jobs), len(params))
+        for case, job in zip(params, jobs):
+            with self.subTest(optic=case['optic'], axis=case['axis'], rear=case.get('rear')):
+                capture = Capture()
+                reference(case, capture)
+                self.assertTrue(job['constants']['transmit'])
+                for key, value in job['constants'].items():
+                    self.assertEqual(value, capture.constants[key])
+                expected = capture.inputs[0].view(np.float32)
+                actual = np.asarray(job['rays']).reshape(-1, expected.shape[1])
+                if case['optic'] == 'plate':
+                    # NumPy skips blocked rays. Browser maps keep their slots
+                    # and multiply by zero at the end of the two-face shader.
+                    active = np.any(actual[:, -2:] != 0, axis=1)
+                    actual = actual[active]
+                else:
+                    np.testing.assert_array_equal(job['widths'], capture.inputs[1].ravel())
+                np.testing.assert_allclose(actual, expected, atol=2e-7, rtol=2e-6)
+
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the JS reference')
     def test_fp64(self):
         params = list(cases())
@@ -638,7 +728,17 @@ class TestWebReflectivity(unittest.TestCase):
         curves = json.loads(result.stdout)
         self.assertEqual(len(curves), len(params))
         for case, raw in zip(params, curves):
-            with self.subTest(optic=case['optic'], table=case['table'], axis=case['axis']):
+            with self.subTest(optic=case['optic'], table=case['table'], axis=case['axis'],
+                              geometry=case.get('geometry'), rear=case.get('rear')):
                 values = np.array(raw).reshape(-1, 4)
                 actual = (values[:, ::2] + 1j*values[:, 1::2]).T
-                np.testing.assert_allclose(actual, reference(case), atol=2e-10, rtol=0)
+                expected = reference(case)
+                # For a 0.1 mm plate, a few FP64 ulps in k*d at 20 keV
+                # correspond to several nanoradians. Intensity is independent
+                # of that phase error in single-pass transmission.
+                long_path = case.get('thickness', 0) >= .1
+                np.testing.assert_allclose(actual, expected, atol=8e-9 if long_path else 2e-10, rtol=0)
+                if long_path:
+                    np.testing.assert_allclose(abs(actual)**2, abs(expected)**2, atol=2e-10, rtol=0)
+                if case['optic'] == 'plate':
+                    np.testing.assert_array_equal(actual[expected == 0], 0.)
