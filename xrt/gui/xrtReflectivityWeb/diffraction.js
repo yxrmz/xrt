@@ -139,6 +139,10 @@ async function crystal(catalog, cfg, energies) {
     return {columns, allocate};
 }
 
+export function susceptibility([dr,di]) {
+    return [2*dr + dr*dr - di*di, -2*di*(1+dr)];
+}
+
 async function grating(catalog, cfg, energies) {
     const {optic, order, density, aspect, blaze, antiblaze} = cfg;
     const sizes = catalog.gratings;
@@ -171,10 +175,7 @@ async function grating(catalog, cfg, energies) {
     const indices = await Promise.all(media.map(m => material(catalog, cfg.table, m)));
     const columns = Array.from(energies, energy => {
         const k = energy/catalog.chbar;
-        const chi = indices.map(index => {
-            const [dr, di] = index(energy);
-            return [2*dr + dr*dr - di*di, -2*di*(1+dr)];
-        });
+        const chi = indices.map(index => susceptibility(index(energy)));
         const step = 2*pi*1e-7*density/k;
         return {k, chi, step};
     });
@@ -274,7 +275,7 @@ function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
 
 // Finite support from zone_plate._support. Use decaying waves only and
 // evaluate (1-exp(2i k q d))/2 without cancellation at the critical angle.
-function support(q, beta, eps, length) {
+export function support(q, beta, eps, length) {
     const y = divide(q,eps);
     if (length === null) return [y];
     if (!length) return [beta,[1,0]];
@@ -284,6 +285,13 @@ function support(q, beta, eps, length) {
     const ratio = y[0] || y[1] ? divide(odd,y) : [length*eps[1],-length*eps[0]];
     const den = add(even,multiply(beta,ratio));
     return [divide(add(multiply(beta,even),multiply(y,odd)),den),divide(p,den)];
+}
+
+// Keep the small grazing differences in FP64 until the WGSL Wave upload.
+export function wave(waves, index, z, t, shift) {
+    const delta = -shift*(2*t+shift), b2 = z*z+delta;
+    waves.set([t+shift, delta, b2, -delta/(z+Math.sqrt(Math.max(b2, 0)))], 4*index);
+    return b2;
 }
 
 function stack(count, cfg, {stack:center}, {plan}, table) {
@@ -298,9 +306,7 @@ function stack(count, cfg, {stack:center}, {plan}, table) {
         params.set([z, k, ref, 0], 4*j);
         media.set([0, 0, ...chi.flat()], 8*j);
         for (let i = 0; i < n; i++) {
-            const shift = (i-center)*step;
-            const delta = -shift*(2*t+shift), b2 = z*z+delta;
-            waves.set([t+shift, delta, b2, -delta/(z+Math.sqrt(Math.max(b2, 0)))], 4*(j*n+i));
+            const b2 = wave(waves,j*n+i,z,t,(i-center)*step);
             const q = root([b2+r, im]);
             const beta = root([b2,0]);
             for (let pol = 0; pol < 2; ++pol) {

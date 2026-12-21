@@ -70,6 +70,8 @@ def reference(case, gpu=None):
     if case['axis'] == 'map':
         y = np.linspace(case['angleStart'], case['angleStop'], case['rows'])
         energy, angle = np.tile(x, len(y)), np.repeat(y, len(x))
+    elif case['axis'] == 'radius':
+        energy, angle = case['fixed'], 90.
     elif case['axis'] in ('angle', 'grazing'):
         energy, angle = case['fixed'], x
     elif case['axis'] == 'energyOffset':
@@ -99,6 +101,30 @@ def reference(case, gpu=None):
         if gpu:
             return np.asarray(c.get_amplitude_pytte_wgpu(*args, **radii, ucl=gpu))
         return np.asarray(c.get_amplitude_pytte_numpy(*args, **radii))
+    if case['optic'] == 'zonePlate':
+        support = mat('substrate') if case.get('substrate') else None
+        base = case.get('base')
+        plate = rm.ZonePlate(mat('zone'), case['height']*10, support,
+                             (np.inf if base is None else 10*base) if support else None,
+                             geom=case['geometry'], aspect=case['aspect'],
+                             reducedSolver=None if case.get('full') else 'auto')
+        radial = case['axis'] == 'radius'
+        if radial:
+            rho = 1e6*x/(2*case['outerWidth'])
+        elif case.get('whole'):
+            from scipy.special import roots_legendre
+            nodes, weights = roots_legendre(case['radialPoints'])
+            low = case['stopRatio']**2
+            rho = 1e6*np.sqrt(low+(1-low)*(nodes+1)/2)/(2*case['outerWidth'])
+            energy, angle = energy[:, None], 90.
+        else:
+            rho = 1e6/case['period']
+        fields = np.asarray(plate.get_amplitude(
+            energy, np.sin(np.deg2rad(angle)), rho=rho, order=case['order'], ucl=gpu))
+        if not case.get('whole'):
+            return fields
+        power = np.mean(abs(fields)**2, axis=0)
+        return np.where(x < case['stopRatio'], 0, power) if radial else power @ (weights/2)
     m = mat('substrate')
     if case['optic'] in ('laminar', 'blazed', 'mlGrating'):
         if case['optic'] == 'mlGrating':
@@ -217,7 +243,31 @@ for (const [optic, {fields}] of Object.entries(checks)) {
         assert.equal(job.layout.transmit,config.geometry === 'transmitted');
         assert.ok(job.inputs[5].length < 100); // compact cells, regardless of repeats
     }
-    if (optic !== 'blazed') {
+    if (config.optic === 'zonePlate') {
+        for (const aspect of [0,1,-.1,NaN])
+            await assert.rejects(prepare(catalog, {...config,aspect}), /Zone/);
+        await assert.rejects(prepare(catalog, {...config,geometry:'transmitted',base:null}), /finite/);
+        const plate = {...config,whole:true,outerWidth:30,stopRatio:.4,radialPoints:16};
+        const area = await prepare(catalog,plate);
+        // Synthetic s=r/R, p=0. Area is uniform in (r/R)². Split the
+        // integration across batches in the middle of a single energy.
+        const power = new Float64Array(plate.points);
+        for (let first = 0; first < 32; first += 7) {
+            const job = area.batch(first, Math.min(7,32-first));
+            const fields = new Float64Array(4*job.count);
+            for (let j = 0; j < job.count; ++j) {
+                const k = job.inputs[0][12*j+5]/(10*plate.height);
+                const step = job.inputs[1][4*(j*job.constants.n+1)];
+                fields[4*j] = step*k*10*2*plate.outerWidth/(2*Math.PI);
+            }
+            area.accumulate(power,fields,first);
+        }
+        assert.ok(power.every(v => Math.abs(v-(1+.4**2)/4) < 1e-7));
+        const radial = await prepare(catalog,{...plate,axis:'radius',start:0,stop:1,fixed:1000});
+        const rings = new Float64Array(2);
+        radial.accumulate(rings,new Float64Array(8).fill(.5),0);
+        assert.deepEqual([...rings],[0,.5]);
+    } else if (optic !== 'blazed') {
         for (const aspect of [0, -.1, 1.01, NaN])
             await assert.rejects(prepare(catalog, {...config, aspect}), /Land/);
         for (const order of [-1, 0, 1]) {
@@ -250,7 +300,8 @@ for (const [optic, {fields}] of Object.entries(checks)) {
     assert.deepEqual(retry.constants, attempts[1].constants);
     assert.ok(retry.constants.workspace < baseline.constants.workspace);
     assert.equal(2*retry.scratch, attempts[1].scratch);
-    assert.equal(retry.scratch, {laminar:6144, blazed:8320, mlGrating:18360, mlTransmission:20160}[optic]);
+    assert.equal(retry.scratch, {laminar:6144, blazed:8320, mlGrating:18360, mlTransmission:20160,
+                                 zonePlate:3264, zoneTilt:11160}[optic]);
     assert.equal(plan.size*24 % 256, 0);
     gpu.probe = () => new Float64Array(8);
     await assert.rejects(checkGrating(gpu, catalog, optic), /zero solver output/);
@@ -262,7 +313,7 @@ console.log(JSON.stringify(results));
 SKETCHES = """
 import {readFile} from 'node:fs/promises';
 import {reflection} from './crystal.js';
-import {crystalSketch, gratingSketch} from './diagrams.js';
+import {crystalSketch, gratingSketch, zoneSketch} from './diagrams.js';
 const {crystals} = JSON.parse(await readFile('data/catalog.json'));
 const cuts = [];
 for (const geometry of ['Bragg reflected','Bragg transmitted','Laue reflected','Laue transmitted']) {
@@ -283,7 +334,9 @@ for (const preset of ['etched','coated','checkerboard']) {
     gratings.push(gratingSketch({...options, optic:'mlGrating', preset,
         bottomWidth:preset === 'checkerboard' ? 3 : 2}));
 }
-console.log(JSON.stringify({cuts, gratings}));
+const zone = zoneSketch({aspect:.4,height:120,outerWidth:25,stopRatio:.2,order:1,
+    name:'Au',substrate:'Si',geometry:'transmitted',colors:{zone:'gold',substrate:'gray'}});
+console.log(JSON.stringify({cuts, gratings, zone}));
 """
 
 
@@ -342,11 +395,11 @@ class TestWebReflectivity(unittest.TestCase):
     def test_build(self):
         for name in ('fresnel.wgsl', 'planar.wgsl', 'multilayer.wgsl', 'pytte_reduced.wgsl',
                      'grating_reduced.wgsl', 'grating_blazed.wgsl', 'grating_slab.wgsl',
-                     'grating_multilayer.wgsl'):
+                     'zone_plate.wgsl', 'grating_multilayer.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
-                     'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
+                     'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js'):
             self.assertTrue((self.site / name).is_file())
 
@@ -356,6 +409,9 @@ class TestWebReflectivity(unittest.TestCase):
                                 input=SKETCHES, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         sketches = json.loads(result.stdout)
+        self.assertIn('Rim p = 50 nm', sketches['zone'])
+        self.assertIn('Au / Si', sketches['zone'])
+        self.assertNotIn('NaN', sketches['zone'])
         for case in sketches['cuts']:
             geometry, alpha = case['geometry'], case['alpha']
             with self.subTest(geometry=geometry, alpha=alpha):
@@ -456,6 +512,17 @@ class TestWebReflectivity(unittest.TestCase):
             for beam, base in [('reflected', None), ('reflected', 6.5),
                                ('transmitted', 0.), ('transmitted', 6.5)]:
                 cases.append(dict(config, geometry=beam, base=base, points=3, rows=2))
+        plate = dict(optic='zonePlate', axis='energy', start=900., stop=1000.,
+                     fixed=90., points=7, table='Chantler total', order=1,
+                     zone=dict(name='Au', density=19.32), period=60., aspect=.37,
+                     height=100., substrate=ml['substrate'], base=100.)
+        for beam in ('reflected', 'transmitted'):
+            zp = dict(plate, geometry=beam)
+            cases.extend([zp, dict(zp, full=True, order=-1),
+                          dict(zp, fixed=70., order=-1, substrate=None),
+                          dict(zp, height=10., fixed=89., period=100.),
+                          dict(zp, height=3000., start=11900., stop=12100.),
+                          dict(zp, axis='radius', start=0., stop=1., fixed=1000., outerWidth=30.)])
         for angle in (-5., 8.):
             cases.extend(dict(c, asymmetry=angle, rotation=27., hkl='1, -1, 1')
                          for c in cases[:6])
@@ -519,6 +586,9 @@ class TestWebReflectivity(unittest.TestCase):
                     table[:4*n*n].reshape(4, n, n)[:] *= np.outer(signs, signs)
                     job['inputs'][1] = table
                 for i, (actual, ref) in enumerate(zip(job['inputs'], capture.inputs)):
+                    if case['optic'] == 'zonePlate' and i == 3:
+                        self.check_zone_table(actual, ref, job['constants'])
+                        continue
                     if case['optic'] == 'mlGrating' and i == 5:
                         # The plan mixes FP32 widths and integer column IDs and
                         # repeats. Float tolerances would hide wrong bit patterns.
@@ -533,6 +603,24 @@ class TestWebReflectivity(unittest.TestCase):
                 if case['optic'] != 'bent' and case.get('geometry') != 'transmitted':
                     factors = factors.conj()
                 np.testing.assert_allclose(.125*factors, expected[0], atol=2e-7)
+
+    def check_zone_table(self, actual, ref, constants):
+        n, center = constants['n'], constants['center']
+
+        def operators(table):
+            mask = table[:n*n].reshape(n, n)
+            blocks = table[n*n:].reshape(-1, n+n*n)
+            yield mask
+            for block in blocks:
+                v = block[n:].reshape(n, n)
+                yield v @ (block[:n, None]*v.T)
+
+        got, expected = list(operators(np.asarray(actual))), list(operators(ref.astype(float)))
+        self.assertEqual(len(got), len(expected))
+        # Signed auxiliary modes can independently change sign in the QR.
+        signs = np.where(got[0][center]*expected[0][center] < 0, -1., 1.)
+        for a, b in zip(got, expected):
+            np.testing.assert_allclose(a*np.outer(signs, signs), b, atol=2e-7)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the surface renderer')
     def test_surface(self):

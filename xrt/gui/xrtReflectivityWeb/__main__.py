@@ -117,7 +117,7 @@ def build(target, revision=None):
         if asset.suffix in ('.css', '.js', '.wgsl'):
             shutil.copyfile(asset, target / asset.name)
     for shader in ('fresnel', 'planar', 'multilayer', 'pytte_reduced', 'grating_reduced',
-                   'grating_blazed', 'grating_slab', 'grating_multilayer'):
+                   'grating_blazed', 'grating_slab', 'grating_multilayer', 'zone_plate'):
         shutil.copyfile(SHADERS / (shader + '.wgsl'), target / (shader + '.wgsl'))
 
     # Sample the same Matplotlib tables for rendering and the color key.

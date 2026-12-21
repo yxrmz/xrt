@@ -1,8 +1,8 @@
 # xrtReflectivity for the browser
 
-Choose a mirror, coating, periodic multilayer, flat or bent crystal, or
-grating. Scan photon energy, angle or both. The worker calculates
-complex s and p amplitudes locally. Crystals and gratings require WebGPU.
+Choose a mirror, coating, periodic multilayer, flat or bent crystal,
+grating or zone plate. Scan photon energy, angle or both. The worker calculates
+complex s and p amplitudes locally. Crystals, gratings and zone plates require WebGPU.
 Mirrors, coatings and periodic multilayers also have a JavaScript CPU path.
 
 ## Try it online
@@ -148,6 +148,34 @@ the plot reports the adapter and errors instead of displaying unreliable
 data. The check is independent of the selected order, so a physically dark
 scan still gives zero efficiency.
 
+### Zone plates
+
+Choose reflected or transmitted output and one order from −7 through +7.
+The zone fraction must be strictly between zero and one. A freestanding
+plate has no support. Enable **Include support** to set the support material,
+density and thickness in nm. Reflection also accepts `inf` for a semi-infinite
+support. Normal incidence is 90°.
+
+- **Local** computes complex s and p amplitudes for one zone and gap.
+  Use a local period in nm for energy scans, angle scans and maps. At normal
+  incidence s is along a zone and p is across it. The stripe is centered.
+  Transmission is relative to vacuum propagation through the same distance.
+- **Normalized radius** uses the selected photon energy at normal incidence.
+  The period at the rim is twice the outer zone width. Line density varies
+  linearly with r/R, including the zero-density limit at the center.
+- **Whole plate** averages power over azimuth at normal incidence. Radial
+  scans show the ring mean and zero inside the central stop. Energy scans
+  integrate the ring means over the illuminated area using Gauss–Legendre
+  quadrature in (r/R)². The CSV contains efficiency η for each point.
+
+The browser uses the desktop WGSL solver with Fourier truncation 7.
+**Reduced (auto)** pairs opposite orders at normal incidence and reduces
+tilted rays only for weak material phases and small phase spreads away
+from cutoff. **Fourier slab** retains all 15 signed modes. The worker
+computes vacuum carrier phases, cutoff differences, support admittance
+and exit factors in FP64 before FP32 upload. The shader checks outgoing
+power and convergence. Failed rays follow the same display rules as gratings.
+
 ## Energy–angle maps
 
 Select **2D map** or append `#map` to the URL. The horizontal axis is photon
@@ -205,4 +233,4 @@ Si critical angle, the Si edge in silica, an Au coating, C/W multilayers,
 all four scattering table choices and non-square maps spanning multiple batches.
 The diffraction tests compare flat crystal phases with the analytical solution
 and check packed browser inputs and phase factors against the desktop runner
-for bent crystals and all three grating types. These tests run without a GPU.
+for bent crystals, all three grating types and zone plates. These tests run without a GPU.

@@ -107,6 +107,48 @@ function fourierMask(n, aspect) {
 }
 
 const cache = new Map();
+
+// zone_plate._paired_basis and _signed_basis. At the calculator's
+// truncation of seven the paired basis is exact. For tilted rays keep
+// independent positive and negative tails only when the phase bound allows.
+export function zoneBasis(n, aspect, count) {
+    const land = fourierMask(2*n+1,aspect);
+    let modes, mask, odd;
+    if (count === 0) {
+        modes = array(n+1,i => i);
+        mask = matrix(n+1,n+1,(i,j) => (land[i][j]+land[0][i+j]) *
+            (i ? 1 : Math.SQRT1_2)*(j ? 1 : Math.SQRT1_2));
+        odd = matrix(n+1,n+1,(i,j) => land[i][j]-land[0][i+j]);
+    } else if (count === -1) {
+        modes = array(2*n+1,i => i-n);
+        mask = land;
+    } else {
+        const size = -count, length = n+1-size;
+        const q = orthogonalColumns(array(length,i => {
+            const j = i+size, a = land[0][j], b = land[1][j];
+            return [a,b,j*a,j*b];
+        }));
+        const square = product(transpose(q),q.map((row,i) => row.map(x => x*(i+size)**2)));
+        const {values,vectors} = eigen(square);
+        const order = array(4,i => i).sort((a,b) => values[a]-values[b]);
+        const tail = product(q,vectors.map(row => order.map(j => row[j])));
+        const freq = order.map(i => Math.sqrt(values[i]));
+        modes = [...freq.map(x => -x).reverse(),...array(2*size-1,i => i+1-size),...freq];
+        const basis = matrix(2*n+1,modes.length,(i,j) => {
+            if (j < 4) return i < length ? tail[length-1-i][3-j] : 0;
+            if (j >= modes.length-4) return i >= n+size ? tail[i-n-size][j+4-modes.length] : 0;
+            return Number(i-n === modes[j]);
+        });
+        mask = product(transpose(basis),product(land,basis));
+    }
+    const table = mask.flat();
+    for (const block of odd ? [mask,odd] : [mask]) {
+        const {values,vectors} = eigen(block);
+        table.push(...values,...vectors.flat());
+    }
+    return {modes,center:count === 0 ? 0 : (modes.length-1)/2,table:Float32Array.from(table)};
+}
+
 export function landTable(sizes, optic, aspect) {
     const previous = cache.get(optic);
     if (previous?.sizes === sizes && previous.aspect === aspect) return previous.table;

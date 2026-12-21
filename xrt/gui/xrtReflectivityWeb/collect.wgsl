@@ -18,7 +18,8 @@ fn nonfinite(bits: vec2u) -> bool {
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let j = id.x;
-    if (j >= arrayLength(&results)) { return; }
+    let count = arrayLength(&factors);
+    if (j >= count) { return; }
     let factor = factors[j];
     let base = stride*j;
     var field = Result();
@@ -36,5 +37,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             }
         }
     }
-    results[j] = field;
+    results[arrayLength(&results)-count+j] = field;
 }

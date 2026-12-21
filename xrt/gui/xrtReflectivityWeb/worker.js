@@ -20,8 +20,9 @@ async function calculate({id, config, view}) {
     // when the scan leaves the queue, even if GPU compilation takes a while.
     postMessage({id, started: performance.timeOrigin + started});
     catalog ??= await (await readAsset('data/catalog.json')).json();
-    const {x, y, batch, conjugate, gpuOnly} = await prepare(catalog, config);
-    const count = x.length * (y?.length ?? 1);
+    const {x, y, batch, conjugate, gpuOnly, samples=1, accumulate} = await prepare(catalog, config);
+    const count = x.length * (y?.length ?? 1) * samples;
+    const efficiency = accumulate && new Float64Array(x.length);
     let accelerated = false, reason = '';
     if (config.backend !== 'cpu') {
         try {
@@ -33,10 +34,13 @@ async function calculate({id, config, view}) {
             reason = error.message;
         }
     }
-    if (gpuOnly && !accelerated) throw new Error('Crystal and grating calculations require WebGPU. ' + reason);
+    if (gpuOnly && !accelerated) throw new Error('Crystals, gratings and zone plates require WebGPU. ' + reason);
     let plan;
-    if (['laminar','blazed','mlGrating'].includes(config.optic)) {
-        const key = config.geometry === 'transmitted' ? 'mlTransmission' : config.optic;
+    if (['laminar','blazed','mlGrating','zonePlate'].includes(config.optic)) {
+        let key = config.optic;
+        if (key === 'mlGrating' && config.geometry === 'transmitted') key = 'mlTransmission';
+        if (key === 'zonePlate' && (config.full || y || config.axis === 'angle' ||
+            (config.axis === 'energy' && !config.whole && config.fixed !== 90))) key = 'zoneTilt';
         plan = gratingPlans.get(key);
         if (!plan) {
             const {checkGrating} = await import('./gratingCheck.js');
@@ -48,24 +52,25 @@ async function calculate({id, config, view}) {
     const backend = accelerated ? 'WebGPU FP32' + (plan?.label ?? '') : 'CPU FP64';
     let fields = accelerated ? null : new Float64Array(4 * count);
     const pairs = config.optic === 'multilayer' ? config.pairs : 1;
-    // GPU output offsets are 256-byte aligned. Only the last chunk can
-    // be short. At 1024² cells the resident result binding is 24 MiB.
+    // At 1024² cells the resident result binding is 24 MiB.
     const size = plan ? plan.size : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
                              : Math.min(8192, Math.floor(50000 / pairs));
     let lastUpdate = started;
-    for (let first = 0; first < count; first += size) {
+    for (let first = 0; first < count;) {
         if (queue.some(req => req.config)) return;
-        const n = Math.min(size, count - first);
-        const input = batch(first, n, accelerated ? Float32Array : Float64Array);
+        const input = batch(first, Math.min(size,count-first), accelerated ? Float32Array : Float64Array);
+        const n = input.count;
         if (accelerated) {
-            await gpu.dispatch(plan ? plan.apply(input) : input, first, count);
+            await gpu.dispatch(plan ? plan.apply(input) : input, efficiency ? 0 : first, efficiency ? n : count);
             // Bound queued uploads and allow cancellation between submissions.
-            if (plan || (first / size) % 8 === 7) await gpu.done();
+            if (efficiency) accumulate(efficiency,await gpu.readFields(0,n),first);
+            else if (plan || (first / size) % 8 === 7) await gpu.done();
         } else {
             fields.set(cpu(input), first * 4);
         }
-        if (performance.now() - lastUpdate > 60 && first + n < count) {
-            postMessage({id, progress: (first + n) / count});
+        first += n;
+        if (performance.now() - lastUpdate > 60 && first < count) {
+            postMessage({id, progress:first/count});
             await new Promise(resolve => setTimeout(resolve, 0));
             lastUpdate = performance.now();
         }
@@ -74,7 +79,7 @@ async function calculate({id, config, view}) {
         await gpu.draw(canvas, x.length, y.length, conjugate, view);
         await gpu.done();
         resident = {id, width: x.length, height: y.length, conjugate};
-    } else {
+    } else if (!efficiency) {
         if (accelerated) fields = await gpu.readFields(0, count);
         if (fields.some(v => !Number.isFinite(v) && !(gpuOnly && Number.isNaN(v))))
             throw new Error('Nonfinite amplitude. Check scan parameters.');
@@ -83,7 +88,8 @@ async function calculate({id, config, view}) {
     const transfer = [x.buffer];
     if (y) transfer.push(y.buffer);
     if (fields) transfer.push(fields.buffer);
-    postMessage({id, x, y, fields, reason, backend, view,
+    if (efficiency) transfer.push(efficiency.buffer);
+    postMessage({id, x, y, fields, efficiency, reason, backend, view,
                  elapsed: performance.now() - started}, transfer);
 }
 

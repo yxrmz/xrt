@@ -120,6 +120,10 @@ export async function prepare(catalog, config) {
         i === n - 1 ? b : a + (b - a) * i / (n - 1));
     const x = linear(start, stop, points);
     const y = axis === 'map' ? linear(config.angleStart, config.angleStop, config.rows) : null;
+    if (optic === 'zonePlate') {
+        const {zonePlate} = await import('./zonePlate.js');
+        return {x, y, ...await zonePlate(catalog, config, x, y), conjugate:false, gpuOnly:true};
+    }
     const angular = axis === 'angle' || axis === 'grazing';
     const energies = angular ? [fixed] :
         axis === 'energyOffset' ? x.map(delta => fixed + delta) :
