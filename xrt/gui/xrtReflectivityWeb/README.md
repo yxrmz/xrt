@@ -1,7 +1,7 @@
 # xrtReflectivity for the browser
 
 Choose a mirror, coating, periodic multilayer, flat or bent crystal, or
-reflection grating. Scan photon energy, angle or both. The worker calculates
+grating. Scan photon energy, angle or both. The worker calculates
 complex s and p amplitudes locally. Crystals and gratings require WebGPU.
 Mirrors, coatings and periodic multilayers also have a JavaScript CPU path.
 
@@ -104,25 +104,34 @@ energy. Energy and wavelength scans hold the grazing angle fixed. Enter
 ### Gratings
 
 In the profile sketch, p is the line period and h is the groove depth or
-ridge height. Vertical dimensions and ray angles are schematic. Etched
-ridges show up to five representative pairs with the selected thickness
-ratio. The label and calculation use the full number of pairs.
+ridge height above the groove floor. Vertical dimensions and ray angles
+are schematic. Multilayer gratings show up to five representative pairs
+with the selected thickness ratio and relative layer offset. The label
+and calculation use the full number of pairs.
 
-Select a single reflected order from −7 through +7 for in-plane incidence.
+Select a single order from −7 through +7 for in-plane incidence.
 Negative orders decrease the tangential wave number. A nonpropagating
 order has zero efficiency. Thickness and groove depth are in nm.
 
-- For laminar and etched gratings, **Land / period** accepts any fraction
+- For laminar and multilayer gratings, **Land / period** accepts any fraction
   greater than zero and at most one. At one the surface is continuous and
-  only order zero reflects. The worker loads precomputed Fourier tables for
+  only order zero propagates. The worker loads precomputed Fourier tables for
   common fractions and computes other tables locally in FP64.
 - Laminar and blazed gratings use bare semi-infinite substrates, truncation
   25 and the 8+4+4 reduced basis. **Blaze angle** and **Antiblaze** accept
   decimal degrees strictly between 0° and 90°. Optionally link antiblaze
   to 90° minus blaze. The worker computes custom geometry in FP64. The
   FP32 solver can lose accuracy when either facet angle exceeds 6°.
-- Etched gratings use a repeating bilayer ridge with sharp interfaces on
-  a flat semi-infinite substrate. The full Fourier solver uses truncation 7.
+- Multilayer gratings use sharp interfaces and Fourier truncation 7.
+  **Etched** leaves bilayers only on the lands of a flat substrate.
+  **Coated** deposits the same bilayers on the lands and in the grooves,
+  offset by the substrate **Depth**. **Checkerboard** uses equal layer
+  thicknesses and shifts the stacks by one layer. Change the top thickness
+  to adjust both layers.
+- For multilayer gratings, **Base** is the substrate thickness below the
+  groove floor. Use `auto` for a semi-infinite substrate in reflection or
+  zero thickness in transmission. A finite base in nm works for either
+  output beam. Reflection also accepts `inf`.
 - The browser retains the WGSL convergence checks, including the conditional
   second Newton pass for blazed gratings. There is no desktop FP64 or RK45
   retry in the browser. Failed samples leave gaps in curves, appear magenta
