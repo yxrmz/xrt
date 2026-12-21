@@ -331,15 +331,18 @@ class XRT_WGPU:
         capacity = (self.device.limits['max-compute-workgroup-storage-size'] - 32)//8
         workspace = max(sweep+packed, vectors+system)
         compact = workspace > capacity
+        spill = sweep > capacity
         if compact:
-            workspace = max(sweep, vectors)
+            workspace = max(sweep, vectors) - (packed if spill else 0)
             if workspace > capacity:
                 raise ValueError('Blazed grating exceeds WebGPU workgroup memory.')
-        scratch = 8*(2*n*n + (max(packed, system) if compact else 0))
+        scratch = 8*(2*n*n + (max(packed, system) if compact else 0)
+                     + (packed if spill else 0))
         pipeline = self._pipeline(
             'grating_blazed', n=n, workgroup_size_x=min(n*n, self._matrix_lanes),
             workspace=workspace, compact=compact, coated=coated, orders=orders,
-            first_pol=polarizations[0], pol_count=len(polarizations))
+            first_pol=polarizations[0], pol_count=len(polarizations),
+            **({'spill_matrix': True} if spill else {}))
         table = np.r_[blocks.ravel(), np.linalg.norm(blocks[0]), rotation.real,
                       rotation.imag, trace_tol, sign_tol].astype(np.float32)
         width = orders*len(polarizations) + 2  # status and iteration counts

@@ -6,6 +6,7 @@ import {prepare} from './materials.js';
 // NumPy FP64, [Re(s), Im(s), Re(p), Im(p)] at two scan points.
 // test_xrtReflectivityWeb checks these values against the desktop solver.
 const gold = {name:'Au', density:19.32};
+const blaze = {optic:'blazed', substrate:gold, blaze:1.5, antiblaze:6};
 const plate = {optic:'zonePlate', zone:gold, height:100, period:60, aspect:.5, order:1,
     substrate:{name:'Si',density:2.33},base:100, axis:'energy',start:900,stop:1000};
 const bilayer = {substrate:{name:'Si', density:2.33}, aspect:.3,
@@ -27,9 +28,24 @@ export const checks = {
                  -.10645732, .09142894, -.10613452, .09060957]
     },
     blazed: {
-        shape: {substrate:gold, blaze:1.5, antiblaze:6},
+        shape: blaze,
         fields: [.30394032, .13564571, .30287286, .13692548,
                  .01785358, -.23107121, .01875316, -.23071603]
+    },
+    blazed12: {
+        shape: {...blaze, blazeTruncation:12},
+        fields: [.30438471, .13462252, .30331746, .13590153,
+                 .01784129, -.23104460, .01873770, -.23068984]
+    },
+    blazed16: {
+        shape: {...blaze, blazeTruncation:16},
+        fields: [.30405370, .13533965, .30298607, .13661993,
+                 .01791712, -.23097548, .01881590, -.23062013]
+    },
+    blazed25: {
+        shape: {...blaze, blazeTruncation:25},
+        fields: [.30398117, .13570153, .30291373, .13698191,
+                 .01797426, -.23099809, .01887403, -.23064255]
     },
     mlGrating: {
         shape: {...bilayer, preset:'etched', pairs:40},
@@ -53,13 +69,20 @@ export function checkConfig(optic) {
 // to storage buffers using the same compact layout as the desktop runner.
 function compactJob(job) {
     const c = job.constants, n = c.n;
+    if (job.kernel === 'grating_reduced' && c.compact) return job;
     if (job.kernel === 'zone_plate') {
         job.scratch = 8 * job.count * c.workspace;
         c.spill = true;
         c.workspace = 1;
     } else if (job.kernel === 'grating_multilayer') {
+        if (c.workspace === 1) return job;
         job.scratch += 8 * job.count * c.workspace;
         c.workspace = 1; // grating_slab.local_size() == 0
+    } else if (job.kernel === 'grating_blazed' && c.compact) {
+        if (c.spill_matrix) return job;
+        c.spill_matrix = true;
+        c.workspace -= n*(2*n+1);
+        job.scratch += 8*job.count*n*(2*n+1);
     } else {
         const saved = job.kernel === 'grating_reduced' ? 3*n*n : n*(2*n+1);
         c.compact = true;
@@ -97,10 +120,11 @@ export async function checkGrating(gpu, catalog, optic) {
     const {batch} = await prepare(catalog, checkConfig(optic));
     const expected = checks[optic].fields;
     const failures = [];
-    for (const compact of [false, true]) {
+    const baseline = batch(0, 2);
+    for (const compact of baseline.constants.spill_matrix ? [false] : [false, true]) {
         const name = compact ? 'compact' : 'standard';
         const apply = compact ? compactJob : job => job;
-        const job = apply(batch(0, 2));
+        const job = compact ? apply(batch(0, 2)) : baseline;
         try {
             const fields = await gpu.probe(job);
             const bad = fields.findIndex((v,i) => !Number.isFinite(v) || Math.abs(v-expected[i]) > tolerance);

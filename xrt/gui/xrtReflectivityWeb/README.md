@@ -241,12 +241,39 @@ order has zero efficiency. Thickness and groove depth are in nm.
   greater than zero and at most one. At one the surface is continuous and
   only order zero propagates. The worker loads precomputed Fourier tables for
   common fractions and computes other tables locally in FP64.
-- Laminar and blazed gratings use bare semi-infinite substrates, truncation
-  25 and the 8+4+4 reduced basis. **Blaze angle** and **Antiblaze** accept
+- **Scan basis** defaults to **Bethe predictor** for laminar, blazed and
+  multilayer gratings. It chooses a basis independently for each ray
+  before batching. The status shows the widths used in curves and maps.
+  Real-space field maps keep their own **Orders ±** setting.
+- For laminar and blazed gratings the predictor starts from the 8+4+4
+  reduced basis. Select **Reduced 8+4+4** to keep that width fixed.
+  Check laminar results with **Adaptive** below 300 eV or 400 lines/mm.
+  A converged reduced solution can still have substantial truncation error.
+- For multilayer gratings the predictor selects ±7, ±8, ±9, ±11 or ±15
+  for reflection and transmission. A width of ±N includes order zero and
+  both signs through N. **Fixed ±7** keeps the original 15 orders.
+- **Adaptive** is an alternative for laminar and multilayer gratings. The cutoff
+  index `r = (1 − cos θ)d/λ` uses the grazing angle θ and period d.
+  A positive order m starts carrying power at r = m. The selector also
+  uses dielectric contrast relative to the spacing of adjacent orders,
+  land fraction, groove depth, the requested order and proximity to
+  multilayer Bragg peaks. See `gratingBasis.js`. Weakly coupled rays can
+  use ±3 or ±5. Laminar rays may retain the projected basis or switch
+  to symmetric slab matching. Strong VUV coupling can require ±125 or
+  ±165 and be very slow. Multilayer scans currently stop at ±15.
+  These rules estimate the required width. They cannot guarantee
+  convergence, and changing width can cause small steps in a curve.
+- Blazed gratings use a bare semi-infinite substrate.
+  **Blaze angle** and **Antiblaze** accept
   decimal degrees strictly between 0° and 90°. Optionally link antiblaze
   to 90° minus blaze. The worker computes custom geometry in FP64. The
   FP32 solver can lose accuracy when either facet angle exceeds 6°.
-- Multilayer gratings use sharp interfaces and Fourier truncation 7.
+- For blazed gratings, **Scan basis** also offers symmetric Fourier orders
+  ±12, ±16 and ±25. These retain both signs of every order through the
+  chosen limit. Try them when the reduced basis leaves gaps. Check how
+  much the curve changes as you increase the limit, especially around
+  minima. A complete curve can still have truncation error.
+- Multilayer gratings use sharp interfaces.
   **Etched** leaves bilayers only on the lands of a flat substrate.
   **Coated** deposits the same bilayers on the lands and in the grooves,
   offset by the substrate **Depth**. **Checkerboard** uses equal layer
@@ -264,10 +291,11 @@ order has zero efficiency. Thickness and groove depth are in nm.
 Each grating kernel uses 64 lanes per ray. On a Galaxy Tab S7 FE, larger
 workgroups compiled but returned incorrect fields. The first use of each
 solver checks two propagating rays against stored NumPy FP64 amplitudes.
-If the check fails, the worker tries a compact layout with more matrices
-in storage buffers and caches the first configuration that passes.
+If the check fails, the worker tries a more compact layout where available
+and caches the first configuration that passes. Symmetric ±16 and ±25
+already store both matrix iterates in storage buffers.
 **Grating GPU checks** below the scan status shows the earlier failure
-when a retry succeeds. If both layouts fail,
+when a retry succeeds. If all available layouts fail,
 the plot reports the adapter and errors instead of displaying unreliable
 data. The check is independent of the selected order, so a physically dark
 scan still gives zero efficiency.
@@ -367,3 +395,227 @@ all four scattering table choices and non-square maps spanning multiple batches.
 The diffraction tests compare flat crystal phases with the analytical solution
 and check packed browser inputs and phase factors against the desktop runner
 for bent crystals, all three grating types and zone plates. These tests run without a GPU.
+They also check the modal reference against laminar RK45, reduced laminar
+projections against full Fourier solutions, multilayer and zone plate complex
+amplitudes against modal matching, and bent crystals against adaptive integration.
+
+### Full diffraction scans
+
+Build and serve the calculator as above. With Chrome and the Node.js
+`playwright` package available, run these commands from the checkout.
+Use a single BLAS thread per Python worker for the small dense matrices.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python tests/gui/benchmark_diffraction.py reference --workers 6
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/
+python tests/gui/benchmark_diffraction.py refine --workers 6
+python tests/gui/benchmark_diffraction.py compare
+```
+
+The browser runs the calculator's actual preparation and WebGPU dispatch,
+recording solver flags and complex s and p amplitudes before any desktop
+retry. The grating scans cover 300–5000 eV at 400, 600 and 1200 lines/mm,
+including angle sweeps at 1 and 5 keV, both sides of the +1
+cutoff in angle and energy, laminar poles, three patterned multilayer
+presets, Bragg peaks, higher orders and tilted and normal zone plates.
+Reflection and transmission are checked where supported. The separate
+9.82 keV pole stress test is excluded from the operating-range totals.
+
+The FP64 reference matches slab eigenmodes at both faces with symmetric
+Fourier orders through ±25. The ±15 sweep and selected ±45 points test
+truncation sensitivity. The ±45 checks sample peaks, centers and every
+point outside the specified error limits. They do not bound the error
+everywhere. The reference uses
+the same atomic data as xrt. Flat crystals use the analytical solution.
+For bent crystals, SciPy DOP853 integrates the full two-wave system using
+the desktop strain and diffraction coefficients.
+
+`build/diffraction-check/summary.csv` has one row per scan. It separates
+invalid samples, absolute intensity and complex amplitude errors, wrapped
+phase errors where both intensities exceed 10⁻⁶, and reference drift.
+The same-basis column compares WebGPU with the corresponding FP64
+projection or symmetric width on each ray. For zone plates, ±7 is the full parent
+basis. The desktop 4+4 comparison covers s only.
+
+`compare` writes the report and exits nonzero on any invalid sample, absolute
+intensity error over 0.001, complex amplitude error over 0.005, same-basis
+intensity error over 0.00005 or reference drift over 0.0001. If ±25
+and ±45 disagree beyond that threshold, the test rechecks at ±65.
+These are diagnostic thresholds. Use `--max-intensity-error` and
+`--max-amplitude-error` on both `refine` and `compare` to change the two
+comparison limits. Known low-density
+and laminar pole failures remain visible. After changing the reference or
+material data, move `build/diffraction-check` aside before regenerating.
+For shader changes rebuild the site, then repeat the browser, refinement
+and comparison steps.
+
+To compare adaptive selection, leave the original browser results in
+place and run the following. The timing run alternates the original and
+adaptive paths for five warm repetitions each. It includes preparation,
+upload, dispatch, queue waits and readback. The first run of each path
+is recorded separately and can include compilation.
+
+```sh
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ --adaptive
+python tests/gui/benchmark_diffraction.py refine --adaptive --workers 6
+python tests/gui/benchmark_diffraction.py compare --adaptive
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ --timings
+```
+
+The adaptive outputs are `adaptive.json`, `adaptive.csv` and `timings.json`.
+In the raw output, `sizes` stores the matrix dimension per ray. Even size
+16 is the projection. Odd sizes are symmetric Fourier systems.
+
+For independent single-ray configurations, run the following tests. The
+first samples a broad range of settings. The second concentrates on
+cutoffs, higher orders and multilayer resonances. Add `--seed N` to both
+Python commands and append `-N` to the corresponding folder to draw a
+fresh sample. `comparison.csv` records the larger of the intensity and
+complex amplitude errors divided by their respective tolerances. The
+next-width check is an offline diagnostic and does not influence dispatch.
+
+```sh
+python tests/gui/benchmark_diffraction.py random
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ build/diffraction-check/random --adaptive
+python tests/gui/benchmark_diffraction.py check-random
+python tests/gui/benchmark_diffraction.py random --stress
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ build/diffraction-check/resonances --adaptive
+python tests/gui/benchmark_diffraction.py check-random --stress
+```
+
+Blazed gratings use a separate full Fourier RK45 reference at ±35 with
+±45 spot checks. See `tests/gui/benchmark_blazed.py` for the commands.
+
+### Reduced basis with a Bethe predictor
+
+The [strong and weak beam criterion](https://doi.org/10.1016/j.ultramic.2015.09.006)
+from electron diffraction motivates the predictor. For each ray
+it estimates the ratio of the first Fourier
+coupling to the adjacent spacing of squared normal wave numbers near
+incidence and exit. It also checks the cutoff index `r = (1−cos θ)d/λ`,
+the magnitude of the requested order and, for blazed gratings, the
+mixed derivative and the extent of the two facet projections.
+The thresholds are empirical. No neighbouring rays or trial solves
+enter the decision.
+
+The first eight explicit orders are 0 through −7, mirrored when the
+requested order is positive. The first expansion adds +1 through +4.
+At 16 explicit waves the window is −7 through +8. Subsequent expansions
+add two orders at each end. Each projection retains two auxiliary
+quartets. For laminar profiles the sources are 0 through −3. For
+expanded blazed profiles two sources lie at each edge of the explicit
+window. The auxiliary blocks approximate successive orders of mixing
+through the discarded waves and are orthogonalized in FP64.
+
+Laminar widths are 8, 12 and 16 plus the eight auxiliaries. Near a
+cotangent pole the predictor mode permits up to 256 repeated thin-layer
+matches instead of 64, independently of width. The extra matches only
+run when the pole check triggers. For blazed gratings the predictor
+can also select 20, 24 or 28 explicit orders. The 28+4+4 case uses
+39 parent Fourier orders to keep the projected tails short near the
+sign split. Other widths use 51 parent orders. The largest **solved**
+basis therefore has 36 modes. Expanded facet projections use −80°
+rotation with the same trace, correction and seven-step retry tests.
+No symmetric solver or CPU fallback is used in this mode.
+
+First generate the binary scan and blazed RK45 references and the two
+default random sets above. Use the same BLAS settings. These commands
+generate two further stress sets, then compare the predictor and
+original 8+4+4 on the same laminar and blazed cases.
+
+```sh
+python tests/gui/benchmark_diffraction.py random --stress --seed 1907
+python tests/gui/benchmark_diffraction.py random --stress --seed 8293
+python tests/gui/benchmark_bethe.py reference
+node tests/gui/benchmark_bethe.cjs http://127.0.0.1:8765/ --timings
+python tests/gui/benchmark_bethe.py compare
+python tests/gui/benchmark_bethe.py refine
+python tests/gui/benchmark_bethe.py timings
+python tests/gui/benchmark_bethe.py reference --heldout
+node tests/gui/benchmark_bethe.cjs http://127.0.0.1:8765/ --heldout
+python tests/gui/benchmark_bethe.py compare --heldout
+python tests/gui/benchmark_bethe.py reference --fresh
+node tests/gui/benchmark_bethe.cjs http://127.0.0.1:8765/ --fresh
+python tests/gui/benchmark_bethe.py compare --fresh
+```
+
+The `predict-*.csv` files in `build/diffraction-check/bethe/` report
+missing samples separately from errors in intensity and complex amplitude.
+The absolute tolerances are 0.001 and 0.005 respectively, for both
+polarizations. The references use modal FP64 at ±25 for laminar scans,
+±45 for individual laminar rays and RK45 at ±35 for blazed profiles.
+Refinement rechecks the worst intensity and amplitude errors on each
+scan and every predictor error over 80% of either limit.
+
+The 256 random blazed cases reuse the first 64 laminar rays from each
+set with new facet angles. Both additional validation suites contain
+128 laminar and 128 blazed rays each. The last three commands use
+independent seeds 82137 and 82138, with seed 71597 for facet angles.
+
+The timing comparison uses five warm repetitions of 301-point scans
+and one timed call per independent random configuration after pipeline
+warmup, alternating the execution order. Each call includes material
+preparation, uploads, GPU dispatch, queue waits and readback. Random
+configurations are submitted individually, so their timing includes
+the cost of a separate submission and readback per ray.
+
+### Multilayer grating predictor
+
+For each ray, the predictor estimates the coupling of the incident and
+requested beams to orders ±8 through ±15. It takes the root sum of
+squares of the binary Fourier coefficients divided by the corresponding
+separations of squared normal wave numbers. A second check compares
+the refracted incident and exit angles with bilayer Bragg peaks. The
+margin accounts for the number of pairs. Near a peak, coated and
+checkerboard reflection use at least ±11. Transmission through etched
+stacks can accumulate phase error away from a peak, so the selector
+also guards against a large cutoff index or strong first harmonic.
+These are empirical checks. The worker picks a width before dispatch
+and runs the existing multilayer solver once per ray.
+
+Use the binary scan and four random reference sets above. Add
+`--stack` to the `benchmark_bethe.py` and `benchmark_bethe.cjs`
+commands, including `--heldout` and `--fresh`, for multilayer gratings.
+The comparison covers fixed ±7, fixed ±8, Adaptive and the predictor.
+It uses independent FP64 modal matching at ±25 for scans and ±45 for
+random rays. The refinement step repeats the worst cases at ±45 or ±65.
+The following extra check uses 512 new configurations with both beams
+for each geometry (seeds 25703 and 25704). Results are written to
+`build/diffraction-check/bethe/stack/`.
+
+```sh
+python tests/gui/benchmark_bethe.py reference --stack --validation
+node tests/gui/benchmark_bethe.cjs http://127.0.0.1:8765/ --stack --validation
+python tests/gui/benchmark_bethe.py compare --stack --validation
+```
+
+### Laminar operating curves and peak shifts
+
+```sh
+python tests/gui/benchmark_grating_trajectories.py prepare
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ build/diffraction-check/trajectories
+python tests/gui/benchmark_grating_trajectories.py compare
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ build/diffraction-check/trajectories --adaptive
+python tests/gui/benchmark_grating_trajectories.py compare --adaptive
+node tests/gui/benchmark_diffraction.cjs http://127.0.0.1:8765/ build/diffraction-check/trajectories --predict
+python tests/gui/benchmark_grating_trajectories.py compare --predict
+```
+
+This diagnostic follows the first order of idealized local grating profiles.
+It uses the two included angles and Ni groove geometry of the
+[BOREAS LEG](https://doi.org/10.1107/S1600577516013461) and representative
+[ESM gratings](https://doi.org/10.18429/JACoW-MEDSI2018-FROAMA05) at fixed
+nominal cff. It assumes bulk metals, Au and 50% LEG land fraction for ESM,
+and central line densities. These calculations test the Fourier basis.
+They do not model the complete beamlines or reproduce measured efficiencies.
+
+`trajectories/profiles.csv`, `trajectories/adaptive-profiles.csv` and
+`trajectories/predict-profiles.csv` include
+the final reference width and its intensity change on refinement. Initial
+checks range from ±45 and ±65 to ±165 and ±205. The diagnostic further
+widens the reference at rays with large drift. Check drift before
+interpreting the VUV results. Three additional 1 eV scans through the
+400 lines/mm Au pattern at 3° compare s and p peak and minimum locations.
+The diagnostic fails if positions differ by more than 2 eV, or on excessive
+profile errors, reference drift or solver failures.

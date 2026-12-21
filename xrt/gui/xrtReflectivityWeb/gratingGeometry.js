@@ -11,7 +11,11 @@ const product = (a,b) => matrix(a.length, b[0].length, (i,j) =>
 function eigen(input) {
     const n = input.length, a = input.map(row => row.slice());
     const vectors = matrix(n,n,identity);
-    const tolerance = Number.EPSILON * Math.max(...input.flat().map(Math.abs));
+    // Spreading a large Fourier mask as individual arguments can exceed
+    // the engine's call-stack limit, especially in mobile browsers.
+    let norm = 0;
+    for (const row of input) for (const value of row) norm = Math.max(norm,Math.abs(value));
+    const tolerance = Number.EPSILON * norm;
     for (let sweep = 0; sweep < 40; sweep++) {
         let changed = false;
         for (let i = 0; i < n; i++) for (let j = i+1; j < n; j++) {
@@ -62,22 +66,26 @@ function orthogonalColumns(a) {
     return transpose(q);
 }
 
-function projection(land, {truncation,physical,auxiliary}) {
+function projection(land, {truncation,physical,auxiliary,opposite=0,facet=false}) {
     const modes = array(land.length, i => i-truncation);
-    const rows = modes.map((_,i) => i).filter(i => modes[i] > 0 || modes[i] <= -physical);
-    // Two four-wave perturbative blocks for the 8+4+4 basis.
-    const first = matrix(rows.length,4,(i,j) =>
-        land[rows[i]][truncation-j]/(modes[rows[i]]+j));
-    const omitted = rows.map(i => rows.map(j => land[i][j]));
-    const second = product(omitted,first);
-    const aux = orthogonalColumns(first.map((row,i) =>
-        row.concat(second[i].map((x,j) => x/(modes[rows[i]]+j)))));
+    const direct = physical-opposite;
+    const explicit = [...array(direct,i => -i), ...array(opposite,i => i+1)];
     const basis = matrix(modes.length,physical+auxiliary,
-        (i,j) => Number(j < physical && modes[i] === -j));
+        (i,j) => Number(modes[i] === explicit[j]));
+    const rows = modes.map((_,i) => i).filter(i => modes[i] > opposite || modes[i] <= -direct);
+    const first = (indices,sources) => indices.map(i => sources.map(m =>
+        land[i][truncation+m]/(modes[i]-m)));
+    // The original quartet is centered at incidence. For expanded
+    // facet spectra take two sources at each edge of the explicit set.
+    const sources = facet && opposite ? [1-direct,2-direct,opposite,opposite-1] : [0,-1,-2,-3];
+    const block = first(rows,sources);
+    const omitted = rows.map(i => rows.map(j => land[i][j]));
+    const second = product(omitted,block);
+    const aux = orthogonalColumns(block.map((row,i) => row.concat(
+        second[i].map((x,j) => x/(modes[rows[i]]-sources[j])))));
     rows.forEach((r,i) => basis[r].splice(physical,auxiliary,...aux[i]));
-
     const mask = product(transpose(basis), product(land,basis));
-    return {mask,basis,modes};
+    return {mask,basis,modes,explicit};
 }
 
 function reducedTable(land, {values,vectors}, sizes) {
@@ -107,6 +115,22 @@ function fourierMask(n, aspect) {
 }
 
 const cache = new Map();
+
+// Reuse the same size descriptors across scans so the last geometry for
+// each width survives slider changes without accumulating custom shapes.
+export function reducedSizes(sizes, physical, facet) {
+    if (physical === sizes.physical) return sizes;
+    const key = (facet ? 'facet' : 'groove')+physical;
+    if (cache.get(key)?.parent !== sizes) {
+        const opposite = physical-Math.max(8,physical/2);
+        // At large cutoff indices a broad projection mixes propagating
+        // and evanescent orders near the sign split. Leave 11 orders for
+        // the eight auxiliary modes in the largest C-method basis.
+        const truncation = facet && physical === 28 ? 19 : sizes.truncation;
+        cache.set(key,{parent:sizes,value:{...sizes,physical,opposite,facet,truncation}});
+    }
+    return cache.get(key).value;
+}
 
 // zone_plate._paired_basis and _signed_basis. At the calculator's
 // truncation of seven the paired basis is exact. For tilted rays keep
@@ -150,26 +174,24 @@ export function zoneBasis(n, aspect, count) {
 }
 
 export function landTable(sizes, optic, aspect) {
-    const previous = cache.get(optic);
-    if (previous?.sizes === sizes && previous.aspect === aspect) return previous.table;
     const stacked = optic === 'mlGrating';
+    // The adaptive scan reuses several widths at the same land fraction.
+    // Keep just the latest fraction per width across scans and zooms.
+    const key = stacked ? optic+sizes.stack : optic+sizes.physical;
+    const previous = cache.get(key);
+    if (previous?.aspect === aspect && (stacked || previous.sizes === sizes)) return previous.table;
     const land = fourierMask(2*(stacked ? sizes.stack : sizes.truncation)+1,aspect);
     const modes = eigen(land);
     const table = Float32Array.from(stacked ?
         [...land.flat(), ...modes.values, ...modes.vectors.flat()] :
         reducedTable(land,modes,sizes));
-    cache.set(optic,{sizes,aspect,table});
+    cache.set(key,{sizes,aspect,table});
     return table;
 }
 
-export function blazeGeometry(sizes, blaze, antiblaze) {
-    const previous = cache.get('blazed');
-    if (previous?.sizes === sizes && previous.blaze === blaze && previous.antiblaze === antiblaze)
-        return previous.geometry;
+function reducedBlaze(sizes, a) {
     const {truncation,physical} = sizes;
-    const front = Math.tan(blaze*Math.PI/180), back = Math.tan(antiblaze*Math.PI/180);
-    const a = front/(front+back), height = a*back;
-    const {mask,basis,modes} = projection(fourierMask(2*truncation+1,a),sizes);
+    const {mask,basis,modes,explicit} = projection(fourierMask(2*truncation+1,a),sizes);
 
     // Only the auxiliary modes need diagonalizing. The shader eliminates
     // columns from the right, starting with the explicit order zero.
@@ -181,18 +203,49 @@ export function blazeGeometry(sizes, blaze, antiblaze) {
     const rotation = matrix(n,n,(i,j) => i < physical || j < physical ?
         identity(i,j) : vectors[i-physical][order[j-physical]]);
     for (const row of rotation) row.reverse();
-    const projected = [...array(physical,i => -i), ...order.map(i => values[i])].reverse();
-    const rotated = product(transpose(rotation),product(mask,rotation));
-    const slope = matrix(n,n,(i,j) => front*identity(i,j)-(front+back)*rotated[i][j]);
+    const projected = [...explicit, ...order.map(i => values[i])].reverse();
+    return {projected,basis:product(basis,rotation),mask:product(transpose(rotation),product(mask,rotation))};
+}
+
+function symmetricBlaze(truncation, a) {
+    const n = 2*truncation+1;
+    // Sweep 0, -1, +1, -2, +2, ... . The facet projections are just a
+    // permutation of the Fourier coefficients, with no auxiliary modes.
+    const projected = array(n,i => i%2 ? -(i+1)/2 : i/2).reverse();
+    const land = fourierMask(n,a);
+    const mask = projected.map(i => projected.map(j => land[i+truncation][j+truncation]));
+    return {projected,mask};
+}
+
+export function blazeGeometry(sizes, blaze, antiblaze, truncation) {
+    const key = 'blazed'+(truncation ?? 'reduced'+sizes.physical);
+    const previous = cache.get(key);
+    if (previous?.sizes === sizes && previous.blaze === blaze && previous.antiblaze === antiblaze &&
+        previous.truncation === truncation)
+        return previous.geometry;
+    const front = Math.tan(blaze*Math.PI/180), back = Math.tan(antiblaze*Math.PI/180);
+    const a = front/(front+back), height = a*back;
+    const {mask,basis,projected} = truncation == null ?
+        reducedBlaze(sizes,a) : symmetricBlaze(truncation,a);
+    const n = mask.length;
+    const slope = matrix(n,n,(i,j) => front*identity(i,j)-(front+back)*mask[i][j]);
 
     // C = inverse(I + slope²) in the slope eigenbasis. Form I-C as B*slope
     // to avoid cancellation at grazing incidence.
     const eig = eigen(slope);
     const scaled = eig.vectors.map(row => row.map((x,j) => x/(1+eig.values[j]**2)));
     const c = product(scaled,transpose(eig.vectors)), b = product(c,slope);
+    const params = sizes.blazeParams.slice();
+    if (sizes.opposite) {
+        // Expanded facet projections can straddle the sign split at
+        // -70 degrees. Keep both Newton tests with the new rotation.
+        const rotation = -80*Math.PI/180;
+        params[0] = Math.cos(rotation);
+        params[1] = Math.sin(rotation);
+    }
     const table = Float32Array.from([...c.flat(), ...b.flat(), ...product(b,slope).flat(),
-        ...slope.flat(), Math.hypot(...c.flat()), ...sizes.blazeParams]);
-    const geometry = {a,height,basis:product(basis,rotation),projected,table};
-    cache.set('blazed',{sizes,blaze,antiblaze,geometry});
+        ...slope.flat(), Math.hypot(...c.flat()), ...params]);
+    const geometry = {a,height,basis,projected,table};
+    cache.set(key,{sizes,blaze,antiblaze,truncation,geometry});
     return geometry;
 }

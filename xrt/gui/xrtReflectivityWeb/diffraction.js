@@ -2,6 +2,7 @@
 // differences, material properties and origin phases in FP64 until upload.
 import {material, readAsset, divide, multiply, root, exponential} from './materials.js';
 import {stackPlan} from './gratingStack.js';
+import {reducedSelector, scanBasis, stackSelector} from './gratingBasis.js';
 import {reflection, structure, compliance} from './crystal.js';
 
 const pi = Math.PI;
@@ -11,10 +12,24 @@ const floats = n => new Float32Array(n);
 
 export async function diffraction(catalog, cfg, energies, angles) {
     const prepare = ['crystal', 'bent'].includes(cfg.optic) ? crystal : grating;
-    const {columns, allocate} = await prepare(catalog, cfg, energies);
+    const {columns, allocate, select} = await prepare(catalog, cfg, energies);
     return (first, count) => {
+        // Preserve scan order and split the resident map at changes of
+        // Fourier width, including those inside an energy row.
+        let limit;
+        if (select) {
+            const basis = i => select(columns[i % columns.length],
+                angles[Math.floor(i / columns.length)]);
+            limit = basis(first);
+            // Bound storage traffic for long-wavelength, high-contrast
+            // profiles. The largest workspace uses about 8.4 MiB per ray.
+            if (limit > 45) count = Math.min(count, limit > 125 ? 1 : 4);
+            let end = first+1;
+            while (end < first+count && basis(end) === limit) ++end;
+            count = end-first;
+        }
         const factors = floats(2*count);
-        const {write, ...job} = allocate(count);
+        const {write, ...job} = allocate(count, limit);
         for (let j = 0; j < count; ++j) {
             const i = first + j;
             const angle = angles[Math.floor(i / columns.length)];
@@ -160,22 +175,41 @@ async function grating(catalog, cfg, energies) {
     if (!blazed && !(aspect > 0 && aspect <= 1))
         throw new RangeError('Land / period must be greater than 0 and at most 1.');
     let geometry, table;
+    const symmetric = cfg.blazeTruncation;
+    if (blazed && symmetric != null && (![12,16,25].includes(symmetric) || Math.abs(order)>symmetric))
+        throw new RangeError('Use symmetric truncation 12, 16 or 25 covering the requested order.');
     const preset = blazed ?
-        sizes.angles.includes(blaze) && (sizes.backs.includes(antiblaze) || antiblaze === 90-blaze) :
+        symmetric == null && sizes.angles.includes(blaze) &&
+            (sizes.backs.includes(antiblaze) || antiblaze === 90-blaze) :
         sizes.aspects.includes(aspect);
-    if (preset) {
+    const projected = cfg.predict && !stacked;
+    const select = cfg.predict ? (stacked ? stackSelector(cfg) : reducedSelector(cfg)) :
+        cfg.adaptive && !blazed ? (column,angle) => scanBasis(cfg,column,angle) : null;
+    const build = select && await import('./gratingGeometry.js');
+    // Build predicted projections on first use. Other modes can use presets.
+    if (!projected && preset) {
         const shape = blazed ? `${blaze}-${antiblaze}` : aspect;
         geometry = await (await readAsset(`data/${optic}-${shape}.json`)).json();
         table = Float32Array.from(geometry.table);
-    } else if (blazed) {
+    } else if (!projected && blazed) {
         const {blazeGeometry} = await import('./gratingGeometry.js');
-        geometry = blazeGeometry(sizes, blaze, antiblaze);
+        geometry = blazeGeometry(sizes, blaze, antiblaze, symmetric);
         table = geometry.table;
-    } else {
+    } else if (!projected) {
         const {landTable} = await import('./gratingGeometry.js');
         table = landTable(sizes, optic, aspect);
     }
-    if (stacked) geometry = stackPlan(cfg);
+    const tables = new Map();
+    if (stacked) {
+        geometry = stackPlan(cfg);
+        if (table) tables.set(sizes.stack, table);
+    } else if (select && !projected) {
+        // A laminar groove is one patterned slab on its own substrate.
+        // Keep the ordinary grating reference plane at the ridge surface.
+        const plan = new Uint32Array([0,1,0,1]);
+        new Float32Array(plan.buffer)[0] = 10*cfg.depth;
+        geometry = {plan};
+    }
     const media = stacked ? [cfg.substrate, cfg.bottom, cfg.top] : [cfg.substrate];
     const indices = await Promise.all(media.map(m => material(catalog, cfg.table, m)));
     const columns = Array.from(energies, energy => {
@@ -184,27 +218,37 @@ async function grating(catalog, cfg, energies) {
         const step = 2*pi*1e-7*density/k;
         return {k, chi, step};
     });
-    function allocate(count) {
+    function allocate(count, limit) {
         const solver = {laminar, blazed:blazeProfile, mlGrating:stack}[optic];
-        const {pack, ...job} = solver(count, cfg, catalog.gratings, geometry, table);
+        const profile = projected ? build.reducedSizes(sizes,limit,blazed) : sizes;
+        if (limit && !tables.has(limit)) {
+            if (blazed) tables.set(limit, build.blazeGeometry(profile,blaze,antiblaze));
+            else tables.set(limit, projected ? build.landTable(profile,optic,aspect) :
+                build.landTable({stack:limit},'mlGrating',aspect));
+        }
+        const shape = blazed && limit ? tables.get(limit) : geometry;
+        const activeTable = !limit ? table : blazed ? shape.table : tables.get(limit);
+        const {pack, ...job} = limit && !projected ?
+            stack(count, cfg, {stack:limit}, shape, activeTable) :
+            solver(count, cfg, profile, shape, activeTable);
         function write(j, {k, chi, step}, angle) {
             const z = Math.sin(angle*pi/180), t = Math.cos(angle*pi/180);
             const shift = order*step;
             const beta = Math.sqrt(Math.max(0, z*z - shift*(2*t + shift)));
             // Positive orders use the mirrored reduced basis. Evanescent
             // exits have zero flux and never divide by beta at the cutoff.
-            const signed = !stacked && order > 0 ? -step : step;
+            const signed = !stacked && (projected || !limit) && order > 0 ? -step : step;
             pack(j, z, t, signed, k, chi, beta);
             if (!beta || (aspect === 1 && order !== 0)) return [0, 0];
             let phase = pi*aspect*order;
-            if (blazed) phase = pi*(geometry.height*(z+beta) - geometry.a*shift)/step;
+            if (blazed) phase = pi*(shape.height*(z+beta) - shape.a*shift)/step;
             if (transmit) phase -= k*z*(geometry.height+geometry.relief+10*cfg.base);
             else if (stacked) phase -= k*geometry.height*(z+beta);
             return scale([Math.cos(phase), Math.sin(phase)], Math.sqrt(beta/z));
         }
         return {write, ...job, groups:count};
     }
-    return {columns, allocate};
+    return {columns, allocate, select};
 }
 
 function matrix(n) {
@@ -214,9 +258,11 @@ function matrix(n) {
     return {n, first_pol:0, pol_count:2, workgroup_size_x:64};
 }
 
-function laminar(count, cfg, {physical, auxiliary, truncation}, geometry, table) {
+function laminar(count, cfg, {physical, auxiliary, truncation, opposite}, geometry, table) {
     const n = physical + auxiliary, modes = 2*truncation+1;
-    const workspace = 6*n*n + physical + auxiliary**2 + 16 + Math.max(8*n, modes);
+    const full = 6*n*n + physical + auxiliary**2 + 16 + Math.max(8*n, modes);
+    const compact = 8*full+12 > 16384;
+    const workspace = compact ? full-3*n*n : full;
     const rays = floats(count*24), b2 = floats(count*modes);
     const s = Math.abs(cfg.order);
     function pack(j, z, t, step, k, [chi]) {
@@ -226,8 +272,10 @@ function laminar(count, cfg, {physical, auxiliary, truncation}, geometry, table)
             b2[j*modes+m+truncation] = z*z - m*step*(2*t + m*step);
         }
     }
-    return {pack, kernel:'grating_reduced', inputs:[rays, table, b2], scratch:8,
-            constants:{...matrix(n), physical, modes, workspace, compact:false,
+    return {pack, kernel:'grating_reduced', inputs:[rays, table, b2],
+            scratch:compact ? 8*count*3*n*n : 8,
+            constants:{...matrix(n), physical, ...(opposite && {opposite}), modes, workspace, compact,
+                       ...(cfg.predict && {max_pole_doublings:8}),
                        // Full land is just the substrate at the ridge surface.
                        half_space:false, layer_count:cfg.aspect === 1 ? 0 : 1},
             layout:{stride:2*physical+1, s, p:s+physical, flag:2*physical, grating:true}};
@@ -239,7 +287,14 @@ function sinc(x) {
 
 function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
     const n = projected.length, packed = n*(2*n+1);
-    const workspace = 2*packed + 16*n + 16;
+    const temp = 16*n + 16;
+    // Keep pivot rows local. Spill the previous iterate first, then the
+    // active triangle if necessary, reserving room for two status words.
+    const capacity = (16384-32)/8;
+    const compact = temp+2*packed > capacity;
+    const spill = temp+packed > capacity;
+    const local = spill ? 0 : compact ? 1 : 2;
+    const workspace = temp+local*packed;
     const media = floats(6*count), diagonal = floats(2*n*count), weights = floats(4*n*count);
     const sums = new Float64Array(4*n);
     function pack(j, z, t, step, k, [chi], beta) {
@@ -256,14 +311,19 @@ function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
             const order = exit ? Math.abs(cfg.order) : 0;
             const turns = height*(exit ? beta : z)/Math.abs(step);
             const base = exit ? 2*n : 0;
-            for (let row = 0; row < basis.length; ++row) {
-                const m = row - sizes.truncation;
+            for (let row = 0; row < (basis ? basis.length : n); ++row) {
+                const m = basis ? row - sizes.truncation : projected[row];
                 const q = Math.sign(step)*(exit ? -order-m : m);
                 const back = sinc(turns - a*q);
                 const front = sinc(turns + (1-a)*q)*(q%2 ? -1 : 1);
                 const f = a*back+(1-a)*front, slope = height*(front-back);
                 const v = (exit ? beta : -z)*f - (t-order*step)*slope;
                 const x = exit ? v/(2*beta) : f, y = exit ? f/(2*beta) : v;
+                if (!basis) {
+                    sums[base+2*row] = x;
+                    sums[base+2*row+1] = y;
+                    continue;
+                }
                 for (let i = 0; i < n; ++i) {
                     sums[base+2*i] += x*basis[row][i];
                     sums[base+2*i+1] += y*basis[row][i];
@@ -273,8 +333,9 @@ function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
         weights.set(sums, 4*n*j);
     }
     return {pack, kernel:'grating_blazed', inputs:[media, table, diagonal, weights],
-            scratch:16*n*n*count, constants:{...matrix(n), workspace, compact:false,
-                                             coated:false, orders:1},
+            scratch:8*(2*n*n+(2-local)*packed)*count,
+            constants:{...matrix(n), workspace, compact, ...(spill && {spill_matrix:true}),
+                       coated:false, orders:1},
             layout:{stride:4, s:0, p:1, flag:2, grating:true}};
 }
 
@@ -300,7 +361,8 @@ export function wave(waves, index, z, t, shift) {
 }
 
 function stack(count, cfg, {stack:center}, {plan}, table) {
-    const n = 2*center+1, workspace = 6*n*n+3*n;
+    const n = 2*center+1, local = 6*n*n+3*n;
+    const workspace = 8*local+8 <= 16384 ? local : 1;
     const params = floats(4*count), waves = floats(4*n*count);
     const transmit = cfg.geometry === 'transmitted', stride = transmit ? 2*n : n;
     const media = floats(8*count), boundary = floats(4*stride*count);
@@ -324,7 +386,8 @@ function stack(count, cfg, {stack:center}, {plan}, table) {
     }
     const s = center+cfg.order;
     return {pack, kernel:'grating_multilayer', inputs:[params, waves, boundary, table, media, plan],
-            scratch:(transmit ? 40 : 32)*n*n*count, constants:{...matrix(n), center, transmit,
+            scratch:8*((transmit ? 5 : 4)*n*n+(workspace === 1 ? local : 0))*count,
+            constants:{...matrix(n), center, transmit,
                 track_exit:transmit, workspace, spill:true},
             layout:{stride:2*n+1, s, p:n+s, flag:2*n, grating:true, transmit}};
 }

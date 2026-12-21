@@ -28,13 +28,30 @@ _MAX_SIGN_STEPS = 20
 
 @lru_cache(maxsize=16)
 def _geometry(solver, truncation, blaze, antiblaze):
-    from .grating_reduced import _projection, _SIZES
-
     front, back = np.tan([blaze, antiblaze])
     a = front/(front+back)  # horizontal fraction of the antiblaze
     height = a*back  # groove depth / period
-    mask, _, basis = _projection(solver, truncation, a)
     modes = np.arange(-truncation, truncation+1)
+    if solver == 'symmetric':
+        # Experimental full C-method. Sweep 0, -1, +1, -2, +2, ...
+        p = modes[np.argsort(abs(modes), kind='stable')][::-1]
+        basis = np.eye(len(p))[:, p+truncation]
+        mask = a*np.sinc(a*(p[:, None]-p))
+    else:
+        mask, basis, p = _reduced_basis(solver, truncation, a, modes)
+    eye = np.eye(len(mask))
+    slope = front*eye - (front+back)*mask
+    c = np.linalg.inv(eye + slope @ slope)
+    b = c @ slope
+    # Compute I-C as B times the slope to preserve grazing-angle precision.
+    coeffs = np.stack((c, b, b @ slope, slope)), p
+    return a, height, basis, coeffs
+
+
+def _reduced_basis(solver, truncation, a, modes):
+    from .grating_reduced import _projection, _SIZES
+
+    mask, _, basis = _projection(solver, truncation, a)
     # Center the antiblaze so that the slope and all projections are real.
     # For the unprojected mask F, F[j-p]/(j-p) at j != p is proportional to
     # the profile height coefficient h[j-p], as in the first-order modes
@@ -55,13 +72,7 @@ def _geometry(solver, truncation, blaze, antiblaze):
     basis = basis @ rotation
     mask = rotation.T @ mask @ rotation
     p = np.r_[-np.arange(count), p[order]][::-1]
-    eye = np.eye(len(mask))
-    slope = front*eye - (front+back)*mask
-    c = np.linalg.inv(eye + slope @ slope)
-    b = c @ slope
-    # Compute I-C as B times the slope to preserve grazing-angle precision.
-    coeffs = np.stack((c, b, b @ slope, slope)), p
-    return a, height, basis, coeffs
+    return mask, basis, p
 
 
 def _norm(m):
@@ -349,6 +360,8 @@ def solve_blazed(solver, truncation, angles, normal, tangent, step, contrast,
     elif hasattr(ucl, 'run_grating_blazed'):
         values, failed, _ = ucl.run_grating_blazed(
             *args, _ROTATION, _TRACE_TOLERANCE, _SIGN_TOLERANCE_FP32)
+    elif solver == 'symmetric':
+        raise NotImplementedError('Symmetric blazed bases require NumPy or WebGPU.')
     else:
         values, failed = _opencl(*args, ucl, groupSize)
     shift = -selected*step[:, None]
