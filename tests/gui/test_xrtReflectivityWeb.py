@@ -9,6 +9,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+from matplotlib.path import Path as MplPath
 import numpy as np
 
 from tests.gui import benchmark_diffraction as accuracy
@@ -1110,9 +1111,23 @@ assert.equal(job,null);
             self.assertIn(f'h = {height} nm', svg)
             self.assertNotIn('NaN', svg)
         self.assertIn('40 pairs', sketches['gratings'][2])
-        for diagram in sketches['gratings'][3:]:
+        for diagram, groove in zip(sketches['gratings'][3:], ('teal', 'blue')):
             # Front and side of five top layers in each of six columns, plus legend.
             self.assertEqual(diagram.count('fill="teal"'), 2*5*6+1)
+            # SVG paints the last overlapping face on top. Sample just to
+            # the right of each step, inside the projected sidewall.
+            svg = ElementTree.fromstring('<svg>' + diagram + '</svg>')
+            faces = [(MplPath([np.fromstring(p, sep=',') for p in path.get('d')[1:-1].split('L')]),
+                      path.get('fill')) for path in svg.findall('path') if path.get('fill') != 'none']
+
+            def visible(x, y):
+                return next(fill for face, fill in reversed(faces) if face.contains_point((x, y)))
+
+            for i in range(3):
+                self.assertEqual(visible(31 + 57*i, 74), 'teal')
+                self.assertEqual(visible(59.5 + 57*i, 74), groove)
+            # The exposed step above the groove and the outer end stay shaded.
+            self.assertEqual(visible(59.5, 49), visible(202, 74))
 
     def test_footer(self):
         html = (self.site / 'index.html').read_text(encoding='utf-8')
