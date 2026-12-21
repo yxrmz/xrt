@@ -76,15 +76,17 @@ def grating_tables(data):
         values, vectors = reduced._land_modes(stack, aspect)
         table = np.r_[land.ravel(), values, vectors.ravel()]
         write_json(data / f'etched-{aspect}.json', dict(table=table.tolist()))
+    blaze_params = (blaze._ROTATION.real, blaze._ROTATION.imag,
+                    blaze._TRACE_TOLERANCE, blaze._SIGN_TOLERANCE_FP32)
     for angle in angles:
         for back in set(backs + [90-angle]):
             a, height, basis, (blocks, p) = blaze._geometry(
                 solver, truncation, *np.deg2rad([angle, back]))
-            table = np.r_[blocks.ravel(), np.linalg.norm(blocks[0]), blaze._ROTATION.real,
-                          blaze._ROTATION.imag, blaze._TRACE_TOLERANCE, blaze._SIGN_TOLERANCE_FP32]
+            table = np.r_[blocks.ravel(), np.linalg.norm(blocks[0]), blaze_params]
             write_json(data / f'blazed-{angle}-{back}.json', dict(
                 a=a, height=height, basis=basis.tolist(), projected=p.tolist(), table=table.tolist()))
     return dict(aspects=aspects, angles=angles, backs=backs, stack=stack, truncation=truncation,
+                minRatio=reduced._MIN_RATIO, blazeParams=blaze_params,
                 physical=reduced._SIZES[solver][0], auxiliary=reduced._SIZES[solver][1])
 
 

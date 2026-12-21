@@ -138,11 +138,29 @@ async function crystal(catalog, cfg, energies) {
 }
 
 async function grating(catalog, cfg, energies) {
-    const {optic, order, density, aspect, blaze} = cfg;
+    const {optic, order, density, aspect, blaze, antiblaze} = cfg;
+    const sizes = catalog.gratings;
     const etched = optic === 'etched', blazed = optic === 'blazed';
-    const shape = blazed ? `${blaze}-${cfg.antiblaze}` : aspect;
-    const geometry = await (await readAsset(`data/${optic}-${shape}.json`)).json();
-    const table = Float32Array.from(geometry.table);
+    if (blazed && !(blaze > 0 && blaze < 90 && antiblaze > 0 && antiblaze < 90))
+        throw new RangeError('Blaze and antiblaze must each be greater than 0° and less than 90°.');
+    if (!blazed && !(aspect > 0 && aspect <= 1))
+        throw new RangeError('Land / period must be greater than 0 and at most 1.');
+    let geometry, table;
+    const preset = blazed ?
+        sizes.angles.includes(blaze) && (sizes.backs.includes(antiblaze) || antiblaze === 90-blaze) :
+        sizes.aspects.includes(aspect);
+    if (preset) {
+        const shape = blazed ? `${blaze}-${antiblaze}` : aspect;
+        geometry = await (await readAsset(`data/${optic}-${shape}.json`)).json();
+        table = Float32Array.from(geometry.table);
+    } else if (blazed) {
+        const {blazeGeometry} = await import('./gratingGeometry.js');
+        geometry = blazeGeometry(sizes, blaze, antiblaze);
+        table = geometry.table;
+    } else {
+        const {landTable} = await import('./gratingGeometry.js');
+        table = landTable(sizes, optic, aspect);
+    }
     const media = etched ? [cfg.substrate, cfg.bottom, cfg.top] : [cfg.substrate];
     const indices = await Promise.all(media.map(m => material(catalog, cfg.table, m)));
     const columns = Array.from(energies, energy => {
@@ -165,7 +183,7 @@ async function grating(catalog, cfg, energies) {
             // exits have zero flux and never divide by beta at the cutoff.
             const signed = !etched && order > 0 ? -step : step;
             pack(j, z, t, signed, k, chi, beta);
-            if (!beta) return [0, 0];
+            if (!beta || (aspect === 1 && order !== 0)) return [0, 0];
             let phase = pi*aspect*order;
             if (blazed) phase = pi*(geometry.height*(z+beta) - geometry.a*shift)/step;
             if (etched) phase -= k*10*(cfg.top.width+cfg.bottom.width)*cfg.pairs*(z+beta);
@@ -197,7 +215,8 @@ function laminar(count, cfg, {physical, auxiliary, truncation}, geometry, table)
     }
     return {pack, kernel:'grating_reduced', inputs:[rays, table, b2], scratch:8,
             constants:{...matrix(n), physical, modes, workspace, compact:false,
-                       half_space:false, layer_count:1},
+                       // Full land is just the substrate at the ridge surface.
+                       half_space:false, layer_count:cfg.aspect === 1 ? 0 : 1},
             layout:{stride:2*physical+1, s, p:s+physical, flag:2*physical, grating:true}};
 }
 
