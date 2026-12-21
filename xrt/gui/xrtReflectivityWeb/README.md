@@ -123,9 +123,18 @@ image for a numerical value.
 
 Scroll over the field to zoom around the pointer or drag a rectangle to
 select a region. Drag straight up or down to select just a depth band.
-For a laterally uniform field, every selection is a depth band. The
-solver recalculates the selected region with the configured sample count.
-Moving either probe slider keeps the zoom. Double-click the field or
+For a laterally uniform field, every selection is a depth band.
+
+**Shift-drag** to pan. On a touchscreen, drag with one finger to pan and
+pinch with two fingers to zoom. Drag up to follow a multilayer deeper
+into the stack. Drag down to see more vacuum above a grating or zone plate.
+Panning can move beyond the initial depth range even at the original zoom.
+Crystal fields stay within the two faces. Lateral motion stays within
+the chosen number of periods or lattice spacings.
+
+The solver recalculates the visible region as you drag, keeping the
+configured sample count. Moving either probe slider keeps the view.
+Double-click the field or
 choose **Reset zoom** to restore the original view. To set exact depth
 limits, enter two comma-separated values under **Settings**.
 

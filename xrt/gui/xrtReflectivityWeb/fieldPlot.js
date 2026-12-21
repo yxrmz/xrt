@@ -18,8 +18,9 @@ export function fieldPlot(ui,request) {
     const raster = document.createElement('canvas');
     let field, bounds, min, max, palette;
 
-    function paint(data) {
+    function paint(data,latest=true) {
         field = data;
+        if (!view && latest) home = null;
         const {values,z,kind} = data;
         min = 0;
         max = -Infinity;
@@ -30,8 +31,8 @@ export function fieldPlot(ui,request) {
         if (kind==='Phase') { min = -Math.PI; max = Math.PI; }
         if (max<=min) max = min+1;
         palette = colors({colormap:ui('fieldColors').value});
-        raster.width = values.length/z.length;
-        raster.height = z.length;
+        if (raster.width!==values.length/z.length) raster.width = values.length/z.length;
+        if (raster.height!==z.length) raster.height = z.length;
         const tile = raster.getContext('2d');
         const pixels = tile.createImageData(raster.width,raster.height);
         const rgba = new Uint32Array(pixels.data.buffer), lut = new Uint32Array(palette.buffer);
@@ -39,8 +40,8 @@ export function fieldPlot(ui,request) {
             rgba[i] = lut[Math.max(0,Math.min(255,Math.round(255*(values[i]-min)/(max-min))))];
         tile.putImageData(pixels,0,0);
         canvas.setAttribute('aria-label',`${data.label} by depth in nm, ranging from ${pretty(min)} to ${pretty(max)}`);
-        ui('fieldValue').textContent = '';
         draw();
+        inspect(hover);
     }
     function drawMaterials(xp,yp,strip) {
         const {lo,hi,xRange:[x0,x1],regions} = field;
@@ -89,9 +90,11 @@ export function fieldPlot(ui,request) {
         if (!w || !h || !field) return;
         const {lo,hi,edges,width,periods=1,label,xRange:[x0,x1]} = field;
         const ratio = window.devicePixelRatio || 1;
-        canvas.width = Math.round(w*ratio);
-        canvas.height = Math.round(h*ratio);
+        // Keep the backing stores allocated across successive pan frames.
+        if (canvas.width!==Math.round(w*ratio)) canvas.width = Math.round(w*ratio);
+        if (canvas.height!==Math.round(h*ratio)) canvas.height = Math.round(h*ratio);
         ctx.setTransform(ratio,0,0,ratio,0,0);
+        ctx.clearRect(0,0,w,h);
         ctx.font = '12px "Segoe UI", sans-serif';
         ctx.fillStyle = '#476072';
         const interfaces = ui('fieldEdges').checked && Boolean(field.regions);
@@ -161,10 +164,13 @@ export function fieldPlot(ui,request) {
             right+31,top+(bottom-top)*j/4+4,w-right-31);
     }
     const reset = ui('fieldReset'), selection = ui('fieldSelection'), depth = ui('fieldDepth');
-    let home, view, drag;
+    let home, view, drag, hover, pan;
+    const pointers = new Map();
     function clear(keepDepth=false) {
         if (home && !keepDepth) depth.value = home.input;
-        home = view = drag = null;
+        home = view = drag = pan = hover = null;
+        pointers.clear();
+        canvas.style.cursor = '';
         selection.hidden = reset.disabled = true;
     }
     function restore() {
@@ -174,26 +180,29 @@ export function fieldPlot(ui,request) {
     }
     reset.onclick = canvas.ondblclick = restore;
     function current() {
-        return view ?? {limits:[field.lo,field.hi],xRange:field.xRange};
+        return view ?? home ?? {limits:[field.lo,field.hi],xRange:field.xRange};
     }
     function zoom(limits,xRange) {
+        const same = other => limits.every((v,i) => v===other.limits[i]) &&
+            xRange.every((v,i) => v===other.xRange[i]);
+        if (same(current())) return;
         home ??= {...current(),input:depth.value};
-        const full = ([a,b],[lo,hi]) => a===lo && b===hi;
-        if (full(limits,home.limits) && full(xRange,home.xRange)) return restore();
-        view = {limits,xRange};
-        depth.value = limits.map(z => +z.toPrecision(12)).join(', ');
-        reset.disabled = false;
+        // A drag can cross the initial view without ending the gesture.
+        view = same(home) ? null : {limits,xRange};
+        depth.value = view ? limits.map(z => +z.toPrecision(12)).join(', ') : home.input;
+        reset.disabled = !view;
         request();
     }
     function point(event) {
         // The material strip is part of the depth-only interaction area.
         const {ticks:left,right,top,bottom} = bounds;
         const x = (event.offsetX-left)/(right-left), y = (event.offsetY-top)/(bottom-top);
-        return {x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y)),
-                inside:x>=0 && x<1 && y>=0 && y<1};
+        return {x,y,inside:x>=0 && x<1 && y>=0 && y<1};
     }
-    function inspect({x,y,inside}) {
-        if (!inside) { ui('fieldValue').textContent = ''; return; }
+    function inspect(p) {
+        hover = p;
+        if (!p?.inside) { ui('fieldValue').textContent = ''; return; }
+        const {x,y} = p;
         const [x0,x1] = field.xRange;
         const row = Math.floor(y*raster.height), dx = Math.min(1,x1-x0)/raster.width;
         const col = Math.floor(x*(x1-x0)/dx);
@@ -206,36 +215,70 @@ export function fieldPlot(ui,request) {
             ' '+(field.xUnit ?? 'nm')+' · ' : '';
         ui('fieldValue').textContent = `${material}${position}z = ${coordinate(z,field.dz)} nm · ${v.toPrecision(6)}`;
     }
-    // Accumulate wheel events against the requested window even while the
-    // worker is still calculating an earlier frame.
+    // Keep the sample under the initial pointer (or pinch centre) under
+    // the moving pointer. Use requested bounds, even if rendering lags.
+    function navigate(origin,from,to,scale) {
+        const base = home ?? origin;
+        function move([a,b],[lo,hi],start,end,range) {
+            const span = b-a, full = hi-lo;
+            const size = span*scale>=full*(1-1e-12) ? full : Math.max(full*1e-7,span*scale);
+            if (size===span && start===end) return [a,b];
+            const left = a+(start-end)*span+end*(span-size);
+            if (range) {
+                if (size>=range[1]-range[0]) return range;
+                if (left<=range[0]) return [range[0],range[0]+size];
+                if (left+size>=range[1]) return [range[1]-size,range[1]];
+            }
+            return [left,left+size];
+        }
+        // Only crystals require a finite depth domain. Keep ordinary wheel
+        // zoom bounded until the user pans outside the initial view.
+        const within = origin.limits[0]>=base.limits[0] && origin.limits[1]<=base.limits[1];
+        const depthRange = !pan && within ? base.limits : field.depthRange;
+        zoom(move(origin.limits,base.limits,from.y,to.y,depthRange),
+             field.width ? move(origin.xRange,base.xRange,from.x,to.x,base.xRange) : origin.xRange);
+    }
     canvas.addEventListener('wheel',event => {
-        if (!bounds || drag || event.ctrlKey || !event.deltaY) return;
+        if (!bounds || drag || pan || event.ctrlKey || !event.deltaY) return;
         const p = point(event);
         if (!p.inside) return;
         event.preventDefault();
         const delta = event.deltaY*(event.deltaMode===1 ? 16 : event.deltaMode===2 ? 300 : 1);
         const scale = Math.exp(Math.max(-1,Math.min(1,delta*.003)));
-        const window = current(), base = home ?? window;
-        function resize([a,b],[lo,hi],anchor) {
-            const size = Math.max((hi-lo)*1e-7,(b-a)*scale);
-            if (size>=(hi-lo)*(1-1e-12)) return [lo,hi];
-            const start = Math.max(lo,Math.min(hi-size,a+anchor*((b-a)-size)));
-            return [start,Math.min(hi,start+size)];
-        }
-        if (!home && scale>=1) return;
-        zoom(resize(window.limits,base.limits,p.y),
-             field.width ? resize(window.xRange,base.xRange,p.x) : window.xRange);
+        navigate(current(),p,p,scale);
     },{passive:false});
+    function gesture() {
+        const [a,b] = pointers.values();
+        if (!b) return {...a,distance:1};
+        const {ticks,right,top,bottom} = bounds;
+        const distance = Math.hypot((a.x-b.x)*(right-ticks),(a.y-b.y)*(bottom-top));
+        return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(1,distance)};
+    }
+    // Re-anchor when a finger joins or leaves, so a pinch can continue
+    // directly into a one-finger pan without jumping.
+    function anchor() {
+        pan = pointers.size ? {origin:current(),from:gesture()} : null;
+        canvas.style.cursor = pan ? 'grabbing' : '';
+    }
     canvas.onpointerdown = event => {
-        if (!bounds || !event.isPrimary || event.button!==0) return;
+        const touch = event.pointerType==='touch';
+        if (!bounds || event.button!==0 || drag) return;
+        if (pan) {
+            if (!touch || event.isPrimary || pointers.size>=2) return;
+        } else if (!event.isPrimary) return;
         const p = point(event);
         if (!p.inside) return;
         inspect(p);
-        drag = {...p,id:event.pointerId};
+        if (touch || event.shiftKey) {
+            pointers.set(event.pointerId,p);
+            anchor();
+        } else drag = {...p,id:event.pointerId};
         canvas.setPointerCapture(event.pointerId);
     };
     function rectangle(p) {
         const {ticks:left,right,top,bottom} = bounds;
+        p.x = Math.max(0,Math.min(1,p.x));
+        p.y = Math.max(0,Math.min(1,p.y));
         const horizontal = field.width && Math.abs(p.x-drag.x)*(right-left)>=5;
         const vertical = Math.abs(p.y-drag.y)*(bottom-top)>=5;
         const x = horizontal ? [Math.min(p.x,drag.x),Math.max(p.x,drag.x)] : [0,1];
@@ -245,13 +288,26 @@ export function fieldPlot(ui,request) {
             width:(x[1]-x[0])*(right-left)+'px',height:(y[1]-y[0])*(bottom-top)+'px'});
         return {x,y};
     }
-    canvas.onpointermove = event => {
+    function movePointer(event) {
         if (!bounds) return;
         const p = point(event);
+        if (pan) {
+            if (!pointers.has(event.pointerId)) return;
+            pointers.set(event.pointerId,p);
+            const to = gesture();
+            navigate(pan.origin,pan.from,to,pan.from.distance/to.distance);
+        } else if (drag?.id===event.pointerId) rectangle(p);
+        else canvas.style.cursor = event.shiftKey ? 'grab' : '';
         inspect(p);
-        if (drag?.id===event.pointerId) rectangle(p);
-    };
+    }
+    canvas.onpointermove = movePointer;
     canvas.onpointerup = event => {
+        if (pointers.has(event.pointerId)) {
+            movePointer(event);
+            pointers.delete(event.pointerId);
+            anchor();
+            return;
+        }
         if (drag?.id!==event.pointerId) return;
         const {x,y} = rectangle(point(event));
         drag = null;
@@ -264,13 +320,16 @@ export function fieldPlot(ui,request) {
         }
         zoom(crop(window.limits,base.limits,y),crop(window.xRange,base.xRange,x));
     };
-    canvas.onlostpointercapture = () => {
-        drag = null;
-        selection.hidden = true;
+    canvas.onpointercancel = canvas.onlostpointercapture = event => {
+        if (pointers.delete(event.pointerId)) anchor();
+        if (drag?.id===event.pointerId) {
+            drag = null;
+            selection.hidden = true;
+        }
     };
-    canvas.onpointerleave = () => { ui('fieldValue').textContent = ''; };
+    canvas.onpointerleave = () => inspect(null);
     new ResizeObserver(draw).observe(canvas);
-    ui('fieldColors').onchange = () => { if (field) paint(field); };
+    ui('fieldColors').onchange = () => { if (field) paint(field,false); };
     ui('fieldEdges').onchange = draw;
     return {paint,clear,get view() { return view; }};
 }

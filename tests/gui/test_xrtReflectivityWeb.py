@@ -823,6 +823,7 @@ for (const cfg of CONFIGS) {
         assert.deepEqual(f.xRange,[0,2]);
         if (cfg.crystal) {
             assert.equal(f.xUnit,'x/d');
+            assert.deepEqual(f.depthRange,[0,f.hi]);
             assert.equal(f.width,2);
             const second = await fieldMap(cat,cfg,x,{...settings,tm,xRange:[1,2]});
             assert.deepEqual(second.values,f.values);
@@ -883,6 +884,20 @@ for (const cfg of [crystal,laminar,plate]) {
 }
 const thin = await fieldMap(cat,{...plate,height:5,base:0},90,settings);
 assert.deepEqual([thin.lo,thin.hi],[-10,15]);
+// Pan the entire sample grid above the profile and then below it. Check
+// the same physical rows in a taller reference view at the same pitch.
+for (const cfg of [laminar,plate]) {
+    const angle = cfg.zone ? 90 : 2;
+    const height = cfg.zone ? cfg.height+cfg.base : cfg.depth;
+    for (const [lo,role] of [[-20,'vacuum'],[height+10,cfg.zone?'vacuum':'substrate']]) {
+        const options = {...settings,tm:false,xRange:[.75,1.25]};
+        const pan = await fieldMap(cat,cfg,angle,{...options,limits:[lo,lo+10]});
+        const ref = await fieldMap(cat,cfg,angle,{...options,samples:128,limits:[lo-5,lo+15]});
+        assert.equal(regionAt(pan,lo+5)[1],role);
+        assert.equal(pan.values.length,64*256);
+        assert.ok(pan.values.every((v,i)=>Math.abs(v-ref.values[32*256+i])<1e-7));
+    }
+}
 const reflected = await fieldMap(cat,{...plate,height:5,base:null,geometry:'reflected'},90,settings);
 assert.deepEqual([reflected.lo,reflected.hi],[-5,10]);
 for (const kind of ['Intensity','Phase','Absorption','Normal flux']) {
@@ -938,6 +953,120 @@ console.log(JSON.stringify(values));
             [1.001030607787, .7096585662078, .9611650468966],
             [1.001021069233, .7098399315864, .9616382194466],
         ], rtol=1e-8, atol=2e-10)
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for field navigation')
+    def test_field_navigation(self):
+        script = """
+import assert from 'node:assert/strict';
+import {fieldPanel} from './fieldPanel.js';
+// Run the real handlers with a delayed worker and a canvas that records
+// the plotted rectangle. No browser or GPU is needed for gesture tests.
+let rect, worker, job;
+const ctx = new Proxy({
+    rect(...args) { rect = args; },
+    createImageData(w,h) { return {data:new Uint8ClampedArray(4*w*h)}; }
+},{get:(obj,key)=>obj[key] ?? (()=>{})});
+globalThis.window = {devicePixelRatio:1};
+globalThis.document = {createElement:()=>({getContext:()=>ctx})};
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.Option = class {};
+globalThis.Worker = class {
+    constructor() { worker = this; }
+    postMessage(data) { assert.ok(!job); job = data; }
+};
+const controls = {}, ui = key => controls[key] ??= {style:{},parentElement:{},add(){}};
+const canvas = Object.assign(ui('fieldCanvas'),{
+    clientWidth:800,clientHeight:350,getContext:()=>ctx,setAttribute(){},setPointerCapture(){},
+    addEventListener(key,handler) { this['on'+key] = handler; }
+});
+ui('fieldDepth').value = 'auto';
+ui('fieldSamples').value = 64;
+ui('fieldSelection').hidden = ui('showField').checked = ui('plot').hidden = true;
+const panel = fieldPanel(ui);
+function finish(width=0,depthRange) {
+    const {limits,xRange=[0,width ? 2 : 1],samples,mapAngle} = job.options;
+    const [lo,hi] = limits ?? [0,100];
+    assert.equal(samples,64);
+    assert.equal(mapAngle,2);
+    job = null;
+    const dz = (hi-lo)/samples, z = Array.from({length:samples},(_,i)=>lo+(i+.5)*dz);
+    worker.onmessage({data:{lo,hi,dz,z,width,xRange,depthRange,edges:[],values:z,position:String(lo)}});
+}
+const event = (x,y,id=0) => ({button:0,pointerId:id,pointerType:id?'touch':'mouse',isPrimary:id!==2,
+    offsetX:rect[0]+x*rect[2],offsetY:rect[1]+y*rect[3]});
+const wheel = scale => canvas.onwheel({...event(.5,.5),deltaY:Math.log(scale)/.003,preventDefault(){}});
+panel.set({axis:'map'},{selection:{angle:2,energy:1000}});
+finish();
+canvas.onpointerdown(event(.5,0));
+canvas.onpointerup(event(.5,.2));
+assert.deepEqual(job.options.limits,[0,20]);
+finish();
+canvas.onpointerdown({...event(.5,.75),shiftKey:true});
+canvas.onpointermove(event(.25,.5));
+assert.deepEqual(job.options.limits,[5,25]);
+canvas.onpointermove(event(.25,.4));
+canvas.onpointermove(event(.25,.25));
+finish();
+assert.equal(ui('fieldPosition').textContent,'5'); // visible before pointerup
+assert.deepEqual(job.options.limits,[10,30]);
+canvas.onpointerup(event(.25,.25));
+finish();
+assert.equal(job,null);
+assert.equal(ui('fieldSelection').hidden,true);
+ui('fieldReset').onclick();
+assert.equal(ui('fieldDepth').value,'auto');
+finish(2);
+// Move through the original view in a single drag, then wheel-zoom
+// around a point outside the automatic depth range.
+canvas.onpointerdown({...event(.5,.25),shiftKey:true});
+canvas.onpointermove(event(.5,0));
+finish(2);
+canvas.onpointermove(event(.5,.25));
+assert.equal(job.options.limits,null);
+finish(2);
+canvas.onpointerup(event(.5,1));
+assert.deepEqual(job.options.limits,[-75,25]);
+wheel(.5);
+finish(2);
+assert.deepEqual(job.options.limits,[-50,0]);
+finish(2);
+ui('fieldReset').onclick();
+finish(2);
+canvas.onpointerdown(event(.25,.25,1));
+canvas.onpointermove(event(.25,.75,1));
+assert.deepEqual(job.options.limits,[-50,50]);
+finish(2);
+canvas.onpointerdown(event(.75,.75,2));
+canvas.onpointermove(event(0,.75,1));
+canvas.onpointermove(event(1,.75,2));
+finish(2);
+assert.deepEqual(job.options.xRange,[.5,1.5]);
+assert.deepEqual(job.options.limits,[-12.5,37.5]);
+finish(2);
+canvas.onpointerup(event(1,.75,2));
+canvas.onlostpointercapture({pointerId:2});
+canvas.onpointermove(event(.75,.25,1));
+assert.deepEqual(job.options.xRange,[0,1]);
+assert.deepEqual(job.options.limits,[12.5,62.5]);
+canvas.onpointercancel({pointerId:1});
+finish(2);
+canvas.ondblclick();
+finish(2,[0,100]);
+wheel(.5);
+assert.deepEqual(job.options.limits,[25,75]);
+finish(2,[0,100]);
+canvas.onpointerdown({...event(.5,.5),shiftKey:true});
+canvas.onpointermove(event(.5,-1));
+assert.deepEqual(job.options.limits,[50,100]);
+canvas.onpointerup(event(.5,2));
+finish(2,[0,100]);
+assert.deepEqual(job.options.limits,[0,50]);
+finish(2,[0,100]);
+assert.equal(job,null);
+"""
+        result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
+                                input=script, capture_output=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the optical sketches')
     def test_sketches(self):
