@@ -74,6 +74,11 @@ label > :is(input[type=number],input[type=text],select) { display:block; margin-
 .chart { display:flex; flex-direction:column; }
 .scan-title, .chart-title, .hints, footer { justify-content:space-between; gap:12px; }
 .chart-title h2 { font-size:22px; }
+.chart-title, .chart-actions { flex-wrap:wrap; }
+.chart-actions, .field-toggle { display:flex; align-items:center; gap:9px; }
+.field-toggle { height:36px; padding:0 10px; cursor:pointer; border:1px solid #a5ccc9; border-radius:7px; font-size:13px; }
+.field-toggle:hover, .field-toggle:has(:checked) { background:#e7f5f4; border-color:var(--accent); }
+.field-toggle input { margin:0; accent-color:var(--accent); width:15px; height:15px; }
 #subtitle, output, footer { font-size:13px; color:var(--muted); }
 #subtitle { margin-top:3px; }
 .tools { gap:18px; margin:20px 0 6px; min-height:24px; }
@@ -132,7 +137,13 @@ canvas { position:absolute; width:100%; height:100%; cursor:crosshair; touch-act
 #position { font-variant-numeric:tabular-nums; }
 .field-toggle, #fixedValue, #fieldTime { color:var(--accent); }
 #fixedValue { margin-left:auto; }
-.chart:has(#fieldPanel:not([hidden])) .plot { min-height:clamp(190px,24vh,310px); }
+.chart:has(#fieldPanel:not([hidden])):has(#plot:not([hidden])) .plot { min-height:clamp(190px,24vh,310px); }
+.chart:has(#fieldPanel:not([hidden])):has(#map:not([hidden],.surface)) .plot { min-height:clamp(270px,31vh,400px); }
+#mapProbeHint { color:var(--muted); font-size:12px; margin-right:auto; }
+.chart:has(#map:not([hidden])) #fieldPosition:not(:empty)::before {
+    content:""; display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 7px 0 2px;
+    background:var(--accent); border:2px solid white; box-shadow:0 0 0 1.5px #102939;
+}
 .plot:has(#fixedSlider:not([hidden])) { margin-right:28px; }
 #fixedSlider, #probe, #fieldPanel input[type=checkbox] { accent-color:var(--accent); cursor:pointer; margin:0; }
 #fixedSlider { position:absolute; right:-25px; top:8px; height:calc(100% - 54px); writing-mode:vertical-lr; direction:rtl; }
@@ -154,6 +165,7 @@ canvas { position:absolute; width:100%; height:100%; cursor:crosshair; touch-act
 #fieldError { position:absolute; inset:0; display:grid; place-items:center; background:white; color:#a6361d; text-align:center; }
 @media(max-width:640px) {
     .field-tools h2 { width:100%; }
+    #mapProbeHint { width:100%; }
     .field-tools > select, .field-tools button { padding:0 3px; font-size:12px; }
     #fieldOptions { grid-template-columns:1fr 1fr; }
     #fixedValue { margin-left:0; }
@@ -216,6 +228,8 @@ footer nav { flex-wrap:wrap; gap:10px 24px; }
 }
 @media(max-width:540px) {
     .chart-title, .tools { flex-wrap:wrap; gap:10px; }
+    .chart-actions .segments label { padding-inline:8px; }
+    .field-toggle { padding-inline:7px; gap:6px; }
     .chart-title h2 { font-size:20px; }
     .settings { grid-template-columns:1fr 1fr; }
     .settings:has(#curveSettings[hidden]) { grid-template-columns:repeat(2,1fr); }

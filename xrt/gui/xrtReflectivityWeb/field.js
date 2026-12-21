@@ -2,6 +2,7 @@
 // raycing field_map, the propagated pair is (Ey, -Z0 Hx) or (Z0 Hy, Ex).
 import {material, multiply as mul, divide, root, exponential} from './materials.js';
 import {susceptibility} from './diffraction.js';
+import {formatSample} from './plot.js';
 
 const pi = Math.PI, one = [1,0], zero = [0,0];
 const plus = ([a,b],[x,y]) => [a+x,b+y];
@@ -121,10 +122,13 @@ export async function fieldMap(catalog,cfg,x,options) {
     const {samples,kind,tm} = options;
     if (!(Number.isInteger(samples) && samples>=32 && samples<=4096))
         throw new Error('Use 32–4096 depth samples.');
-    const energy = axis==='energy' ? x : axis==='energyOffset' ? fixed+x :
+    const energy = axis==='energy' || axis==='map' ? x : axis==='energyOffset' ? fixed+x :
         axis==='wavelength' ? catalog.ch/(10*x) : fixed;
-    const degrees = axis==='radius' || cfg.whole ? 90 :
+    // Crystal map rows are offsets in µrad. crystalField passes them to
+    // the same energy-dependent Bragg geometry used by the intensity map.
+    const degrees = axis==='map' ? options.mapAngle : axis==='radius' || cfg.whole ? 90 :
         axis==='angle' || axis==='grazing' ? x : fixed;
+    if (axis==='map' && !Number.isFinite(degrees)) throw new Error('Select a point on the energy–angle map.');
     const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar};
     if (cfg.order==null) probe.periods = 1;
     if (probe.xRange) {
@@ -152,5 +156,9 @@ export async function fieldMap(catalog,cfg,x,options) {
     const mean = cfg.crystal && !field.width;
     const label = mean ? 'Mean '+quantityLabel[kind].toLowerCase() : quantityLabel[kind];
     const grazing = field.grazing ?? degrees;
-    return {...field,label,kind,position:`${+energy.toPrecision(8)} eV · ${+grazing.toPrecision(8)}°`};
+    const dx = axis==='map' ? (cfg.stop-cfg.start)/(cfg.points-1) : 0;
+    const dy = axis==='map' ? (cfg.angleStop-cfg.angleStart)/(cfg.rows-1) : 0;
+    const offset = cfg.crystal && axis==='map' ? ` · Δθ ${formatSample(degrees,dy)} µrad` : '';
+    const position = `${formatSample(energy,dx)} eV${offset} · ${formatSample(grazing,cfg.crystal ? 0 : dy)}°`;
+    return {...field,label,kind,position};
 }

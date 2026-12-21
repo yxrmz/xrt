@@ -1,10 +1,8 @@
 import {colors, defaultMap, names} from './palette.js';
 import {home, cameraFor, drawGrid, drawSoftware} from './surface.js';
-import {channels, superscript, tickStep} from './plot.js';
+import {channels, formatSample as format, superscript, tickStep} from './plot.js';
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
-const format = (n,step) => String(+n.toPrecision(Math.min(15,
-    Math.max(7,2+Math.ceil(Math.log10(Math.abs(n)/step))))));
 
 function limits({x,y}) {
     return {start:x[0],stop:x.at(-1),angleStart:y[0],angleStop:y.at(-1)};
@@ -34,7 +32,7 @@ export function previewAxis(values,a,b) {
 
 // Only the axes, color key and crosshair live on the 2D overlay. The
 // transferred canvas is presented by the worker without copying pixels.
-export function heatmap(ui, worker, refine) {
+export function heatmap(ui, worker, refine, onProbe) {
     const canvas = ui('axes'), ctx = canvas.getContext('2d');
     const gpu = ui('gpuMap'), cpu = ui('cpuMap');
     if (gpu.transferControlToOffscreen) {
@@ -42,7 +40,7 @@ export function heatmap(ui, worker, refine) {
         worker.postMessage({canvas: surface}, [surface]);
     }
     let scan, view, image, bounds, zoom, cursor, drag, sample, pickTimer;
-    let original, target, hover;
+    let original, target, hover, selection;
     let surface = false, camera = home(), heights, frameRequest;
     const pointers = new Map();
     const flatLabel = canvas.getAttribute('aria-label');
@@ -57,6 +55,7 @@ export function heatmap(ui, worker, refine) {
         ui('map').classList.toggle('surface', surface);
         ui('grid').hidden = ui('cameraTools').hidden = !surface;
         ui('readout').hidden = surface;
+        ui('mapProbeHint').textContent = surface ? 'Select a point in 2D' : 'Click a point above or use the arrow keys';
         canvas.setAttribute('aria-label', surface ?
             '3D surface. Drag or use arrow keys to rotate. Use plus and minus to zoom.' : flatLabel);
         const phase = quantity() === 'phase';
@@ -203,6 +202,19 @@ export function heatmap(ui, worker, refine) {
         ctx.restore();
         colorBar(w, right, top, bottom);
         if (cursor) drawCursor(px, py, left, top, right, bottom);
+        if (selection && ui('showField').checked) {
+            const {col,row} = selectedCell();
+            if (col>=c0 && col<=c1 && row>=r0 && row<=r1) {
+                ctx.beginPath();
+                ctx.arc(px(col),py(row),6,0,2*Math.PI);
+                ctx.lineWidth = 5;
+                ctx.strokeStyle = '#102939';
+                ctx.stroke();
+                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = 'white';
+                ctx.stroke();
+            }
+        }
     }
     function colorBar(w, right, top, bottom) {
         const height = bottom - top;
@@ -245,6 +257,21 @@ export function heatmap(ui, worker, refine) {
         }
     }
 
+    // Hover inspects the intensity. Only an explicit selection moves the
+    // field probe. Store physical coordinates across grid refinements.
+    function selectedCell() {
+        const nearest = (axis,value) => Math.round((value-axis[0])/(axis.at(-1)-axis[0])*(axis.length-1));
+        return {col:nearest(scan.x,selection.energy),row:nearest(scan.y,selection.angle)};
+    }
+    function selectCell(col,row) {
+        selection = {energy:scan.x[col],angle:scan.y[row]};
+        onProbe(selection);
+    }
+    function inspectSelection() {
+        if (!selection || surface || drag || !ui('showField').checked) return;
+        const {col,row} = selectedCell();
+        if (col>=zoom.c0 && col<=zoom.c1 && row>=zoom.r0 && row<=zoom.r1) pick(col,row);
+    }
     function pick(col, row) {
         const index = row * scan.x.length + col;
         if (index === cursor?.index) { if (drag) draw(); return; }
@@ -366,26 +393,27 @@ export function heatmap(ui, worker, refine) {
         if (!e.isPrimary || e.button!==0) return;
         const point = inspect(e);
         if (!point) return;
-        drag = {...point,end:point};
+        drag = {...point,end:point,id:e.pointerId};
         canvas.setPointerCapture(e.pointerId);
     };
     canvas.onpointerup = e => {
         if (surface) { pointers.delete(e.pointerId); return; }
-        if (!drag) return;
+        if (drag?.id!==e.pointerId) return;
         inspect(e);
         const {u,v,end} = drag;
         drag = null;
-        if (Math.abs(u-end.u)*bounds.width>=5 && Math.abs(v-end.v)*bounds.height>=5) {
+        const dx = Math.abs(u-end.u)*bounds.width, dy = Math.abs(v-end.v)*bounds.height;
+        if (dx>=5 && dy>=5) {
             const from = target ?? limits(original);
             const x = t => Math.min(from.stop,from.start+fraction(t,scan.x.length)*(from.stop-from.start));
             const y = t => Math.min(from.angleStop,from.angleStart+fraction(t,scan.y.length)*(from.angleStop-from.angleStart));
             changeRange({start:x(Math.min(u,end.u)),stop:x(Math.max(u,end.u)),
                          angleStart:y(Math.min(v,end.v)),angleStop:y(Math.max(v,end.v))});
-        }
+        } else if (dx<5 && dy<5) selectCell(cursor.col,cursor.row);
         draw();
     };
     canvas.onlostpointercapture = e => pointers.delete(e.pointerId);
-    canvas.onpointerleave = () => { hover = null; };
+    canvas.onpointerleave = () => { hover = null; inspectSelection(); };
     canvas.onpointercancel = () => { pointers.clear(); drag = null; draw(); };
     canvas.ondblclick = () => surface ? resetCamera() : ui('unzoom').click();
     ui('unzoom').onclick = () => {
@@ -407,9 +435,12 @@ export function heatmap(ui, worker, refine) {
         if (!scan || !e.key.startsWith('Arrow')) return;
         e.preventDefault();
         const {c0, c1, r0, r1} = zoom;
-        const col = cursor?.col ?? c0, row = cursor?.row ?? r0;
+        const source = selection && ui('showField').checked ? selectedCell() : cursor;
+        const col = source?.col ?? c0, row = source?.row ?? r0;
         pick(clamp(col + (e.key === 'ArrowRight') - (e.key === 'ArrowLeft'), c0, c1),
              clamp(row + (e.key === 'ArrowUp') - (e.key === 'ArrowDown'), r0, r1));
+        selectCell(cursor.col,cursor.row);
+        draw();
     };
     new ResizeObserver(draw).observe(canvas);
 
@@ -429,18 +460,21 @@ export function heatmap(ui, worker, refine) {
             worker.postMessage({id:scan.id, type:'draw', view:next});
         }
         view = next;
-        if (!surface) readout();
+        if (!surface) {
+            if (!hover) inspectSelection();
+            readout();
+        }
         draw();
     }
     document.querySelector('.chart').addEventListener('change', event => {
-        if (event.target.id !== 'height') update();
+        if (event.target.id !== 'height' && !event.target.closest('#fieldPanel')) update();
     });
     return {
         options,
         clear() {
             clearTimeout(pickTimer);
             pointers.clear();
-            scan = original = target = sample = cursor = drag = heights = hover = null;
+            scan = original = target = sample = cursor = drag = heights = hover = selection = null;
             ui('unzoom').hidden = true;
         },
         set(result,base) {
@@ -453,6 +487,12 @@ export function heatmap(ui, worker, refine) {
             cpu.hidden = !result.fields;
             image = result.fields ? cpu : gpu;
             zoom = {c0:0, r0:0, c1:result.x.length - 1, r1:result.y.length - 1};
+            const {x,y} = scan;
+            if (selection && selection.energy>=x[0] && selection.energy<=x.at(-1) &&
+                selection.angle>=y[0] && selection.angle<=y.at(-1)) {
+                const {col,row} = selectedCell();
+                selectCell(col,row);
+            } else selectCell(Math.floor(x.length/2),Math.floor(y.length/2));
             update();
             // A stationary pointer should report the newly sampled value.
             if (!surface && hover && !drag)

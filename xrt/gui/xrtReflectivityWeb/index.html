@@ -179,9 +179,12 @@
     <section class="chart">
       <div class="chart-title">
         <div><h2 id="title">Reflectivity</h2><div id="subtitle"></div></div>
-        <div class="segments" id="quantitySelector">
-          <label><input type="radio" name="quantity" value="intensity" checked>Intensity</label>
-          <label><input type="radio" name="quantity" value="phase">Phase</label>
+        <div class="chart-actions">
+          <div class="segments" id="quantitySelector">
+            <label><input type="radio" name="quantity" value="intensity" checked>Intensity</label>
+            <label><input type="radio" name="quantity" value="phase">Phase</label>
+          </div>
+          <label class="field-toggle"><input id="showField" type="checkbox" aria-controls="fieldPanel">Real-space field</label>
         </div>
       </div>
       <div class="tools">
@@ -211,7 +214,6 @@
         <label class="p"><input id="p" type="checkbox" checked>p</label>
         <label class="mean"><input id="mean" type="checkbox">Unpolarized</label>
         <span class="mean" id="meanEfficiency" hidden>Diffraction efficiency η</span>
-        <label class="field-toggle"><input id="showField" type="checkbox">Field map</label>
         <button id="reset" type="button" hidden>Reset zoom</button>
         </div>
         <label class="log"><input id="log" type="checkbox" checked>Log scale</label>
@@ -222,7 +224,7 @@
         <div id="map" hidden>
           <canvas id="grid" hidden></canvas>
           <div id="viewport"><canvas id="gpuMap"></canvas><canvas id="cpuMap"></canvas></div>
-          <canvas id="axes" tabindex="0" aria-label="Energy and angle map. Inspect with the arrow keys. Scroll or drag a rectangle to recalculate the selection."></canvas>
+          <canvas id="axes" tabindex="0" aria-label="Energy and angle map. Click or use the arrow keys to select a field point. Scroll or drag a rectangle to zoom."></canvas>
         </div>
         <div id="error" role="alert" hidden></div>
       </div>
@@ -230,9 +232,16 @@
         <input type="range" id="probe" aria-label="Field probe on spectrum" min="0" max="1">
       </div>
       <div id="readout"><span id="position"></span><span class="s" id="sValue"></span><span class="p" id="pValue"></span><span class="mean" id="meanValue"></span><span id="fixedValue"></span></div>
+      <div id="cameraTools" hidden>
+        <span>Drag to rotate · Scroll or pinch to zoom</span>
+        <label>Height <input id="height" type="range" min="25" max="200" step="5" value="100">
+          <output id="heightValue" for="height">100%</output></label>
+        <button type="button" id="home">Reset view</button>
+      </div>
       <div id="fieldPanel" hidden>
         <div class="field-tools">
-          <h2>Field map</h2>
+          <h2>Real-space field map</h2>
+          <span id="mapProbeHint" hidden></span>
           <select id="fieldKind" aria-label="Field quantity">
             <option>Amplitude</option><option>Intensity</option><option>Phase</option>
             <option>Absorption</option><option>Normal flux</option>
@@ -270,12 +279,6 @@
           <div id="fieldError" role="alert" hidden></div>
         </div>
         <div class="field-info"><span id="fieldNote"></span><span id="fieldValue"></span></div>
-      </div>
-      <div id="cameraTools" hidden>
-        <span>Drag to rotate · Scroll or pinch to zoom</span>
-        <label>Height <input id="height" type="range" min="25" max="200" step="5" value="100">
-          <output id="heightValue" for="height">100%</output></label>
-        <button type="button" id="home">Reset view</button>
       </div>
     </section>
 

@@ -1,5 +1,10 @@
 // Draw in CSS pixels and retain each complex sample for inspection and CSV.
 const tau = 2 * Math.PI;
+// Preserve enough significant digits to distinguish adjacent map cells.
+export function formatSample(value,step) {
+    const digits = step>0 ? Math.max(7,2+Math.ceil(Math.log10(Math.abs(value)/step))) : 8;
+    return String(+value.toPrecision(Math.min(15,digits)));
+}
 export const superscript = n => String(n).split('').map(c => c === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[c]).join('');
 
 export function tickStep(range, count) {
