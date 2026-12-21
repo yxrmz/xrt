@@ -92,7 +92,7 @@ class WebGPUGratingTests(unittest.TestCase):
     def test_early_pole_retries_only_affected_rays(self):
         # Three resonant QCT rays plus an ordinary ray. At 35 nm the pole
         # needs 64 matches. Doubling the depth exceeds the device bound.
-        g = rm.Grating(substrate='Au', reducedSolver='auto')
+        g = rm.Grating(substrate='Au', reducedSolver='8+4+4')
         args = dict(E=[9820.624401652276, 9832.77863303011, 9822.446938991217, 500.],
                     beamInDotNormal=[.057914061315938556, .057902357136208664,
                                      .057903220689677806, .035],

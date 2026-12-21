@@ -248,7 +248,7 @@ class XRT_WGPU:
             s[start:stop], p[start:stop] = result['s'], result['p']
         return s.reshape(shape), p.reshape(shape)
 
-    def run_grating_reduced(self, rays, contrast, selected, physical, mask,
+    def run_grating_reduced(self, rays, contrast, selected, spec, mask,
                             weights, polarizations, spectrum, k, profile,
                             half_space, min_ratio):
         """One workgroup per ray. Keep the three sweep matrices local.
@@ -257,7 +257,7 @@ class XRT_WGPU:
         workspace would exceed the device limit. The same slots hold the
         layer matrices during doubling. Return a per-ray FP64 retry mask.
         """
-        n, modes = len(mask), len(weights)
+        n, modes, physical = len(mask), len(weights), spec.count
         nn = n*n
         fixed = 3*nn + physical + (n-physical)**2 + 16 + max(8*n, modes)
         # Allow for three separately aligned workgroup scalars and padding.
@@ -267,12 +267,15 @@ class XRT_WGPU:
         compact = fixed + 3*nn > capacity
         scratch = 3*nn*8 if compact else 0
         workspace = fixed if compact else fixed + 3*nn
+        overrides = {'max_pole_doublings': 8} if spec.predicted else {}
+        if spec.opposite:
+            overrides['opposite'] = spec.opposite
         pipeline = self._pipeline(
             'grating_reduced', n=n, physical=physical, modes=modes,
             workgroup_size_x=min(nn, self._matrix_lanes),
             workspace=workspace, compact=compact, half_space=half_space,
             layer_count=len(profile), first_pol=polarizations[0],
-            pol_count=len(polarizations))
+            pol_count=len(polarizations), **overrides)
         tables = [mask.ravel(), weights.ravel()]
         if spectrum is not None:
             tables.append(spectrum.ravel())
