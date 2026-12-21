@@ -14,6 +14,8 @@ export function fieldPanel(ui,run) {
     const plot = fieldPlot(ui,request);
     let cfg, axis, point, worker, active, pending, range, fixedUnit, rangeKey;
     let scanning = false, nextFixed;
+    const counts = {};
+    let periodKind;
     for (const name of names) ui('fieldColors').add(new Option(name,name));
     ui('fieldColors').value = 'inferno';
 
@@ -73,6 +75,8 @@ export function fieldPanel(ui,run) {
     }
     function request() {
         if (panel.hidden || !cfg) return;
+        const mean = cfg.crystal && ['Absorption','Normal flux'].includes(ui('fieldKind').value);
+        ui('periodsLabel').hidden = !periodKind || Boolean(mean);
         ui('fieldTime').textContent = 'Computing…';
         const options = {tm:ui('fieldPol').value==='p',kind:ui('fieldKind').value,
             backend:ui('fieldBackend').value,
@@ -195,7 +199,13 @@ export function fieldPanel(ui,run) {
             scanning = false;
             visibility();
             if (!point && !sliding && !panel.hidden) configureRange();
-            ui('ordersLabel').hidden = ui('periodsLabel').hidden = cfg.order==null;
+            // Remember the local zone plate, grating and crystal views separately.
+            const periods = ui('fieldPeriods');
+            if (periodKind) counts[periodKind] = periods.value;
+            periodKind = cfg.crystal ? 'crystal' : cfg.zone ? 'zone' : cfg.order!=null ? 'grating' : null;
+            periods.value = counts[periodKind] ?? periods.defaultValue;
+            ui('periodsTitle').textContent = cfg.crystal ? 'Lattice spacings' : 'Periods';
+            ui('ordersLabel').hidden = cfg.order==null;
             ui('fieldBackendLabel').hidden = cfg.order==null;
             ui('radiusLabel').hidden = !cfg.whole || cfg.axis==='radius';
             ui('fieldEdges').parentElement.hidden = Boolean(cfg.crystal);

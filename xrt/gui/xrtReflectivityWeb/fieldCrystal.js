@@ -91,7 +91,9 @@ export async function crystalField(catalog,cfg,probe) {
     const nx = mean ? 1 : 256;
     const values = new Float64Array(nx*samples.length);
     const [left,right] = field.xRange;
-    const angle = j => 2*Math.PI*(left+(right-left)*(j+.5)/nx);
+    // As for gratings, the canvas repeats a single full-resolution tile.
+    const start = left-Math.floor(left), span = Math.min(1,right-left);
+    const angle = j => 2*Math.PI*(start+span*(j+.5)/nx);
     const cosine = Float64Array.from({length:nx},(_,j) => Math.cos(angle(j)));
     const sine = Float64Array.from({length:nx},(_,j) => Math.sin(angle(j)));
     let i = 0;
@@ -113,6 +115,7 @@ export async function crystalField(catalog,cfg,probe) {
             values[j] = (flux[a]-flux[b])/((b-a)*field.dz);
         }
     }
-    return {...field,values,width:mean ? 0 : 1,note:'Two-wave crystal field',
+    return {...field,values,width:mean ? 0 : probe.periods,periods:probe.periods,xUnit:'x/d',
+            note:'Two-wave crystal field',
             grazing:Math.asin(-incident)*180/Math.PI};
 }

@@ -110,8 +110,9 @@ export function fieldPlot(ui,request) {
         ctx.beginPath();
         ctx.rect(left,top,span,bottom-top);
         ctx.clip();
-        const tileWidth = span/Math.max(1,x1-x0);
-        for (let j=0; j<x1-x0; j++)
+        const tiles = width ? Math.max(1,x1-x0) : 1;
+        const tileWidth = span/tiles;
+        for (let j=0; j<tiles; j++)
             ctx.drawImage(raster,left+j*tileWidth,top,tileWidth,bottom-top);
         if (interfaces) {
             ctx.beginPath();
@@ -147,7 +148,7 @@ export function fieldPlot(ui,request) {
             const firstX = Math.ceil(x0*unit/dx-1e-9);
             for (let i=firstX; i*dx<=x1*unit+dx*1e-9; i++)
                 ctx.fillText(coordinate(i*dx,dx),xp(i*dx/unit),bottom+16,dx*span/((x1-x0)*unit)-4);
-            ctx.fillText(field.periods ? 'Position along period (nm)' : 'Position within lattice spacing (x/d)',
+            ctx.fillText(field.xUnit==='x/d' ? 'Position in lattice spacings (x/d)' : 'Position along period (nm)',
                          xp((x0+x1)/2),h-5,span+48);
         }
         for (let i=0; i<256; i++) {
@@ -202,7 +203,7 @@ export function fieldPlot(ui,request) {
         const region = field.regions?.find(r => z>=r.lo && z<r.hi && local>=r.left && local<r.right);
         const material = region ? materialName(region)+' · ' : '';
         const position = field.width ? coordinate(centre*unit,dx*unit)+
-            (field.periods ? ' nm' : ' x/d')+' · ' : '';
+            ' '+(field.xUnit ?? 'nm')+' · ' : '';
         ui('fieldValue').textContent = `${material}${position}z = ${coordinate(z,field.dz)} nm · ${v.toPrecision(6)}`;
     }
     // Accumulate wheel events against the requested window even while the

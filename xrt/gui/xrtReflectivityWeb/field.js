@@ -9,7 +9,9 @@ const plus = ([a,b],[x,y]) => [a+x,b+y];
 const minus = ([a,b],[x,y]) => [a-x,b-y];
 const wave = ([x,y],d) => exponential([-d*y,d*x]);
 
-export function grid({limits,samples,xRange,periods}, height, margin) {
+export function grid({limits,samples,xRange,periods,transmission}, height, margin) {
+    // Include vacuum on both sides of a finite optic, including its support.
+    if (transmission) margin = Math.max(margin,10,.3*height);
     const [lo,hi] = limits ?? [-margin,height+margin];
     if (!(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo))
         throw new Error('Enter increasing depth limits in nm.');
@@ -72,9 +74,8 @@ async function planar(catalog,cfg,probe) {
         append(bottom,cfg.bottom.width);
     }
     const margin = Math.min(100,Math.max(5,3*pi/(k*s)));
-    // Default to the entrance region of a thick plate, as in Qt.
-    const field = grid(probe,height,margin);
     if (plate) append(base,1e6*cfg.thickness);
+    const field = grid(probe,height,margin);
     layers.push({...(plate ? air : base),z:height,b:zero});
     const region = materialRegions(field,cfg);
     region('vacuum',field.lo,0);
@@ -129,8 +130,12 @@ export async function fieldMap(catalog,cfg,x,options) {
     const degrees = axis==='map' ? options.mapAngle : axis==='radius' || cfg.whole ? 90 :
         axis==='angle' || axis==='grazing' ? x : fixed;
     if (axis==='map' && !Number.isFinite(degrees)) throw new Error('Select a point on the energy–angle map.');
-    const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar};
-    if (cfg.order==null) probe.periods = 1;
+    const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar,
+        transmission:cfg.geometry==='transmitted'};
+    if (cfg.order==null && !cfg.crystal) probe.periods = 1;
+    else probe.periods ??= 2;
+    if (!(Number.isInteger(probe.periods) && probe.periods>=1 && probe.periods<=8))
+        throw new Error(cfg.crystal ? 'Use 1–8 lattice spacings.' : 'Use 1–8 periods.');
     if (probe.xRange) {
         const [a,b] = probe.xRange;
         if (!(a>=0 && a<b && b<=probe.periods)) throw new Error('Invalid lateral field range.');
