@@ -295,11 +295,11 @@
           <label id="radiusLabel">Local r/R<input id="fieldRadius" type="text" inputmode="decimal" value="1"></label>
           <label id="sliderLabel"><span id="rangeTitle">Slider range</span><input id="sliderRange" type="text" value="auto"></label>
           <label class="edges"><input id="fieldEdges" type="checkbox" checked>Interfaces</label>
-          <p>Enter ranges as min, max or auto. Depth increases into the sample. Scroll over the field or drag a rectangle to zoom. Double-click to reset.</p>
+          <p>Enter ranges as min, max or auto. Depth increases into the sample. Scroll, pinch or drag a rectangle to zoom. Shift-drag or drag with one finger to pan. Drag up to see deeper. Double-click to reset.</p>
         </div>
         <div class="field-info"><span id="fieldPosition"></span><output id="fieldTime"></output></div>
         <div class="field-plot">
-          <canvas id="fieldCanvas" aria-label="Field as a function of depth" title="Scroll or drag to zoom · Double-click to reset"></canvas>
+          <canvas id="fieldCanvas" aria-label="Field as a function of depth" title="Shift-drag or swipe to pan · Scroll, pinch or drag a rectangle to zoom · Double-click to reset"></canvas>
           <div id="fieldSelection" hidden></div>
           <div id="fieldError" role="alert" hidden></div>
         </div>

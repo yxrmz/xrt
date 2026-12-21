@@ -55,8 +55,9 @@ export async function crystalField(catalog,cfg,probe) {
     const {columns,ray} = await crystal(catalog,cfg,[energy]);
     const {incident,outgoing,g0,d0,gradient:g,pol,...coupling} = ray(columns[0],degrees);
     const laue = cfg.geometry.startsWith('Laue'), thickness = cfg.thickness*1000; // µm
-    const field = grid(probe,thickness*1000,0);
-    if (field.lo<0 || field.hi>thickness*1000) throw new Error('Choose depths within the crystal.');
+    const height = thickness*1000; // nm
+    const field = grid(probe,height,0);
+    if (field.lo<0 || field.hi>height) throw new Error('Choose depths within the crystal.');
     const projection = tm ? pol : 1;
     const B = scale(coupling.B,projection), H = scale(coupling.H,projection);
     const n = Math.max(1,Math.ceil(thickness*Math.max(Math.sqrt(Math.abs(g)),
@@ -116,6 +117,7 @@ export async function crystalField(catalog,cfg,probe) {
         }
     }
     return {...field,values,width:mean ? 0 : probe.periods,periods:probe.periods,xUnit:'x/d',
+            depthRange:[0,height],
             note:'Two-wave crystal field',
             grazing:Math.asin(-incident)*180/Math.PI};
 }

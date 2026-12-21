@@ -50,7 +50,7 @@ export function fieldPanel(ui,run) {
                 if (!active.cancelled) {
                     if (data.error) fail(data.error);
                     else {
-                        plot.paint(data);
+                        plot.paint(data,!pending);
                         ui('fieldError').hidden = true;
                         ui('fieldPosition').textContent = data.position;
                         ui('fieldNote').textContent = data.note;
@@ -77,7 +77,7 @@ export function fieldPanel(ui,run) {
         if (panel.hidden || !cfg) return;
         const mean = cfg.crystal && ['Absorption','Normal flux'].includes(ui('fieldKind').value);
         ui('periodsLabel').hidden = !periodKind || Boolean(mean);
-        ui('fieldTime').textContent = 'Computing…';
+        if (!active) ui('fieldTime').textContent = 'Computing…';
         const options = {tm:ui('fieldPol').value==='p',kind:ui('fieldKind').value,
             backend:ui('fieldBackend').value,
             samples:+ui('fieldSamples').value,orders:+ui('fieldOrders').value,
@@ -87,7 +87,6 @@ export function fieldPanel(ui,run) {
             else options.limits = limits(ui('fieldDepth').value);
             if (point) options.mapAngle = point.angle;
             const x = point ? point.energy : axis[probe.valueAsNumber];
-            if (point && active) active.cancelled = true;
             send({cfg,x,options,start:performance.now()});
         } catch (error) {
             if (active) active.cancelled = true;
@@ -196,6 +195,9 @@ export function fieldPanel(ui,run) {
             cfg = config;
             axis = x;
             point = selection;
+            // Discard the previous map probe, but keep showing intermediate
+            // frames when navigating the field at the same probe.
+            if (point && active) active.cancelled = true;
             scanning = false;
             visibility();
             if (!point && !sliding && !panel.hidden) configureRange();
