@@ -15,6 +15,20 @@ export function combine(a,b,scale=1) {
 export function product(a,b) {
     const n = Math.sqrt(a.length/2), stride = b.length/n;
     const c = new Float64Array(b.length);
+    // The forward pass applies many small matrices to just one wave.
+    if (stride===2) {
+        for (let i=0; i<n; i++) {
+            let re = 0, im = 0;
+            for (let j=0; j<b.length; j+=2) {
+                const p = 2*i*n+j;
+                re += a[p]*b[j]-a[p+1]*b[j+1];
+                im += a[p]*b[j+1]+a[p+1]*b[j];
+            }
+            c[2*i] = re;
+            c[2*i+1] = im;
+        }
+        return c;
+    }
     for (let i=0; i<n; i++) for (let k=0; k<n; k++) {
         const p = 2*(i*n+k), x = a[p], y = a[p+1];
         for (let j=0; j<stride; j+=2) {

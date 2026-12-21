@@ -1,30 +1,17 @@
-// Shared by zone_plate.wgsl and grating_multilayer.wgsl. Concatenate
-// this file with one solver before compiling. One workgroup per ray.
+// Matrix operations and scattering of a centred, reciprocal Fourier slab.
 // All matrices are row-major and transposes never conjugate the entries.
 override workgroup_size_x: u32 = 64u;
 override n: u32;
-override center: u32;
-override pol_count: u32;
 override workspace: u32;
 override spill: bool;
 
-struct Wave {
-    x: f32,
-    delta: f32,       // beta^2 - normal^2
-    beta2: f32,
-    gap: f32,         // normal - beta for forward propagation
-}
 var<workgroup> local_data: array<vec2f, workspace>;
 var<workgroup> failed: atomic<u32>;
 var<workgroup> decision: u32;
 var<private> lane: u32;
 var<private> ray: u32;
-var<private> r: Ray;
 var<private> nn: u32;
 var<private> offset: u32;
-var<private> face: u32;
-var<private> dest: u32;
-
 // Six reusable matrix slots. A and B contain the two slab operators
 // before the interface match. The last 3n entries hold pivot data.
 const a = 0u;
@@ -79,11 +66,6 @@ fn divide(x: vec2f, y: vec2f) -> vec2f {
 
 fn identity(p: u32) -> vec2f {
     return select(zero, one, p/n == p%n);
-}
-
-fn beta(i: u32) -> vec2f {
-    let value = waves[ray*n+i].beta2;
-    return sqrt(abs(value))*select(one, vec2f(0,1), value < 0);
 }
 
 fn product(left: u32, right: u32, dst: u32, transpose_left: bool, complement: bool) {
@@ -164,50 +146,10 @@ fn invert(mat: u32) {
     sync();
 }
 
-// The forward expansion needs H - normal^2 I and U - I directly.
-// Form the TM differences from the eigenvalues without subtracting ones.
-fn operators(tm: bool, forward: bool, land: vec2f, groove: vec2f) {
-    let delta = land-groove;
-    let even = nn;
-    let odd = select(even, even+n+nn, center == 0);
-    if (tm) {
-        for (var i = lane; i < n; i += workgroup_size_x) {
-            let f = table[even+i]*delta;
-            let g = groove+table[odd+i]*delta;
-            put(aux+i, divide(g, one+g));
-            put(aux+n+i, divide(groove+f+mul(land,groove), one+(land-f)));
-        }
-    }
-    sync();
-    for (var p = lane; p < nn; p += workgroup_size_x) {
-        let i = p/n;
-        let j = p%n;
-        let wave = waves[ray*n+i];
-        var value = identity(p)*select(wave.beta2, wave.delta, forward);
-        if (tm) {
-            var s = zero;
-            var v = zero;
-            for (var k = 0u; k < n; k++) {
-                let l = n+i*n+k;
-                let m = n+j*n+k;
-                s += table[odd+l]*table[odd+m]*read_at(aux+k);
-                v += table[even+l]*table[even+m]*read_at(aux+n+k);
-            }
-            value += wave.x*waves[ray*n+j].x*s;
-            put(u+p, v+select(identity(p), zero, forward));
-        } else {
-            value += table[p]*delta + select(zero, groove, i == j);
-            put(u+p, select(identity(p), zero, forward));
-        }
-        put(h+p, value);
-    }
-    sync();
-}
-
-// When the Fourier range approaches cutoff, retain evanescent orders.
-// Start with a [9/9] Pade slice and compose its scattering matrices.
-fn scattering_slab(tm: bool, thickness: f32, land: vec2f, groove: vec2f) {
-    operators(tm, false, land, groove);
+// On entry U and H are symmetric. Return reflection in A and transmission in B.
+// With relative=true an undoubled slice returns T-I, indicated by a true
+// return value. This keeps near-unit transmissions accurate over many joins.
+fn scatter_operators(thickness: f32, reference: f32, relative: bool) -> bool {
     product(u,h,z,false,false);
     for (var i = lane; i < n; i += workgroup_size_x) {
         var sum = 0.0;
@@ -244,12 +186,32 @@ fn scattering_slab(tm: bool, thickness: f32, land: vec2f, groove: vec2f) {
     // C(HU) = transpose(C(UH)). Neither face requires an inverse of C.
     for (var p = lane; p < nn; p += workgroup_size_x) {
         let q = (p%n)*n+p/n;
-        put(h+p, read_at(b+p)-(0.5*x/r.reference)*times_i(read_at(t+p)));
-        put(u+p, read_at(b+q)-(0.5*x*r.reference)*times_i(read_at(z+p)));
+        let d = (0.5*x/reference)*times_i(read_at(t+p));
+        let e = (0.5*x*reference)*times_i(read_at(z+p));
+        put(h+p, read_at(b+p)-d);
+        put(u+p, read_at(b+q)-e);
+        if (relative) {
+            put(t+p, d);
+            put(z+p, e);
+        }
     }
     sync();
     invert(h);
     invert(u);
+    if (relative && steps == 0u) {
+        // C (C-D)^-1 = I + D (C-D)^-1. Cancel the two identity
+        // terms analytically in R, and restore the one in T in FP64.
+        product(t,h,a,false,false);
+        product(z,u,b,false,false);
+        for (var p = lane; p < nn; p += workgroup_size_x) {
+            let left = read_at(a+p);
+            let right = read_at(b+p);
+            put(a+p, left-right);
+            put(b+p, left+right);
+        }
+        sync();
+        return true;
+    }
     product(b,h,t,false,false);
     product(b,u,z,true,false);
     for (var p = lane; p < nn; p += workgroup_size_x) {
@@ -272,4 +234,5 @@ fn scattering_slab(tm: bool, thickness: f32, land: vec2f, groove: vec2f) {
         }
         sync();
     }
+    return false;
 }

@@ -1,4 +1,4 @@
-// Multilayer grating. Compile after grating_slab.wgsl.
+// Multilayer grating. Compile after grating_slab.wgsl and grating_binary.wgsl.
 // One workgroup composes the ridge and groove stacks for a single ray.
 override first_pol: u32;
 override transmit: bool;

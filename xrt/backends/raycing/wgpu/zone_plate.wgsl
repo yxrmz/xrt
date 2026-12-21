@@ -1,5 +1,5 @@
 // Binary zone plate in a paired, signed or full Fourier basis.
-// Compile after grating_slab.wgsl.
+// Compile after grating_slab.wgsl and grating_binary.wgsl.
 struct Ray {
     chi: vec2f,
     phase: vec2f,

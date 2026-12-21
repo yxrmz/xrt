@@ -1,8 +1,19 @@
 import {tickStep} from './plot.js';
 import {colors} from './palette.js';
+import {materialColors} from './diagrams.js';
+
+function materialName({role,name,pair}) {
+    if (role==='vacuum') return name;
+    if (pair) return `${name} · ${role==='top' ? 'Top' : 'Bottom'} · Pair ${pair}`;
+    return name+' · '+({substrate:'Substrate',bottom:'Coating',zone:'Zone'})[role];
+}
 
 const pretty = n => String(+n.toPrecision(4));
-export function fieldPlot(ui) {
+// Keep neighbouring tick labels distinct even far from the origin.
+const coordinate = (v,step) => String(+v.toPrecision(Math.min(15,
+    Math.max(4,2+Math.ceil(Math.log10(Math.abs(v)/step))))));
+
+export function fieldPlot(ui,request) {
     const canvas = ui('fieldCanvas'), ctx = canvas.getContext('2d');
     const raster = document.createElement('canvas');
     let field, bounds, min, max, palette;
@@ -31,65 +42,113 @@ export function fieldPlot(ui) {
         ui('fieldValue').textContent = '';
         draw();
     }
+    function drawMaterials(xp,yp,strip) {
+        const {lo,hi,xRange:[x0,x1],regions} = field;
+        const {left} = bounds;
+        ctx.save();
+        ctx.font = '600 11px "Segoe UI", sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        for (const region of regions) {
+            const {role,name} = region;
+            const start = yp(Math.max(lo,region.lo)), end = yp(Math.min(hi,region.hi));
+            const y = (start+end)/2, color = materialColors[role] ?? '#edf3f7';
+            if (strip) {
+                ctx.fillStyle = color;
+                ctx.fillRect(left-strip,start,strip-3,end-start);
+                if (end-start<13) continue;
+                ctx.fillStyle = role==='bottom' ? 'white' : '#102939';
+                const x = left-(strip+3)/2;
+                const subtitle = role==='substrate' && end-start>=30;
+                ctx.fillText(name,x,y-(subtitle ? 7 : 0),strip-8);
+                if (subtitle) ctx.fillText('Substrate',x,y+7,strip-8);
+                continue;
+            }
+            if (end-start<18) continue;
+            // A grating can have different materials at the same depth.
+            // Keep each label inside its visible part of the unit cell.
+            for (let j=Math.floor(x0); j<x1; j++) {
+                const x = xp(Math.max(x0,j+region.left))+4;
+                const stop = xp(Math.min(x1,j+region.right))-4;
+                const full = role==='substrate' ? materialName(region) : name;
+                const text = ctx.measureText(full).width+17<=stop-x ? full : name;
+                const w = Math.ceil(ctx.measureText(text).width)+17;
+                if (w>stop-x) continue;
+                ctx.fillStyle = '#102939de';
+                ctx.fillRect(x,y-8,w,16);
+                ctx.fillStyle = color;
+                ctx.fillRect(x+4,y-4,4,8);
+                ctx.fillStyle = 'white';
+                ctx.fillText(text,x+(w+6)/2,y);
+            }
+        }
+        ctx.restore();
+    }
     function draw() {
         const w = canvas.clientWidth, h = canvas.clientHeight;
         if (!w || !h || !field) return;
-        const {lo,hi,edges,width,periods=1,label} = field;
+        const {lo,hi,edges,width,periods=1,label,xRange:[x0,x1]} = field;
         const ratio = window.devicePixelRatio || 1;
         canvas.width = Math.round(w*ratio);
         canvas.height = Math.round(h*ratio);
         ctx.setTransform(ratio,0,0,ratio,0,0);
         ctx.font = '12px "Segoe UI", sans-serif';
         ctx.fillStyle = '#476072';
-        const left = w<450 ? 64 : 78, right = w-(w<450 ? 84 : 99);
+        const interfaces = ui('fieldEdges').checked && Boolean(field.regions);
+        const strip = interfaces && !width ? (w<450 ? 48 : 68) : 0;
+        const ticks = w<450 ? 64 : 78;
+        const left = ticks+strip, right = w-(w<450 ? 84 : 99);
         const top = 24, bottom = h-(width ? 44 : 10), span = right-left;
-        bounds = {left,right,top,bottom};
-        const xp = t => left+span*t, yp = z => top+(bottom-top)*(z-lo)/(hi-lo);
+        bounds = {left,right,top,bottom,ticks};
+        const xp = x => left+span*(x-x0)/(x1-x0), yp = z => top+(bottom-top)*(z-lo)/(hi-lo);
         ctx.textAlign = 'right';
         ctx.fillText(label,w-2,14);
         ctx.textAlign = 'left';
         ctx.fillText('Depth (nm)',0,14);
         ctx.imageSmoothingEnabled = false;
-        const tileWidth = span/periods;
-        for (let j=0; j<periods; j++) {
-            const start = Math.round(left+j*tileWidth);
-            ctx.drawImage(raster,start,top,Math.round(left+(j+1)*tileWidth)-start,bottom-top);
-        }
-        if (ui('fieldEdges').checked) {
-            ctx.save();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left,top,span,bottom-top);
+        ctx.clip();
+        const tileWidth = span/Math.max(1,x1-x0);
+        for (let j=0; j<x1-x0; j++)
+            ctx.drawImage(raster,left+j*tileWidth,top,tileWidth,bottom-top);
+        if (interfaces) {
             ctx.beginPath();
-            ctx.rect(left,top,span,bottom-top);
-            ctx.clip();
-            ctx.beginPath();
-            for (let j=0; j<periods; j++) for (const [a,z,b,end] of edges) {
-                if (end<lo || z>hi) continue;
-                ctx.moveTo(xp((j+a)/periods),yp(z));
-                ctx.lineTo(xp((j+b)/periods),yp(end));
+            let visible = 0;
+            for (let j=Math.floor(x0); j<x1; j++) for (const [a,z,b,end] of edges) {
+                if (Math.max(z,end)<lo || Math.min(z,end)>hi || j+b<x0 || j+a>x1) continue;
+                ctx.moveTo(xp(j+a),yp(z));
+                ctx.lineTo(xp(j+b),yp(end));
+                visible++;
             }
             // Let the field remain visible through closely spaced bilayers.
-            const dense = edges.length>(bottom-top)/5;
+            const dense = visible>(bottom-top)/5;
             ctx.strokeStyle = dense ? '#16293438' : '#16293488';
             ctx.lineWidth = 1.6;
             ctx.stroke();
             ctx.strokeStyle = dense ? '#ffffff55' : '#ffffffbb';
             ctx.lineWidth = .8;
             ctx.stroke();
-            ctx.restore();
         }
+        ctx.restore();
+        if (interfaces) drawMaterials(xp,yp,strip);
         ctx.textAlign = 'right';
         const step = tickStep(hi-lo,(bottom-top)/42);
         const first = Math.ceil(lo/step-1e-9);
         for (let i=0; i<32 && (first+i)*step<=hi+step*1e-9; i++) {
             const v = (first+i)*step;
-            ctx.fillText(pretty(v),left-7,yp(v)+4,left-8);
+            ctx.fillText(coordinate(v,step),ticks-7,yp(v)+4,ticks-8);
         }
         if (width) {
             ctx.textAlign = 'center';
-            const dx = tickStep(width,Math.max(2,span/73));
-            for (let i=0; i*dx<=width+dx*1e-9; i++)
-                ctx.fillText(pretty(i*dx),xp(i*dx/width),bottom+16);
+            const unit = width/periods;
+            const dx = tickStep((x1-x0)*unit,Math.max(2,span/73));
+            const firstX = Math.ceil(x0*unit/dx-1e-9);
+            for (let i=firstX; i*dx<=x1*unit+dx*1e-9; i++)
+                ctx.fillText(coordinate(i*dx,dx),xp(i*dx/unit),bottom+16,dx*span/((x1-x0)*unit)-4);
             ctx.fillText(field.periods ? 'Position along period (nm)' : 'Position within lattice spacing (x/d)',
-                         xp(.5),h-5,span+48);
+                         xp((x0+x1)/2),h-5,span+48);
         }
         for (let i=0; i<256; i++) {
             ctx.fillStyle = `rgb(${palette[4*i]},${palette[4*i+1]},${palette[4*i+2]})`;
@@ -100,20 +159,117 @@ export function fieldPlot(ui) {
         for (let j=0; j<=4; j++) ctx.fillText(pretty(max-(max-min)*j/4),
             right+31,top+(bottom-top)*j/4+4,w-right-31);
     }
-    canvas.onpointermove = canvas.onpointerdown = event => {
-        if (!bounds) return;
-        const {left,right,top,bottom} = bounds;
+    const reset = ui('fieldReset'), selection = ui('fieldSelection'), depth = ui('fieldDepth');
+    let home, view, drag;
+    function clear(keepDepth=false) {
+        if (home && !keepDepth) depth.value = home.input;
+        home = view = drag = null;
+        selection.hidden = reset.disabled = true;
+    }
+    function restore() {
+        if (!home) return;
+        clear();
+        request();
+    }
+    reset.onclick = canvas.ondblclick = restore;
+    function current() {
+        return view ?? {limits:[field.lo,field.hi],xRange:field.xRange};
+    }
+    function zoom(limits,xRange) {
+        home ??= {...current(),input:depth.value};
+        const full = ([a,b],[lo,hi]) => a===lo && b===hi;
+        if (full(limits,home.limits) && full(xRange,home.xRange)) return restore();
+        view = {limits,xRange};
+        depth.value = limits.map(z => +z.toPrecision(12)).join(', ');
+        reset.disabled = false;
+        request();
+    }
+    function point(event) {
+        // The material strip is part of the depth-only interaction area.
+        const {ticks:left,right,top,bottom} = bounds;
         const x = (event.offsetX-left)/(right-left), y = (event.offsetY-top)/(bottom-top);
-        if (!(x>=0 && x<1 && y>=0 && y<1)) { ui('fieldValue').textContent = ''; return; }
-        const row = Math.floor(y*raster.height);
-        const col = Math.floor(x*(field.periods ?? 1)*raster.width);
+        return {x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y)),
+                inside:x>=0 && x<1 && y>=0 && y<1};
+    }
+    function inspect({x,y,inside}) {
+        if (!inside) { ui('fieldValue').textContent = ''; return; }
+        const [x0,x1] = field.xRange;
+        const row = Math.floor(y*raster.height), dx = Math.min(1,x1-x0)/raster.width;
+        const col = Math.floor(x*(x1-x0)/dx);
         const v = field.values[row*raster.width+col%raster.width];
-        const position = field.width ? `${pretty((col+.5)*field.width/(field.periods ?? 1)/raster.width)}${field.periods ? ' nm' : ' x/d'} · ` : '';
-        ui('fieldValue').textContent = `${position}z = ${pretty(field.z[row])} nm · ${v.toPrecision(6)}`;
+        const unit = field.width/(field.periods ?? 1);
+        const centre = x0+(col+.5)*dx, z = field.z[row], local = centre-Math.floor(centre);
+        const region = field.regions?.find(r => z>=r.lo && z<r.hi && local>=r.left && local<r.right);
+        const material = region ? materialName(region)+' · ' : '';
+        const position = field.width ? coordinate(centre*unit,dx*unit)+
+            (field.periods ? ' nm' : ' x/d')+' · ' : '';
+        ui('fieldValue').textContent = `${material}${position}z = ${coordinate(z,field.dz)} nm · ${v.toPrecision(6)}`;
+    }
+    // Accumulate wheel events against the requested window even while the
+    // worker is still calculating an earlier frame.
+    canvas.addEventListener('wheel',event => {
+        if (!bounds || drag || event.ctrlKey || !event.deltaY) return;
+        const p = point(event);
+        if (!p.inside) return;
+        event.preventDefault();
+        const delta = event.deltaY*(event.deltaMode===1 ? 16 : event.deltaMode===2 ? 300 : 1);
+        const scale = Math.exp(Math.max(-1,Math.min(1,delta*.003)));
+        const window = current(), base = home ?? window;
+        function resize([a,b],[lo,hi],anchor) {
+            const size = Math.max((hi-lo)*1e-7,(b-a)*scale);
+            if (size>=(hi-lo)*(1-1e-12)) return [lo,hi];
+            const start = Math.max(lo,Math.min(hi-size,a+anchor*((b-a)-size)));
+            return [start,Math.min(hi,start+size)];
+        }
+        if (!home && scale>=1) return;
+        zoom(resize(window.limits,base.limits,p.y),
+             field.width ? resize(window.xRange,base.xRange,p.x) : window.xRange);
+    },{passive:false});
+    canvas.onpointerdown = event => {
+        if (!bounds || !event.isPrimary || event.button!==0) return;
+        const p = point(event);
+        if (!p.inside) return;
+        inspect(p);
+        drag = {...p,id:event.pointerId};
+        canvas.setPointerCapture(event.pointerId);
+    };
+    function rectangle(p) {
+        const {ticks:left,right,top,bottom} = bounds;
+        const horizontal = field.width && Math.abs(p.x-drag.x)*(right-left)>=5;
+        const vertical = Math.abs(p.y-drag.y)*(bottom-top)>=5;
+        const x = horizontal ? [Math.min(p.x,drag.x),Math.max(p.x,drag.x)] : [0,1];
+        const y = vertical ? [Math.min(p.y,drag.y),Math.max(p.y,drag.y)] : [0,1];
+        selection.hidden = !horizontal && !vertical;
+        Object.assign(selection.style,{left:left+x[0]*(right-left)+'px',top:top+y[0]*(bottom-top)+'px',
+            width:(x[1]-x[0])*(right-left)+'px',height:(y[1]-y[0])*(bottom-top)+'px'});
+        return {x,y};
+    }
+    canvas.onpointermove = event => {
+        if (!bounds) return;
+        const p = point(event);
+        inspect(p);
+        if (drag?.id===event.pointerId) rectangle(p);
+    };
+    canvas.onpointerup = event => {
+        if (drag?.id!==event.pointerId) return;
+        const {x,y} = rectangle(point(event));
+        drag = null;
+        if (selection.hidden) return;
+        selection.hidden = true;
+        const window = current(), base = home ?? window;
+        function crop([a,b],[lo,hi],[l,r]) {
+            if ((r-l)*(b-a)<(hi-lo)*1e-7) return [a,b];
+            return [a+l*(b-a),Math.min(b,a+r*(b-a))];
+        }
+        zoom(crop(window.limits,base.limits,y),crop(window.xRange,base.xRange,x));
+    };
+    canvas.onlostpointercapture = () => {
+        drag = null;
+        selection.hidden = true;
     };
     canvas.onpointerleave = () => { ui('fieldValue').textContent = ''; };
     new ResizeObserver(draw).observe(canvas);
     ui('fieldColors').onchange = () => { if (field) paint(field); };
     ui('fieldEdges').onchange = draw;
-    return paint;
+    return {paint,clear,get view() { return view; }};
 }

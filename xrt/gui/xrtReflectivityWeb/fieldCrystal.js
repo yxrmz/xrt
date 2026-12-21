@@ -90,8 +90,10 @@ export async function crystalField(catalog,cfg,probe) {
     const mean = kind==='Normal flux' || kind==='Absorption';
     const nx = mean ? 1 : 256;
     const values = new Float64Array(nx*samples.length);
-    const cosine = Float64Array.from({length:nx},(_,j) => Math.cos(2*Math.PI*(j+.5)/nx));
-    const sine = Float64Array.from({length:nx},(_,j) => Math.sin(2*Math.PI*(j+.5)/nx));
+    const [left,right] = field.xRange;
+    const angle = j => 2*Math.PI*(left+(right-left)*(j+.5)/nx);
+    const cosine = Float64Array.from({length:nx},(_,j) => Math.cos(angle(j)));
+    const sine = Float64Array.from({length:nx},(_,j) => Math.sin(angle(j)));
     let i = 0;
     samples.forEach((z,row) => {
         while (faces[i]<z) i++;
