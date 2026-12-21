@@ -400,7 +400,7 @@ SURFACE = """
 import assert from 'node:assert/strict';
 import {home, cameraFor, drawSoftware} from './surface.js';
 import {colors, names} from './palette.js';
-assert.ok(names.includes('viridis') && names.includes('twilight'));
+for (const name of ['viridis','twilight','gnuplot']) assert.ok(names.includes(name),name);
 assert.notDeepEqual(colors({phase: true}), colors({phase: false}));
 for (const colormap of names) {
     const rgba = colors({colormap});

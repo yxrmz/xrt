@@ -22,7 +22,7 @@ SOURCE = Path(__file__).resolve().parent
 PROJECT = SOURCE.parents[2]
 SHADERS = Path(element.dataDir) / 'wgpu'
 COLORMAPS = ('viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo',
-             'jet', 'gray', 'coolwarm', 'twilight', 'hsv')
+             'jet', 'gnuplot', 'gray', 'coolwarm', 'twilight', 'hsv')
 
 
 def write_json(path, data):
