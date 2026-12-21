@@ -43,6 +43,7 @@
       <h2>Optical system</h2>
       <select id="family" aria-label="Optical system">
         <option value="planar">Mirrors and multilayers</option>
+        <option value="plate">Plates · transmission</option>
         <option value="crystal">Flat crystal</option>
         <option value="bent">Bent crystal</option>
         <option value="laminar">Laminar grating</option>
@@ -51,7 +52,7 @@
         <option value="zonePlate">Zone plate</option>
       </select>
       <div class="segments optics">
-        <label><input type="radio" name="optic" value="mirror">Mirror</label>
+        <label><input type="radio" name="optic" value="mirror"><span id="bulkTitle">Mirror</span></label>
         <label><input type="radio" name="optic" value="coated">Coated</label>
         <label><input type="radio" name="optic" value="multilayer" checked>Multilayer</label>
       </div>
@@ -64,15 +65,24 @@
           </defs>
           <g id="planar">
             <g id="slab"></g>
-            <path d="M22 12L115 55 210 11" fill="none" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
-            <path d="M22 12L62 30.5" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
-            <path d="M12 55H115" stroke="#597884" stroke-dasharray="4 3"/>
-            <path d="M75 55A40 40 0 0 1 79 38" fill="none" stroke="#ba562b" stroke-width="1.3"/>
-            <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
+            <g id="reflectionBeam">
+              <path d="M22 12L115 55 210 11" fill="none" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+              <path d="M22 12L62 30.5" stroke="#da6329" stroke-width="2.3" marker-end="url(#arrow)"/>
+              <path d="M12 55H115" stroke="#597884" stroke-dasharray="4 3"/>
+              <path d="M75 55A40 40 0 0 1 79 38" fill="none" stroke="#ba562b" stroke-width="1.3"/>
+              <text x="60" y="49" fill="#b44b25" font-size="14" font-style="italic">θ</text>
+            </g>
           </g>
           <g id="drawing" fill="#234559" font-size="12"></g>
         </svg>
       </figure>
+      <div id="plateSettings" hidden>
+        <label>Substrate thickness (mm)
+          <input id="plateThickness" type="number" min="0" step="any" value="0.1" required>
+        </label>
+        <label id="rearLabel" hidden><input id="rear" type="checkbox">Include rear-face reflections</label>
+        <p id="plateInfo"></p>
+      </div>
       <div id="crystalSettings" hidden>
         <div class="row">
           <label>Crystal<select id="crystal"></select></label>

@@ -2,7 +2,7 @@ import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {heatmap} from './map.js';
-import {crystalSketch, gratingSketch, zoneSketch} from './diagrams.js';
+import {crystalSketch, gratingSketch, zoneSketch, plateSketch} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
@@ -10,7 +10,13 @@ const plot = chart(ui);
 const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'});
 const map = heatmap(ui, worker);
 const mapping = () => form.elements.mode.value === 'map';
-const optic = () => ui('family').value === 'planar' ? form.elements.optic.value : ui('family').value;
+const plate = () => ui('family').value === 'plate';
+const planarFamily = () => plate() || ui('family').value === 'planar';
+function optic() {
+    if (!planarFamily()) return ui('family').value;
+    const structure = form.elements.optic.value;
+    return plate() && structure === 'mirror' ? 'plate' : structure;
+}
 const crystal = () => ['crystal', 'bent'].includes(optic());
 const grating = () => ['laminar', 'blazed', 'mlGrating'].includes(optic());
 const zone = () => optic() === 'zonePlate';
@@ -50,6 +56,12 @@ function show(el, enabled) {
 
 function planarDiagram() {
     const multi = optic() === 'multilayer', coated = optic() === 'coated';
+    ui('reflectionBeam').style.display = plate() ? 'none' : '';
+    if (plate()) {
+        ui('slab').innerHTML = plateSketch({colors, coated, multi, rear:ui('rear').checked,
+            top:ui('top').value, bottom:ui('bottom').value, substrate:ui('substrate').value});
+        return;
+    }
     const layers = multi ? ['top', 'bottom', 'top', 'bottom', 'top', 'bottom'] : coated ? ['bottom'] : [];
     layers.push('substrate');
     let svg = '', y = 67;
@@ -117,14 +129,15 @@ function zoneProfile() {
 }
 
 function diagram() {
-    const planar = ui('family').value === 'planar';
+    const planar = planarFamily();
     const figure = ui('schematic');
     const drawing = ui('drawing');
     ui('planar').style.display = planar ? '' : 'none';
     figure.parentElement.hidden = false;
     drawing.replaceChildren();
     if (planar) {
-        figure.setAttribute('aria-label','Incident and reflected beams at grazing angle θ');
+        figure.setAttribute('aria-label',plate() ? 'Transmitted beam through a parallel plate of normal thickness d' :
+            'Incident and reflected beams at grazing angle θ');
         return planarDiagram();
     }
     const invalid = document.querySelector('.sample :invalid');
@@ -186,10 +199,16 @@ function layout() {
     ui('cameraTools').hidden = !surface;
     ui('readout').hidden = surface;
     ui('runTitle').textContent = grid ? 'Run map' : 'Run scan';
-    const planar = ui('family').value === 'planar';
+    const planar = planarFamily();
     const ml = optic() === 'mlGrating', preset = ui('preset').value;
     const multi = optic() === 'multilayer' || ml, stack = multi || optic() === 'coated';
     show(document.querySelector('.optics'), planar);
+    ui('bulkTitle').textContent = plate() ? 'Bulk' : 'Mirror';
+    show(ui('plateSettings'),plate());
+    show(ui('rearLabel'),plate() && stack);
+    ui('plateInfo').textContent = !stack ? 'Single pass through both faces, including absorption.' :
+        ui('rear').checked ? 'Coherent reflections in the front stack and substrate.' :
+        'Single pass through the substrate. The front stack includes interference.';
     document.querySelector('.sample').classList.toggle('single', !stack);
     show(ui('crystalSettings'), crystal());
     show(ui('bending'), optic() === 'bent');
@@ -263,6 +282,7 @@ function layout() {
         crystal() && fixedAngle(ui('axis').value) ? 'Use auto to center the Bragg condition on the scan midpoint.' : grating() ?
         `In-plane ${transmitting ? 'transmission' : 'reflection'} · Negative orders decrease the tangential wave number.` :
         zone() ? 'At normal incidence s is along a zone and p is across it.' :
+        plate() ? 'Thickness is measured normal to the plate. Normal incidence is 90°.' :
         'Grazing angles are measured from the surface.';
     if (grid && !planar) ui('convention').textContent += ' Magenta marks failed cells.';
     ui('layerHeader').hidden = crystal();
@@ -318,6 +338,7 @@ function swapAxis() {
         else ui(id).removeAttribute('max');
     }
     const defaults = crystal() ? crystalAxes[axis].slice(2) :
+        plate() ? (angle ? [85,90,12000] : [8000,20000,90]) :
         zone() ? (angle ? [85,90,1000] : axis === 'radius' ? [0,1,1000] : [300,2000,90]) :
         optic() === 'blazed' ? (angle ? [.5, 4, 1000] : [500, 1200, 3]) :
         grating() ? (angle ? [0.5, 6, 1000] : [300, 2000, 3]) :
@@ -326,19 +347,28 @@ function swapAxis() {
 }
 
 const families = new Map();
+const structures = new Map();
 let previousFamily = 'planar';
 function changeFamily() {
     const keys = ['axis','start','stop','fixed','points','emin','emax','amin','amax',
                   'columns','rows','substrate','substrateDensity','backend'];
     families.set(previousFamily, keys.map(id => ui(id).value));
+    if (['planar','plate'].includes(previousFamily))
+        structures.set(previousFamily,[form.elements.optic.value,ui('roughness').value,ui('substrateRms').value]);
     previousFamily = ui('family').value;
+    if (planarFamily()) {
+        const [structure,roughness,rms] = structures.get(previousFamily) ?? ['mirror',0,0];
+        form.elements.optic.value = structure;
+        ui('roughness').value = roughness;
+        ui('substrateRms').value = rms;
+    }
     const saved = families.get(previousFamily);
     const axis = ui('axis').value;
     const axes = crystal() ? Object.entries(crystalAxes).map(([id, [name]]) => new Option(name, id)) :
         [new Option('Grazing angle','angle'), new Option('Photon energy','energy')];
     if (zone()) axes.push(new Option('Normalized radius','radius'));
     ui('axis').replaceChildren(...axes);
-    ui('axis').value = saved?.[0] ?? (zone() ? 'energy' : axes.some(o => o.value === axis) ? axis : 'angle');
+    ui('axis').value = saved?.[0] ?? (zone() || plate() ? 'energy' : axes.some(o => o.value === axis) ? axis : 'angle');
     ui('aminTitle').textContent = crystal() ? 'Min (µrad)' : 'Min (°)';
     ui('amaxTitle').textContent = crystal() ? 'Max (µrad)' : 'Max (°)';
     for (const id of ['amin','amax']) {
@@ -346,6 +376,7 @@ function changeFamily() {
         ui(id).max = crystal() ? 1e6 : 90;
     }
     const grid = crystal() ? [8000, 15000, -120, 160, 384, 256] :
+        plate() ? [8000,20000,85,90,640,384] :
         zone() ? [300,2000,85,90,96,64] :
         optic() === 'blazed' ? [500, 1200, .5, 4, 96, 64] :
         grating() ? [500, 2000, .5, 6, 96, 64] : [4000, 15000, .05, 4, 640, 384];
@@ -442,6 +473,12 @@ function parameters() {
     }
     if (grating()) Object.assign(cfg, gratingProfile());
     if (zone()) Object.assign(cfg, zoneProfile());
+    if (plate()) {
+        cfg.geometry = 'transmitted';
+        cfg.thickness = number('plateThickness');
+        if (cfg.thickness <= 0) throw new Error('Plate thickness must be positive.');
+        if (cfg.bottom) cfg.rear = ui('rear').checked;
+    }
     if (cfg.bottom && !grating()) cfg.roughness = number('roughness');
     if (cfg.top) cfg.pairs = number('pairs');
     if (cfg.optic === 'coated') cfg.substrateRms = number('substrateRms');
@@ -455,6 +492,7 @@ function describe(cfg) {
     if (cfg.top) name = `(${cfg.top.name} / ${cfg.bottom.name}) × ${cfg.pairs} on ${name}`;
     else if (cfg.bottom) name = `${cfg.bottom.name} on ${name}`;
     if (cfg.preset) name += ` · ${cfg.preset}`;
+    if (cfg.geometry === 'transmitted' && cfg.thickness) name += ` · ${cfg.thickness} mm`;
     if (cfg.order != null) name += ` · order ${cfg.order}`;
     const fixed = cfg.axis === 'map' ? (cfg.crystal ? 'Energy × Δθ' : 'Energy × angle') :
         fixedAngle(cfg.axis) ? +cfg.fixed.toPrecision(8) + '° grazing' : cfg.fixed + ' eV';

@@ -1,9 +1,9 @@
 # xrtReflectivity for the browser
 
-Choose a mirror, coating, periodic multilayer, flat or bent crystal,
+Choose a mirror, plate, coating, periodic multilayer, flat or bent crystal,
 grating or zone plate. Scan photon energy, angle or both. The worker calculates
 complex s and p amplitudes locally. Crystals, gratings and zone plates require WebGPU.
-Mirrors, coatings and periodic multilayers also have a JavaScript CPU path.
+Mirrors, plates, coatings and periodic multilayers also have a JavaScript CPU path.
 
 ## Try it online
 
@@ -64,6 +64,29 @@ No Python, npm, external CDN or calculation service is required at runtime.
   for the arithmetic mean of the two polarized intensities. Drag horizontally
   to zoom. CSV export includes the entire scan, complex s and p amplitudes,
   intensities, parameters and the backend that produced the data.
+
+### Mirrors and plates
+
+Use **Mirrors and multilayers** for reflection from the front surface or
+stack. For transmission select **Plates · transmission**, then choose
+**Bulk**, **Coated** or **Multilayer**. The substrate thickness is measured
+normal to the surface in mm. Film thicknesses and RMS roughness are in nm.
+The initial plate scan uses a 0.1 mm Si substrate at normal incidence
+(90° grazing), with zero roughness for added layers.
+
+- **Bulk** follows the direct refracted ray through both interfaces. The
+  path length inside the material sets the absorption and optical phase.
+  Rays below the critical angle have zero transmitted amplitude.
+- **Coated** and **Multilayer** retain interference inside the front stack.
+  As in desktop xrtReflectivity, transmission through the substrate is
+  single-pass by default. Check **Include rear-face reflections** to include
+  coherent returns from the substrate’s rear surface. Use a fine enough scan
+  to resolve substrate fringes.
+
+The browser computes both Snell radicands, normal wavevectors and complex
+propagation factors in FP64 before uploading them to the shared Fresnel
+shaders. The CPU FP64 path accepts the same inputs. Transmission exports
+include Ts, Tp, their unpolarized mean and both complex amplitudes.
 
 ### Crystals
 
@@ -230,6 +253,7 @@ python -m unittest discover -s tests/gui -p test_xrtReflectivityWeb.py -v
 The tests check shader identity and use Node.js, if installed, to compare
 the JavaScript FP64 calculation against NumPy. The reference cases cover the
 Si critical angle, the Si edge in silica, an Au coating, C/W multilayers,
+single-pass and coherent transmission, long plate phases,
 all four scattering table choices and non-square maps spanning multiple batches.
 The diffraction tests compare flat crystal phases with the analytical solution
 and check packed browser inputs and phase factors against the desktop runner

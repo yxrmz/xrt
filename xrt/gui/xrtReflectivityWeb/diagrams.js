@@ -179,6 +179,35 @@ function slab(x, y, width, height, color, surface) {
         (surface ? face([a,b,back(b),back(a)],surface) : '');
 }
 
+export function plateSketch({colors, coated, multi, rear, top, bottom, substrate}) {
+    const left = 32, width = 161, floor = 104;
+    const layers = multi ? ['bottom','top','bottom','top','bottom','top'] : coated ? ['bottom'] : [];
+    const h = multi ? 4 : 11, start = 52+h*layers.length;
+    let svg = slab(left,start,width,floor-start,colors.substrate,layers.length ? null : '#bdcbd6');
+    layers.forEach((key,i) => {
+        const face = i === layers.length-1 ? (multi ? 'url(#face)' : '#759bc0') : null;
+        svg += slab(left,start-(i+1)*h,width,h,colors[key],face);
+    });
+    const legend = (key,material,y) =>
+        `<rect x="219" y="${y-8}" width="9" height="9" rx="1" fill="${colors[key]}"/>` +
+        text(234,y,short(material));
+    if (multi) svg += legend('top',top,42);
+    if (layers.length) svg += legend('bottom',bottom,62);
+    svg += legend('substrate',substrate,85);
+    svg += stroke(`M18 ${start}h10m-5 0V${floor}m-5 0h10`,'#597884') +
+        text(10,(floor+start)/2+4,'d','font-style="italic"');
+    const arrow = 'marker-end="url(#arrow)"';
+    const inside = [[76,45],[122,floor]];
+    const step = (floor-start)*46/(floor-45);
+    if (rear && layers.length) inside.push([122+step,start],[122+2*step,floor]);
+    svg += stroke(line(inside),'#fff',3.4) +
+        stroke(line(inside),'#da6329',1.8,'stroke-dasharray="4 3"') +
+        stroke('M52 5L76 45','#da6329',2.3,arrow) +
+        stroke('M122 104l21 35','#da6329',2.3,arrow);
+    if (rear && layers.length) svg += stroke(`M${122+2*step} 104l18 30`,'#da6329',1.5,arrow);
+    return svg;
+}
+
 export function gratingSketch({optic, density, order, aspect, depth, blaze, antiblaze,
                                pairs, topWidth, bottomWidth, materials, colors,
                                preset, geometry, base}) {
