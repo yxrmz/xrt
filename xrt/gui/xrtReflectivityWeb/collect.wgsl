@@ -28,7 +28,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             nonfinite(raw[base+s]) || nonfinite(raw[base+p])) {
             field = Result(vec2f(0), vec2f(0), 3u);
         } else {
-            let sign_im = vec2f(1, select(1.0, -1.0, grating));
+            let sign_im = vec2f(1, select(1.0, -1.0, grating && !transmit));
             field.s = sign_im * product(bitcast<vec2f>(raw[base+s]), factor);
             field.p = sign_im * product(bitcast<vec2f>(raw[base+p]), factor);
             if (grating && max(dot(field.s, field.s), dot(field.p, field.p)) > 1.00001) {

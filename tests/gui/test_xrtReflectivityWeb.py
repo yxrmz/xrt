@@ -55,7 +55,7 @@ def diffraction_cases():
                 density=1200., order=-1, substrate=dict(name='Au', density=19.32))
     yield dict(base, optic='laminar', depth=15., aspect=.5)
     yield dict(base, optic='blazed', blaze=1.5, antiblaze=6)
-    yield dict(base, optic='etched', aspect=.3, pairs=40,
+    yield dict(base, optic='mlGrating', preset='etched', aspect=.3, pairs=40,
                top=dict(name='C', density=1.7, width=3.),
                bottom=dict(name='W', density=19.3, width=2.),
                substrate=dict(name='Si', density=2.33))
@@ -100,13 +100,16 @@ def reference(case, gpu=None):
             return np.asarray(c.get_amplitude_pytte_wgpu(*args, **radii, ucl=gpu))
         return np.asarray(c.get_amplitude_pytte_numpy(*args, **radii))
     m = mat('substrate')
-    if case['optic'] in ('laminar', 'blazed', 'etched'):
-        if case['optic'] == 'etched':
+    if case['optic'] in ('laminar', 'blazed', 'mlGrating'):
+        if case['optic'] == 'mlGrating':
+            base = case.get('base')
             m = rm.MultilayerGrating(
                 substrate=m, tLayer=mat('top'), tThickness=case['top']['width']*10,
                 bLayer=mat('bottom'), bThickness=case['bottom']['width']*10,
-                nPairs=case['pairs'], preset='etched')
-            shape = dict(aspect=case['aspect'])
+                nPairs=case['pairs'], preset=case['preset'],
+                substThickness=np.inf if base is None else base*10,
+                geom=case.get('geometry', 'reflected'))
+            shape = dict(aspect=case['aspect'], depth=case.get('depth', 0)*1e-6)
         else:
             m = rm.Grating(substrate=m, reducedSolver='8+4+4')
             if case['optic'] == 'laminar':
@@ -205,6 +208,15 @@ const results = [];
 for (const [optic, {fields}] of Object.entries(checks)) {
     const config = checkConfig(optic);
     results.push({config, fields});
+    if (config.optic === 'mlGrating') {
+        await assert.rejects(prepare(catalog, {...config, preset:'checkerboard'}), /equally thick/);
+        await assert.rejects(prepare(catalog, {...config, preset:'coated',depth:-1}), /depth/);
+        await assert.rejects(prepare(catalog, {...config, geometry:'transmitted', base:null}), /finite/);
+        const {batch} = await prepare(catalog, {...config, pairs:1000});
+        const job = batch(0,2);
+        assert.equal(job.layout.transmit,config.geometry === 'transmitted');
+        assert.ok(job.inputs[5].length < 100); // compact cells, regardless of repeats
+    }
     if (optic !== 'blazed') {
         for (const aspect of [0, -.1, 1.01, NaN])
             await assert.rejects(prepare(catalog, {...config, aspect}), /Land/);
@@ -238,7 +250,7 @@ for (const [optic, {fields}] of Object.entries(checks)) {
     assert.deepEqual(retry.constants, attempts[1].constants);
     assert.ok(retry.constants.workspace < baseline.constants.workspace);
     assert.equal(2*retry.scratch, attempts[1].scratch);
-    assert.equal(retry.scratch, {laminar:6144, blazed:8320, etched:18360}[optic]);
+    assert.equal(retry.scratch, {laminar:6144, blazed:8320, mlGrating:18360, mlTransmission:20160}[optic]);
     assert.equal(plan.size*24 % 256, 0);
     gpu.probe = () => new Float64Array(8);
     await assert.rejects(checkGrating(gpu, catalog, optic), /zero solver output/);
@@ -266,7 +278,11 @@ for (const geometry of ['Bragg reflected','Bragg transmitted','Laue reflected','
 const options = {density:1000, order:-1, aspect:.5, depth:15, pairs:40, topWidth:3, bottomWidth:2,
     blaze:1.5, antiblaze:6, materials:{top:'C',bottom:'W',substrate:'Si'},
     colors:{top:'teal',bottom:'blue',substrate:'gray'}};
-const gratings = ['laminar','blazed','etched'].map(optic => gratingSketch({...options,optic}));
+const gratings = ['laminar','blazed'].map(optic => gratingSketch({...options,optic}));
+for (const preset of ['etched','coated','checkerboard']) {
+    gratings.push(gratingSketch({...options, optic:'mlGrating', preset,
+        bottomWidth:preset === 'checkerboard' ? 3 : 2}));
+}
 console.log(JSON.stringify({cuts, gratings}));
 """
 
@@ -331,7 +347,7 @@ class TestWebReflectivity(unittest.TestCase):
         for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
-                     'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js'):
+                     'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js'):
             self.assertTrue((self.site / name).is_file())
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the optical sketches')
@@ -361,11 +377,14 @@ class TestWebReflectivity(unittest.TestCase):
                 expected = g0 if geometry.endswith('transmitted') else gh
                 np.testing.assert_allclose([-incoming[1], -outgoing[1], incoming @ normal],
                                            [g0, expected, plane], atol=1e-10)
-        for svg, height in zip(sketches['gratings'], ('15', '20.96', '200')):
+        for svg, height in zip(sketches['gratings'], ('15', '20.96', '200', '215', '243')):
             self.assertIn('p = 1 µm', svg)
             self.assertIn(f'h = {height} nm', svg)
             self.assertNotIn('NaN', svg)
         self.assertIn('40 pairs', sketches['gratings'][2])
+        for diagram in sketches['gratings'][3:]:
+            # Front and side of five top layers in each of six columns, plus legend.
+            self.assertEqual(diagram.count('fill="teal"'), 2*5*6+1)
 
     def test_footer(self):
         html = (self.site / 'index.html').read_text(encoding='utf-8')
@@ -390,7 +409,7 @@ class TestWebReflectivity(unittest.TestCase):
             self.assertIn(f'>{revision[:8]}</a>', html)
             self.assertTrue((root / 'LICENSE.txt').is_file())
             for name in ('style.css', 'app.js', 'worker.js', 'diffraction.js',
-                         'gratingCheck.js', 'collect.wgsl', 'grating_reduced.wgsl',
+                         'gratingCheck.js', 'gratingStack.js', 'collect.wgsl', 'grating_reduced.wgsl',
                          'colormaps.js', 'data/catalog.json', 'data/laminar-0.5.json'):
                 self.assertTrue((root / prefix / name).is_file(), name)
                 self.assertFalse((root / name).exists(), name)
@@ -409,7 +428,7 @@ class TestWebReflectivity(unittest.TestCase):
         # Eigensolvers can choose different signs, permutations and bases
         # within repeated eigenvalues. Compare the reconstructed operators.
         def unpack(table):
-            if optic == 'etched':
+            if optic == 'mlGrating':
                 v = table[240:].reshape(15, 15)
                 return table[:225], v @ (table[225:240, None] * v.T)
             spectrum = table[256+51*64:-1].reshape(51, 33)
@@ -429,6 +448,14 @@ class TestWebReflectivity(unittest.TestCase):
         blazed = next(c for c in cases if c['optic'] == 'blazed')
         cases.extend(dict(blazed, blaze=b, antiblaze=a)
                      for b, a in [(1.2345, 5.4321), (.725, 4.13), (4.2, 2.3)])
+        ml = next(c for c in cases if c['optic'] == 'mlGrating')
+        profiles = [ml, dict(ml, preset='checkerboard', top=dict(ml['top'], width=2.))]
+        profiles.extend(dict(ml, preset='coated', depth=d, pairs=4)
+                        for d in (0., 2., 5., 7.25, 13.4, 20., 31.))
+        for config in profiles:
+            for beam, base in [('reflected', None), ('reflected', 6.5),
+                               ('transmitted', 0.), ('transmitted', 6.5)]:
+                cases.append(dict(config, geometry=beam, base=base, points=3, rows=2))
         for angle in (-5., 8.):
             cases.extend(dict(c, asymmetry=angle, rotation=27., hkl='1, -1, 1')
                          for c in cases[:6])
@@ -451,7 +478,8 @@ class TestWebReflectivity(unittest.TestCase):
         self.assertEqual(len(cases), len(jobs))
         for case, job in zip(cases, jobs):
             with self.subTest(optic=case['optic'], geom=case.get('geometry'),
-                              asymmetry=case.get('asymmetry')):
+                              preset=case.get('preset'), depth=case.get('depth'),
+                              base=case.get('base'), asymmetry=case.get('asymmetry')):
                 factors = np.asarray(job['factors'], float).view(np.complex128)
                 if case['optic'] == 'crystal':
                     # The zero-gradient limit must reproduce the analytical
@@ -491,12 +519,18 @@ class TestWebReflectivity(unittest.TestCase):
                     table[:4*n*n].reshape(4, n, n)[:] *= np.outer(signs, signs)
                     job['inputs'][1] = table
                 for i, (actual, ref) in enumerate(zip(job['inputs'], capture.inputs)):
+                    if case['optic'] == 'mlGrating' and i == 5:
+                        # The plan mixes FP32 widths and integer column IDs and
+                        # repeats. Float tolerances would hide wrong bit patterns.
+                        np.testing.assert_array_equal(np.asarray(actual, np.float32).view(np.uint32),
+                                                      ref.view(np.uint32).ravel())
+                        continue
                     if case.get('aspect') in custom and i == (1 if case['optic'] == 'laminar' else 3):
                         self.check_land_table(actual, ref, case['optic'])
                         continue
                     np.testing.assert_allclose(actual, ref.view(np.float32).ravel(),
                                                atol=2e-7, rtol=2e-6)
-                if case['optic'] != 'bent':
+                if case['optic'] != 'bent' and case.get('geometry') != 'transmitted':
                     factors = factors.conj()
                 np.testing.assert_allclose(.125*factors, expected[0], atol=2e-7)
 

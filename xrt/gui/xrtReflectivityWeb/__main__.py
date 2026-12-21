@@ -75,7 +75,7 @@ def grating_tables(data):
         land = aspect*np.sinc(aspect*(modes[:, None]-modes))
         values, vectors = reduced._land_modes(stack, aspect)
         table = np.r_[land.ravel(), values, vectors.ravel()]
-        write_json(data / f'etched-{aspect}.json', dict(table=table.tolist()))
+        write_json(data / f'mlGrating-{aspect}.json', dict(table=table.tolist()))
     blaze_params = (blaze._ROTATION.real, blaze._ROTATION.imag,
                     blaze._TRACE_TOLERANCE, blaze._SIGN_TOLERANCE_FP32)
     for angle in angles:

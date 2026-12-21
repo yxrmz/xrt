@@ -35,12 +35,13 @@ async function calculate({id, config, view}) {
     }
     if (gpuOnly && !accelerated) throw new Error('Crystal and grating calculations require WebGPU. ' + reason);
     let plan;
-    if (['laminar','blazed','etched'].includes(config.optic)) {
-        plan = gratingPlans.get(config.optic);
+    if (['laminar','blazed','mlGrating'].includes(config.optic)) {
+        const key = config.geometry === 'transmitted' ? 'mlTransmission' : config.optic;
+        plan = gratingPlans.get(key);
         if (!plan) {
             const {checkGrating} = await import('./gratingCheck.js');
-            plan = await checkGrating(gpu, catalog, config.optic);
-            gratingPlans.set(config.optic, plan);
+            plan = await checkGrating(gpu, catalog, key);
+            gratingPlans.set(key, plan);
         }
         if (plan.failures.length) reason = gpu.adapterName + ' · ' + plan.failures.join(' · ');
     }

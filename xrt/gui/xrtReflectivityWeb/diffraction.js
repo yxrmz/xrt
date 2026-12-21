@@ -1,10 +1,12 @@
 // Desktop solver input layouts follow raycing/mywgpu.py. Keep grazing
 // differences, material properties and origin phases in FP64 until upload.
-import {material, readAsset, divide, root, exponential} from './materials.js';
+import {material, readAsset, divide, multiply, root, exponential} from './materials.js';
+import {stackPlan} from './gratingStack.js';
 import {reflection, structure, compliance} from './crystal.js';
 
 const pi = Math.PI;
 const scale = ([x, y], s) => [s*x, s*y];
+const add = ([x,y],[u,v]) => [x+u,y+v];
 const floats = n => new Float32Array(n);
 
 export async function diffraction(catalog, cfg, energies, angles) {
@@ -140,7 +142,10 @@ async function crystal(catalog, cfg, energies) {
 async function grating(catalog, cfg, energies) {
     const {optic, order, density, aspect, blaze, antiblaze} = cfg;
     const sizes = catalog.gratings;
-    const etched = optic === 'etched', blazed = optic === 'blazed';
+    const stacked = optic === 'mlGrating', blazed = optic === 'blazed';
+    const transmit = stacked && cfg.geometry === 'transmitted';
+    if (stacked && (cfg.base != null || transmit) && !(Number.isFinite(cfg.base) && cfg.base >= 0))
+        throw new RangeError('Use a nonnegative base thickness, finite for transmission.');
     if (blazed && !(blaze > 0 && blaze < 90 && antiblaze > 0 && antiblaze < 90))
         throw new RangeError('Blaze and antiblaze must each be greater than 0° and less than 90°.');
     if (!blazed && !(aspect > 0 && aspect <= 1))
@@ -161,7 +166,8 @@ async function grating(catalog, cfg, energies) {
         const {landTable} = await import('./gratingGeometry.js');
         table = landTable(sizes, optic, aspect);
     }
-    const media = etched ? [cfg.substrate, cfg.bottom, cfg.top] : [cfg.substrate];
+    if (stacked) geometry = stackPlan(cfg);
+    const media = stacked ? [cfg.substrate, cfg.bottom, cfg.top] : [cfg.substrate];
     const indices = await Promise.all(media.map(m => material(catalog, cfg.table, m)));
     const columns = Array.from(energies, energy => {
         const k = energy/catalog.chbar;
@@ -173,7 +179,7 @@ async function grating(catalog, cfg, energies) {
         return {k, chi, step};
     });
     function allocate(count) {
-        const solver = {laminar, blazed:blazeProfile, etched:stack}[optic];
+        const solver = {laminar, blazed:blazeProfile, mlGrating:stack}[optic];
         const {pack, ...job} = solver(count, cfg, catalog.gratings, geometry, table);
         function write(j, {k, chi, step}, angle) {
             const z = Math.sin(angle*pi/180), t = Math.cos(angle*pi/180);
@@ -181,12 +187,13 @@ async function grating(catalog, cfg, energies) {
             const beta = Math.sqrt(Math.max(0, z*z - shift*(2*t + shift)));
             // Positive orders use the mirrored reduced basis. Evanescent
             // exits have zero flux and never divide by beta at the cutoff.
-            const signed = !etched && order > 0 ? -step : step;
+            const signed = !stacked && order > 0 ? -step : step;
             pack(j, z, t, signed, k, chi, beta);
             if (!beta || (aspect === 1 && order !== 0)) return [0, 0];
             let phase = pi*aspect*order;
             if (blazed) phase = pi*(geometry.height*(z+beta) - geometry.a*shift)/step;
-            if (etched) phase -= k*10*(cfg.top.width+cfg.bottom.width)*cfg.pairs*(z+beta);
+            if (transmit) phase -= k*z*(geometry.height+geometry.relief+10*cfg.base);
+            else if (stacked) phase -= k*geometry.height*(z+beta);
             return scale([Math.cos(phase), Math.sin(phase)], Math.sqrt(beta/z));
         }
         return {write, ...job, groups:count};
@@ -265,19 +272,29 @@ function blazeProfile(count, cfg, sizes, {a, height, basis, projected}, table) {
             layout:{stride:4, s:0, p:1, flag:2, grating:true}};
 }
 
-function stack(count, cfg, {stack:center}, geometry, table) {
+// Finite support from zone_plate._support. Use decaying waves only and
+// evaluate (1-exp(2i k q d))/2 without cancellation at the critical angle.
+function support(q, beta, eps, length) {
+    const y = divide(q,eps);
+    if (length === null) return [y];
+    if (!length) return [beta,[1,0]];
+    const u = -length*q[1], v = length*q[0], p = exponential([u,v]);
+    const odd = [p[1]*p[1]-.5*Math.expm1(2*u), -p[0]*p[1]];
+    const even = [1-odd[0],-odd[1]];
+    const ratio = y[0] || y[1] ? divide(odd,y) : [length*eps[1],-length*eps[0]];
+    const den = add(even,multiply(beta,ratio));
+    return [divide(add(multiply(beta,even),multiply(y,odd)),den),divide(p,den)];
+}
+
+function stack(count, cfg, {stack:center}, {plan}, table) {
     const n = 2*center+1, workspace = 6*n*n+3*n;
     const params = floats(4*count), waves = floats(4*n*count);
-    const media = floats(8*count), boundary = floats(4*n*count);
-    // Bottom-to-top cell, terminated with the repeat count. Each layer
-    // has a float width in Å and three uints (land, groove, repeats).
-    const plan = new Uint32Array([0, 2, 0, 0, 0, 3, 0, cfg.pairs]);
-    const widths = new Float32Array(plan.buffer);
-    widths[0] = 10*cfg.bottom.width;
-    widths[4] = 10*cfg.top.width;
+    const transmit = cfg.geometry === 'transmitted', stride = transmit ? 2*n : n;
+    const media = floats(8*count), boundary = floats(4*stride*count);
     function pack(j, z, t, step, k, chi) {
         const ref = Math.max(z, .5*Math.sqrt(Math.max(...chi.map(c => Math.hypot(...c)))));
         const [r, im] = chi[0];
+        const length = cfg.base == null ? null : k*10*cfg.base;
         params.set([z, k, ref, 0], 4*j);
         media.set([0, 0, ...chi.flat()], 8*j);
         for (let i = 0; i < n; i++) {
@@ -285,15 +302,18 @@ function stack(count, cfg, {stack:center}, geometry, table) {
             const delta = -shift*(2*t+shift), b2 = z*z+delta;
             waves.set([t+shift, delta, b2, -delta/(z+Math.sqrt(Math.max(b2, 0)))], 4*(j*n+i));
             const q = root([b2+r, im]);
+            const beta = root([b2,0]);
             for (let pol = 0; pol < 2; ++pol) {
-                const [x, y] = pol ? divide(q, [1+r, im]) : q;
-                boundary.set(divide([ref-x, -y], [ref+x, y]), 2*((2*j+pol)*n+i));
+                const [[x,y],exit] = support(q,beta,pol ? [1+r,im] : [1,0],length);
+                const index = 2*((2*j+pol)*stride+i);
+                boundary.set(divide([ref-x,-y],[ref+x,y]),index);
+                if (transmit) boundary.set(divide(scale(exit,2*ref),[ref+x,y]),index+2*n);
             }
         }
     }
     const s = center+cfg.order;
     return {pack, kernel:'grating_multilayer', inputs:[params, waves, boundary, table, media, plan],
-            scratch:32*n*n*count, constants:{...matrix(n), center, transmit:false,
-                track_exit:false, workspace, spill:true},
-            layout:{stride:2*n+1, s, p:n+s, flag:2*n, grating:true}};
+            scratch:(transmit ? 40 : 32)*n*n*count, constants:{...matrix(n), center, transmit,
+                track_exit:transmit, workspace, spill:true},
+            layout:{stride:2*n+1, s, p:n+s, flag:2*n, grating:true, transmit}};
 }

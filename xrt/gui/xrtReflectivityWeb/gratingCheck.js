@@ -6,6 +6,8 @@ import {prepare} from './materials.js';
 // NumPy FP64, [Re(s), Im(s), Re(p), Im(p)] at 2 and 3 degrees.
 // test_xrtReflectivityWeb checks these values against the desktop solver.
 const gold = {name:'Au', density:19.32};
+const bilayer = {substrate:{name:'Si', density:2.33}, aspect:.3,
+    top:{name:'C', density:1.7, width:3}, bottom:{name:'W', density:19.3, width:2}};
 export const checks = {
     laminar: {
         shape: {substrate:gold, aspect:.5, depth:15},
@@ -17,11 +19,16 @@ export const checks = {
         fields: [.30394032, .13564571, .30287286, .13692548,
                  .01785358, -.23107121, .01875316, -.23071603]
     },
-    etched: {
-        shape: {substrate:{name:'Si', density:2.33}, aspect:.3, pairs:40,
-                top:{name:'C', density:1.7, width:3}, bottom:{name:'W', density:19.3, width:2}},
+    mlGrating: {
+        shape: {...bilayer, preset:'etched', pairs:40},
         fields: [.02264017, .08179199, .02248216, .08170096,
                  -.00197597, -.03983092, -.00193706, -.03967064]
+    },
+    mlTransmission: {
+        shape: {...bilayer, optic:'mlGrating', preset:'coated', pairs:4, depth:7.5,
+                geometry:'transmitted', base:5},
+        fields: [.04645757, -.13391854, .04589045, -.13366395,
+                 .02823141, -.14899120, .02765377, -.14891445]
     }
 };
 
@@ -60,7 +67,7 @@ function diagnose(job, raw, expected, j) {
     const x = job.factors[2*j], y = job.factors[2*j+1];
     const values = [s,p].flatMap(k => {
         const a = raw[base+2*k], b = raw[base+2*k+1];
-        return [a*x-b*y, -a*y-b*x]; // independent check of collect.wgsl
+        return [a*x-b*y, (job.layout.transmit ? 1 : -1)*(a*y+b*x)];
     });
     if (!values.every(Number.isFinite)) return 'nonfinite solver output';
     if (values.every(v => v === 0)) return 'zero solver output';

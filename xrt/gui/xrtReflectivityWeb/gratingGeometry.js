@@ -110,10 +110,10 @@ const cache = new Map();
 export function landTable(sizes, optic, aspect) {
     const previous = cache.get(optic);
     if (previous?.sizes === sizes && previous.aspect === aspect) return previous.table;
-    const etched = optic === 'etched';
-    const land = fourierMask(2*(etched ? sizes.stack : sizes.truncation)+1,aspect);
+    const stacked = optic === 'mlGrating';
+    const land = fourierMask(2*(stacked ? sizes.stack : sizes.truncation)+1,aspect);
     const modes = eigen(land);
-    const table = Float32Array.from(etched ?
+    const table = Float32Array.from(stacked ?
         [...land.flat(), ...modes.values, ...modes.vectors.flat()] :
         reducedTable(land,modes,sizes));
     cache.set(optic,{sizes,aspect,table});

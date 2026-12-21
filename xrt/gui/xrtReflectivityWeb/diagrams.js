@@ -1,3 +1,5 @@
+import {stackProfile} from './gratingStack.js';
+
 // Cross sections are schematic. The arrows select the incident beam (orange),
 // the requested exit (orange) and the reciprocal lattice vector H (blue).
 const rad = Math.PI / 180;
@@ -149,33 +151,46 @@ function slab(x, y, width, height, color, surface) {
 }
 
 export function gratingSketch({optic, density, order, aspect, depth, blaze, antiblaze,
-                               pairs, topWidth, bottomWidth, materials, colors}) {
-    const etched = optic === 'etched', blazed = optic === 'blazed';
+                               pairs, topWidth, bottomWidth, materials, colors,
+                               preset, geometry, base}) {
+    const stacked = optic === 'mlGrating', blazed = optic === 'blazed';
+    const profile = stacked && stackProfile({preset,depth,pairs,
+        top:{width:topWidth},bottom:{width:bottomWidth}});
     const full = !blazed && aspect === 1;
     const p = 57, left = 24, floor = 102, substrate = colors.substrate;
     const period = 1e6/density; // nm
     const front = Math.tan(blaze*rad), rear = Math.tan(antiblaze*rad);
     const fraction = blazed ? rear/(front+rear) : aspect;
-    const height = etched ? pairs*(topWidth+bottomWidth) : blazed ? period*fraction*front : depth;
-    const h = clamp(31*Math.pow(height/period/.02,.22),13,42);
+    const height = stacked ? profile.relief+profile.height : blazed ? period*fraction*front : depth;
+    const h = stacked ? 48 : clamp(31*Math.pow(height/period/.02,.22),13,42);
     const y = floor-h;
-    let svg = slab(left,floor,3*p,18,substrate,'#c0d0db');
-    // The etched preset has alternating materials only in the lands. Keep
-    // the top/bottom width ratio and show representative pairs for tall stacks.
+    const baseHeight = stacked && base === 0 ? 0 : 18;
+    let svg = baseHeight ? slab(left,floor,3*p,baseHeight,substrate,'#c0d0db') : '';
+    // Compress tall stacks in whole periods, keeping the relative facet
+    // offset (in particular the half-period shift of a checkerboard).
     const repeats = Math.min(5,pairs);
-    const pitch = h/repeats, top = pitch*topWidth/(topWidth+bottomWidth);
+    function bilayers(x, w, start, pitch) {
+        const top = pitch*topWidth/(topWidth+bottomWidth);
+        for (let j = repeats-1; j >= 0; j--) {
+            const row = start+j*pitch;
+            svg += slab(x,row+top,w,pitch-top,colors.bottom) +
+                slab(x,row,w,top,colors.top,j === 0 ? 'url(#face)' : null);
+        }
+    }
     for (let i = full ? 0 : 2; i >= 0; i--) {
         const x = left+i*p, w = full ? 3*p : fraction*p;
         if (blazed) {
             const a = [x,floor], crest = [x+w,y], b = [x+p,floor];
             svg += face([crest,b,back(b),back(crest)],'#536f89') +
                 face([a,crest,back(crest),back(a)],'url(#face)') + face([a,crest,b],substrate);
-        } else if (etched) {
-            for (let j = repeats-1; j >= 0; j--) {
-                const row = y+j*pitch;
-                svg += slab(x,row+top,w,pitch-top,colors.bottom) +
-                    slab(x,row,w,top,colors.top,j === 0 ? 'url(#face)' : null);
-            }
+        } else if (stacked) {
+            const offset = profile.relief/profile.period;
+            const shown = offset >= pairs ? repeats+Math.min(1,offset-pairs) :
+                Math.min(repeats-1,Math.floor(offset))+offset%1;
+            const pitch = h/(repeats+shown);
+            if (profile.coated && !full) bilayers(x+w,p-w,floor-repeats*pitch,pitch);
+            if (shown) svg += slab(x,floor-shown*pitch,w,shown*pitch,substrate);
+            bilayers(x,w,y,pitch);
         } else {
             svg += slab(x,y,w,h,substrate,'#b9ced9');
         }
@@ -183,16 +198,20 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
     const x = left+p+fraction*p*(blazed ? 1 : .5)+7;
     const z = y-6.5;
     const run = Math.min(68,206-x);
-    svg += full && order !== 0 ? stroke(line([[x-82,z-35],[x,z]]),'#da6329',2.3,'marker-end="url(#arrow)"') :
-        beams([x-82,z-35],[x,z],[x+run,z-run*(.43-.16*Math.sign(order))]);
-    if (!full || etched) svg += stroke(`M12 ${y}h9m-5 0V${floor}m-4 0h9`,'#597884') +
+    const transmit = geometry === 'transmitted';
+    if (transmit || (full && order !== 0)) {
+        const arrow = (a,b) => stroke(line([a,b]),'#da6329',2.3,'marker-end="url(#arrow)"');
+        svg += arrow([x-82,z-35],[x,z]);
+        if (!full || !order) svg += arrow([x+12,floor+baseHeight],[x+run,136-3*Math.sign(order)]);
+    } else svg += beams([x-82,z-35],[x,z],[x+run,z-run*(.43-.16*Math.sign(order))]);
+    if (!full || stacked) svg += stroke(`M12 ${y}h9m-5 0V${floor}m-4 0h9`,'#597884') +
         text(5,(floor+y)/2+4,'h','font-style="italic"');
     svg += stroke(`M${left} 124v12m0 -6h${p}m0 -6v12`,'#597884') +
         text(left+p/2,141,'p',center+' font-style="italic"');
     const nm = v => +(v >= 1000 ? v/1000 : v).toPrecision(4)+(v >= 1000 ? ' µm' : ' nm');
     const legend = (key,y) => `<rect x="220" y="${y-8}" width="8" height="8" rx="1" fill="${colors[key]}"/>` +
         text(234,y,short(materials[key]));
-    if (etched) {
+    if (stacked) {
         svg += legend('top',23)+legend('bottom',41)+legend('substrate',59) +
             text(220,82,`${pairs} ${pairs === 1 ? 'pair' : 'pairs'}`);
     } else {
@@ -202,5 +221,5 @@ export function gratingSketch({optic, density, order, aspect, depth, blaze, anti
         else svg += text(220,63,`Land  ${+(100*aspect).toPrecision(6)}%`);
     }
     return svg + text(220,103,`p = ${nm(period)}`) +
-        (full && !etched ? '' : text(220,122,`h = ${nm(height)}`));
+        (full && !stacked ? '' : text(220,122,`h = ${nm(height)}`));
 }

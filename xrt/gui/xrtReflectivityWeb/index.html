@@ -47,7 +47,7 @@
         <option value="bent">Bent crystal</option>
         <option value="laminar">Laminar grating</option>
         <option value="blazed">Blazed grating</option>
-        <option value="etched">Multilayer grating · etched</option>
+        <option value="mlGrating">Multilayer grating</option>
       </select>
       <div class="segments optics">
         <label><input type="radio" name="optic" value="mirror">Mirror</label>
@@ -97,11 +97,28 @@
         <p id="spacing"></p>
       </div>
       <div id="gratingSettings" hidden>
+        <div id="stackSettings" class="row" hidden>
+          <label>Stack preset
+            <select id="preset">
+              <option value="etched">Etched</option>
+              <option value="coated">Coated</option>
+              <option value="checkerboard">Checkerboard</option>
+            </select>
+          </label>
+          <label>Output beam
+            <select id="beam">
+              <option value="reflected">Reflected</option>
+              <option value="transmitted">Transmitted</option>
+            </select>
+          </label>
+        </div>
         <div class="row">
           <label>Lines / mm<input id="density" type="number" step="any" min="1" max="100000" value="1200" required></label>
           <label>Order<input id="order" type="number" min="-7" max="7" value="-1" required></label>
           <label id="aspectLabel">Land / period<input id="aspect" type="number" min="0" max="1" step="any" value="0.5" required></label>
           <label id="depthLabel">Depth (nm)<input id="depth" type="number" step="any" min="0.001" max="100000" value="15" required></label>
+          <label id="reliefLabel">Depth (nm)<input id="relief" type="number" step="any" min="0" max="100000" value="15" required></label>
+          <label id="baseLabel">Base (nm)<input id="base" type="text" value="auto" required title="Substrate below the grooves. Auto uses inf in reflection and 0 in transmission."></label>
           <label id="blazeLabel">Blaze angle (°)<input id="blaze" type="number" min="0" max="90" step="any" value="1.5" required></label>
           <label id="backLabel">Antiblaze (°)<input id="antiblaze" type="number" min="0" max="90" step="any" value="6" required></label>
         </div>
