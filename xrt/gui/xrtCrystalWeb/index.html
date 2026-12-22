@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crystal fields · xrt</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+      <path fill="#183550" d="M2 27 20 17 38 27 20 37Z"/>
+      <path fill="#2b9d99" stroke="white" stroke-width="1.5" d="M1 20 20 10 39 20 20 31Z"/>
+      <path fill="#77d7c8" stroke="white" stroke-width="1.5" d="M1 13 20 3 39 13 20 24Z"/>
+      <path fill="none" stroke="#df6024" stroke-width="2.5" d="m3 3 17 11L37 2"/></svg>
+      <b>xrt</b><h1>Crystal fields</h1>
+    </div>
+    <div class="status"><i></i><span id="status" role="status">Starting WebGPU…</span></div>
+  </header>
+  <main>
+    <aside class="panel">
+      <div class="row"><h2>Crystal</h2><button id="reset" class="quiet">Reset</button></div>
+      <div class="switch" role="group" aria-label="Geometry">
+        <button id="laue" aria-pressed="true">Laue</button><button id="bragg" aria-pressed="false">Bragg</button>
+      </div>
+      <div class="reflection">
+        <label>Material<select id="crystal"></select></label>
+        <label>Miller indices<input type="text" id="hkl" value="111" required
+          placeholder="h, k, l" aria-describedby="spacing" autocomplete="off" spellcheck="false"
+          title="Enter hkl as 220, 1-11 or 10, 0, 0. Press Enter to apply."></label>
+        <span id="spacing" class="muted"></span>
+      </div>
+      <div class="row group"><h3>Incident beam</h3>
+        <select id="pol" aria-label="Polarization"><option value="s">σ · s</option><option value="p">π · p</option></select>
+      </div>
+      <div id="beam"></div>
+      <div class="row group"><h3>Size &amp; cut</h3>
+        <button id="fit" class="quiet" title="Resize X and Y around the current field without moving the beam">Fit field</button>
+      </div>
+      <div id="cut"></div>
+      <div class="row group"><h3>Curvature</h3><span class="muted">1/R · m⁻¹</span></div>
+      <div id="bend"></div>
+      <div class="radii" id="radii"></div>
+    </aside>
+    {{workspace}}
+  </main>
+  <footer>Drag to orbit · Scroll or pinch to zoom · Curvature magnification affects the drawing only. The TT map uses the local tangent slab.</footer>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

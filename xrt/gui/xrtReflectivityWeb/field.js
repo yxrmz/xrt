@@ -118,18 +118,24 @@ async function planar(catalog,cfg,probe) {
     return field;
 }
 
-export async function fieldMap(catalog,cfg,x,options) {
+export function fieldPoint(catalog,cfg,x,mapAngle) {
     const {axis,fixed} = cfg;
-    const {samples,kind,tm} = options;
-    if (!(Number.isInteger(samples) && samples>=32 && samples<=4096))
-        throw new Error('Use 32–4096 depth samples.');
     const energy = axis==='energy' || axis==='map' ? x : axis==='energyOffset' ? fixed+x :
         axis==='wavelength' ? catalog.ch/(10*x) : fixed;
     // Crystal map rows are offsets in µrad. crystalField passes them to
     // the same energy-dependent Bragg geometry used by the intensity map.
-    const degrees = axis==='map' ? options.mapAngle : axis==='radius' || cfg.whole ? 90 :
+    const degrees = axis==='map' ? mapAngle : axis==='radius' || cfg.whole ? 90 :
         axis==='angle' || axis==='grazing' ? x : fixed;
     if (axis==='map' && !Number.isFinite(degrees)) throw new Error('Select a point on the energy–angle map.');
+    return {energy,degrees};
+}
+
+export async function fieldMap(catalog,cfg,x,options) {
+    const {axis} = cfg;
+    const {samples,kind,tm} = options;
+    if (!(Number.isInteger(samples) && samples>=32 && samples<=4096))
+        throw new Error('Use 32–4096 depth samples.');
+    const {energy,degrees} = fieldPoint(catalog,cfg,x,options.mapAngle);
     const probe = {...options,energy,degrees,angle:degrees*pi/180,k:10*energy/catalog.chbar,
         transmission:cfg.geometry==='transmitted'};
     if (cfg.order==null && !cfg.crystal) probe.periods = 1;

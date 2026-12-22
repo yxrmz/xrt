@@ -7,7 +7,7 @@ const product = (a, b) => a.map(row => b[0].map((_, i) =>
 
 export function reflection(cell, text) {
     // Match commons.crystalscan.parse_hkl for signed and compact triples.
-    const raw = text.trim().replace(/^[[(]|[\])]$/g, '').replaceAll('−', '-').trim();
+    const raw = text.trim().replace(/^[()[\]]+|[()[\]]+$/g, '').replaceAll('−', '-').trim();
     let parts = raw.split(/[,;\s]+/);
     if (parts.length === 1) {
         parts = raw.match(/[+-]?\d/g) ?? [];
@@ -54,8 +54,7 @@ export async function structure(cell, {hkl, d}, table) {
     };
 }
 
-export function compliance(cell, [x, y, z], phi, rotation) {
-    if (!cell.compliance) throw new Error('Elastic constants unavailable. Choose a flat crystal or another material.');
+export function orientationMatrix([x, y, z], phi, rotation) {
     // TTcrystal aligns the reciprocal vector with z, rotates in-plane
     // about z and finally tilts the crystal about y into the surface frame.
     const r = Math.hypot(x, y), u = r ? y/r : 0, v = r ? -x/r : -1;
@@ -68,8 +67,13 @@ export function compliance(cell, [x, y, z], phi, rotation) {
     ];
     const a = Math.cos(rotation), b = Math.sin(rotation);
     const p = Math.cos(phi), q = Math.sin(phi);
-    const R = product(product([[p,0,q],[0,1,0],[-q,0,p]],
-                              [[a,-b,0],[b,a,0],[0,0,1]]), align);
+    return product(product([[p,0,q],[0,1,0],[-q,0,p]],
+                           [[a,-b,0],[b,a,0],[0,0,1]]), align);
+}
+
+export function compliance(cell, vector, phi, rotation) {
+    if (!cell.compliance) throw new Error('Elastic constants unavailable. Choose a flat crystal or another material.');
+    const R = orientationMatrix(vector, phi, rotation);
     // Voigt notation uses twice the tensor shear strain.
     const axes = [[0,0],[1,1],[2,2],[1,2],[0,2],[0,1]];
     const M = axes.map(([i,j]) => axes.map(([k,l]) =>

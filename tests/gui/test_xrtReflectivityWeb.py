@@ -700,10 +700,68 @@ class TestWebReflectivity(unittest.TestCase):
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
-                     'gratingBasis.js',
+                     'gratingBasis.js', 'volumePanel.js', 'volumePanel.css', 'volume.css',
+                     'viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
+                     'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl',
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
                      'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
+    def test_volume_probe(self):
+        # Equivalent points from all axes must give the same local slab.
+        # Use nondefault tables, nonzero cut, bend and polarization.
+        code = """
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {volumePoint} from './volumePanel.js';
+import {prepare} from './model.js';
+import {reflection} from './crystal.js';
+const catalog = JSON.parse(await readFile('data/catalog.json'));
+globalThis.fetch = async url => new Response(await readFile(fileURLToPath(url)));
+const crystal = 'Si', hkl = '111', energy = 9500, alpha = 3;
+const cutoff = catalog.ch/(2*reflection(catalog.crystals[crystal],hkl).d);
+const angle = Math.asin(cutoff/energy), rock = 16.25;
+const fixed = cutoff/Math.sin(angle + rock*1e-6);
+for (const laue of [true,false]) {
+    const theta = (angle+rock*1e-6)*180/Math.PI+alpha;
+    const grazing = laue ? 90-theta : theta;
+    const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000};
+    const expected = await prepare(catalog,{...local,crystal,hkl,table:'Henke',energy,
+        laue,rock,alpha,thickness:150,km:.25,ks:-.125,rotation:37});
+    for (const [axis,x,f,offset] of [
+        ['angle',rock,energy],['map',energy,null,rock],['grazing',grazing,energy],
+        ['energy',energy,grazing],['wavelength',catalog.ch/(10*energy),grazing],
+        ['energyOffset',energy-fixed,fixed]
+    ]) {
+        const cfg = {crystal,hkl,geometry:laue?'Laue reflected':'Bragg reflected',
+            optic:'bent',axis,fixed:f,thickness:.15,rm:4,rs:-8,rotation:37,
+            asymmetry:alpha,table:'Henke'};
+        const point = volumePoint(catalog,cfg,x,offset);
+        assert.ok(Math.abs(point.rock-rock)<1e-8,axis);
+        assert.ok(Math.abs(point.energy-energy)<1e-9,axis);
+        const actual = await prepare(catalog,{...point,...local});
+        for (const [i,v] of expected.params.entries())
+            assert.ok(Math.abs(actual.params[i]-v)<1e-6*(1+Math.abs(v)),axis+' '+i);
+    }
+}
+"""
+        subprocess.run(['node', '--input-type=module', '-e', code],
+                       cwd=self.site, check=True)
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
+    def test_volume_browser(self):
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        probe = Path(__file__).with_name('volume_web_probe.cjs')
+        with tempfile.TemporaryDirectory() as target:
+            build(Path(target), revision='123456789abc')
+            run = subprocess.run(['node', str(probe), target], check=True,
+                                 stdout=subprocess.PIPE, text=True, timeout=90)
+        if run.stdout.strip() == 'no WebGPU':
+            self.skipTest('Needs WebGPU in Chrome')
 
     def test_material_selector(self):
         catalog = json.loads((self.site / 'data/catalog.json').read_text(encoding='utf-8'))

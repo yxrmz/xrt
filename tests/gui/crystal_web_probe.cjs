@@ -1,0 +1,234 @@
+// Serve only the static export under a Pages-style prefix, without opening
+// a port. This also catches root-relative imports and network dependencies.
+const {chromium} = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+async function test(browser) {
+    const page = await browser.newPage();
+    const root = 'http://localhost/xrt/crystal/';
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type()==='error') errors.push(m.text()); });
+    await page.route('**/*', route => {
+        const url = route.request().url();
+        if (!url.startsWith(root)) {
+            errors.push(url);
+            return route.abort();
+        }
+        return route.fulfill({path:path.join(process.argv[2],url.slice(root.length)||'index.html')});
+    });
+    await page.goto(root);
+    if (!await page.evaluate(async()=>!!(await navigator.gpu?.requestAdapter())))
+        return console.log('no WebGPU');
+    await page.waitForFunction(()=>document.querySelector('#grid').textContent ||
+        !document.querySelector('#notice').hidden);
+    assert.equal(await page.locator('#notice').innerText(),'');
+    assert.equal(await page.locator('#palette').inputValue(),'jet');
+    for(const [id,value] of Object.entries({sizeX:'500',sizeY:'1000',thickness:'100',
+            projection:'perspective',crystal:'Si',hkl:'111'}))
+        assert.equal(await page.locator('#'+id).inputValue(),value);
+    assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
+    assert.ok((await page.locator('#curve').getAttribute('d')).length>1000);
+    const plot=await page.locator('#map').boundingBox();
+    const profile=await page.locator('#profile').boundingBox();
+    assert.equal(profile.width,plot.width);
+    assert.equal(profile.x,plot.x);
+    await page.mouse.move(plot.x+plot.width*.5,profile.y+35);
+    assert.match(await page.locator('#faceLabel').innerText(),/ΔY/);
+    await page.mouse.move(5,5);
+    assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
+    for(const [id,max] of [['energy',50000],['thickness',2000],['rock',1000]])
+        assert.equal(Number(await page.locator('#'+id).getAttribute('max')),max);
+    await page.locator('#sizeX').fill('400');
+    await page.locator('#sizeY').fill('600');
+    await page.waitForFunction(()=>document.querySelector('#entry').max==='300');
+    await page.locator('#entryX').fill('120');
+    await page.locator('#entry').fill('42');
+    await page.locator('#sizeX').fill('80');
+    await page.waitForFunction(()=>document.querySelector('#entryX').value==='40');
+    await page.locator('#sizeY').fill('20');
+    await page.waitForFunction(()=>!document.querySelector('#clipped').hidden);
+    await page.locator('#fit').click();
+    await page.waitForFunction(()=>document.querySelector('#clipped').hidden);
+    assert.equal(await page.locator('#entryX').inputValue(),'40');
+    await page.locator('#reset').click();
+    await page.locator('#projection').selectOption('orthographic');
+    await page.locator('#crystal').selectOption('Ge');
+    assert.equal(await page.locator('#hkl').getAttribute('list'),null);
+    await page.locator('#hkl').fill('220');
+    await page.locator('#hkl').press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#planesLabel').textContent==='Ge (220) planes');
+    assert.match(await page.locator('#modulus').innerText(),/GPa/);
+    await page.locator('#hkl').fill('1 −1 1');
+    await page.waitForFunction(()=>document.querySelector('#planesLabel').textContent.includes('1 −1 1'));
+    await page.locator('#crystal').selectOption('NaCl');
+    await page.waitForFunction(()=>document.querySelector('#elastic').textContent.includes('Flat only'));
+    assert.ok(await page.locator('#km').isDisabled());
+    assert.equal(await page.locator('#ks').inputValue(),'0');
+    assert.equal(await page.locator('#modulus').innerText(),'Unavailable');
+    await page.locator('#crystal').selectOption('Si');
+    await page.waitForFunction(()=>!document.querySelector('#km').disabled);
+    assert.equal(await page.locator('#ks').inputValue(),'-0.5');
+    for(const [hkl,msg] of [['000','Miller'],['999','energy above'],['200','Extinct']]) {
+        await page.locator('#hkl').fill(hkl);
+        await page.waitForFunction(text=>document.querySelector('#notice').textContent.includes(text),msg);
+    }
+    await page.locator('#reset').click();
+    await page.waitForFunction(()=>document.querySelector('#notice').hidden &&
+        document.querySelector('#planesLabel').textContent==='Si (111) planes');
+    assert.equal(await page.locator('#projection').inputValue(),'perspective');
+    const axis = (name,coordinate)=>page.locator('#axis'+name+' line').getAttribute(coordinate).then(Number);
+    await page.waitForFunction(()=>document.querySelector('#axisZ line').hasAttribute('y2'));
+    assert.ok(await axis('Z','y2')<0 && await axis('Y','x2')<0);
+    const x0=await axis('X','x2');
+    const box=await page.locator('#volume').boundingBox();
+    const x=box.x+box.width/2, y=box.y+box.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+45,y);
+    await page.mouse.up();
+    await page.waitForFunction(start=>Number(document.querySelector('#axisX line').getAttribute('x2'))<start-5, x0);
+    await page.locator('#home').click();
+    await page.locator('#palette').selectOption('inferno');
+    await page.locator('#bragg').click();
+    await page.waitForFunction(()=>Number(document.querySelector('#axisY line').getAttribute('x2'))>0);
+    assert.equal(await page.locator('#faceLabel').innerText(),'Entrance face');
+    assert.equal(await page.locator('#thickness').inputValue(),'100');
+    assert.equal(await page.locator('#notice').innerText(),'');
+    await page.locator('#component').selectOption('0');
+    await page.waitForFunction(()=>document.querySelector('#faceLabel').textContent==='Rear face');
+    await page.locator('#thickness').fill('2000');
+    await page.waitForFunction(()=>document.querySelector('#zaxis').lastChild.textContent==='2000');
+    assert.match(await page.locator('#notice').innerText(),/Limited Fourier resolution/);
+    await page.locator('#thickness').fill('14');
+    await page.waitForFunction(()=>document.querySelector('#notice').hidden);
+    await page.locator('#sigma').fill('3');
+    await page.locator('#alpha').fill('-3');
+    await page.locator('#normals').check();
+    await page.waitForFunction(()=>document.querySelector('#grid').textContent.includes('Gaussian'));
+    await page.locator('#reset').click();
+    await page.waitForFunction(()=>document.querySelector('#grid').textContent.includes('Point'));
+    assert.equal(await page.locator('#laue').getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('#palette').inputValue(),'jet');
+    const results = await page.evaluate(async()=>{
+        const {fieldSolver} = await import('./volumeGPU.js');
+        const {prepare,N,STEPS} = await import('./model.js');
+        const {scene} = await import('./scene.js');
+        const {section} = await import('./renderer.js');
+        const {profileData} = await import('./profile.js');
+        const catalog = await (await fetch('./data/catalog.json')).json();
+        const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+        const solver = await fieldSolver(device);
+        const copy = device.createBuffer({size:solver.image.size,
+            usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+        const rows=[];
+        const view={az:.59,el:.36,zoom:1,bend:true,perspective:true};
+        const initial={laue:true,sigma:0,forward:false,energy:10000,thickness:100,
+            entry:30,entryX:12,km:.33,ks:-.5,rock:0,rotation:0,sizeX:60,sizeY:100};
+        const dot=async cfg=>scene(document.querySelector('#volume'),await prepare(catalog,cfg),view).dot;
+        const point=await dot({...initial,alpha:8});
+        view.perspective=false;
+        const ortho=await dot({...initial,alpha:8});
+        if(Math.hypot(point[0]-ortho[0],point[1]-ortho[1])<.1)
+            throw Error('Camera projection did not change');
+        view.perspective=true;
+        for (const alpha of [-40,0,30]) {
+            const changed=await dot({...initial,alpha});
+            if(Math.hypot(point[0]-changed[0],point[1]-changed[1])>1e-7)
+                throw Error('Asymmetry moved the entry point');
+        }
+        const shifted=await dot({...initial,alpha:8,entryX:0});
+        if(Math.hypot(point[0]-shifted[0],point[1]-shifted[1])<1)
+            throw Error('Entry X did not translate the section');
+        // The perspective divisor used to leak into u for lattice vertices
+        // and arrow tips. Only the TT section may sample the field buffer.
+        const bragg=await prepare(catalog,{...initial,laue:false,energy:10447,
+            thickness:103,entry:-166,entryX:0,alpha:0,rock:25,sizeX:500,sizeY:1000});
+        const canvas=document.querySelector('#volume');
+        for(const perspective of [false,true]) {
+            const textured=planes=>{
+                const {data}=scene(canvas,bragg,{...view,az:-.35,planes,normals:true,perspective});
+                const uv=[];
+                for(let i=0;i<data.length;i+=9) {
+                    const w=data[i+2],u=data[i+3],v=data[i+4];
+                    if(!(w>0) || (!perspective && w!==1))throw Error('Invalid camera depth');
+                    if(u===-1 && v===-1)continue;
+                    if(!(u>=0 && u<=1 && v>=0 && v<=1))throw Error('Invalid field UV');
+                    uv.push(w,u,v);
+                }
+                return uv;
+            };
+            const field=textured(false),withPlanes=textured(true);
+            if(!field.length || field.length!==withPlanes.length ||
+                !field.every((v,i)=>v===withPlanes[i]))throw Error('Lattice acquired field UVs');
+        }
+        const map=section(true);
+        for(let i=0;i<map.length;i+=9) {
+            if(map[i+2]!==1 || map[i]!==2*map[i+3]-1 || map[i+1]!==1-2*map[i+4])
+                throw Error('2D field UVs misaligned');
+        }
+        for (const [laue,sigma,forward,rotation,km,ks,alpha,thickness,entry=0,pi=false,
+            entryX=0,energy=10000,rock=laue?0:25,crystal='Si',hkl='111'] of [
+            [true,0,false,0,.333,-.125,8,100],
+            [true,3,false,32,1,-.45,5,100],
+            [false,3,false,20,1,-.5,2,16],
+            [false,3,true,20,1,-.5,2,16],
+            [false,0,false,0,0,0,0,14],
+            [false,0,false,0,.33,-.5,0,100],
+            [false,0,false,0,.33,-.5,0,103,-166,false,0,10447,25],
+            [true,2,true,29,1.5,-1,-23,120],
+            [true,4,false,70,-.5,2,35,80,-12,true],
+            [false,1,false,132,-1,0,-3,20,6,true],
+            [true,0,false,0,20,-20,8,100],
+            [true,1,false,30,-20,20,-5,100],
+            [false,1,false,5,20,-20,0,14],
+            [false,0,false,73,-20,20,2,14],
+            [true,3,false,52,1,-12,-30,90,4,false,500],
+            [false,2,false,10,.2,8,1,12,10,false,800],
+            [true,0,false,0,.33,-.5,8,2000,0,false,0,50000,1000],
+            [true,0,false,0,.33,-.5,8,2000],
+            [true,3,true,0,0,0,0,2000,0,false,0,50000,-1000],
+            [false,0,false,0,.33,-.5,0,30,0,false,0,50000,1000],
+            [true,2,false,28,.12,-.2,3,60,4,false,0,12000,7,'Ge','220'],
+            [false,2,false,44,.2,-.3,1,18,0,false,0,12000,20,'Diamond','1 -1 1'],
+            [true,2,false,14,1,-.5,3,80,0,true,0,14000,3,'GaAs','311'],
+            [true,3,false,31,.2,-.25,6,65,0,false,0,12000,1,'AlphaQuartz','101'],
+            [false,3,true,0,0,0,2,14,0,false,0,10000,5,'NaCl','200']
+        ]) {
+            const cfg = {laue,sigma,forward,energy,thickness,rock,crystal,hkl,
+                pi,km,ks,entry,entryX,rotation,alpha};
+            const model=await prepare(catalog,cfg);
+            const {exit}=await solver.solve(model);
+            const cmd=device.createCommandEncoder();
+            cmd.copyBufferToBuffer(solver.image,0,copy,0,copy.size);
+            device.queue.submit([cmd.finish()]);
+            await copy.mapAsync(GPUMapMode.READ);
+            const raw=new Float32Array(copy.getMappedRange());
+            const samples=[];
+            for(let i=0;i<=STEPS;i+=STEPS/16)
+                samples.push(Array.from(raw.subarray(i*N,(i+1)*N)));
+            const face=samples[laue||forward ? 16 : 0];
+            const profile=profileData(model,exit);
+            if(!exit.every((v,i)=>v===face[i]) || !(profile.peak>0) || profile.path.includes('NaN'))
+                throw Error('Exit profile does not match the selected surface');
+            const mid=laue ? (model.v0+model.vh)*thickness/2 : model.center;
+            if(Math.abs(profile.at(mid)-face[N/2])>1e-8*profile.peak)
+                throw Error('Exit profile shifted horizontally');
+            if(laue && !sigma && (profile.at(model.left)!==0 || profile.at(model.right)!==0))
+                throw Error('Displayed point-source signal outside the fan');
+            rows.push([{...cfg,indices:model.cut.hkl},model,samples]);
+            copy.unmap();
+        }
+        device.destroy();
+        return rows;
+    });
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify(results));
+}
+
+(async()=>{
+    const browser=await chromium.launch({channel:'chrome',headless:true});
+    try { await test(browser); }
+    finally { await browser.close(); }
+})().catch(e=>{ console.error(e); process.exitCode=1; });
