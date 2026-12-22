@@ -1,7 +1,33 @@
 import {batch,target,simulation} from './simulation.js';
 import {renderer} from './renderer.js';
+import {colorControls,energyControls} from './colorControls.js';
 
 const $=id=>document.getElementById(id);
+const appearance=document.documentElement.dataset;
+const theme=$('theme'),background=$('histogramBackground');
+function setTheme(light) {
+    appearance.theme=light?'light':'dark';
+    theme.title=light?'Switch to dark theme':'Switch to light theme';
+    theme.setAttribute('aria-label',theme.title);
+}
+// Keep the scene and the plot paper independent, including on reload.
+function preference(key,value) {
+    try {
+        if(value===undefined) return localStorage.getItem('xrtGlow.'+key);
+        localStorage.setItem('xrtGlow.'+key,value);
+    } catch { /* Storage may be disabled in an embedded viewer. */ }
+}
+setTheme(preference('theme')==='light');
+background.value=appearance.histograms=preference('histograms')==='white'?'white':'dark';
+theme.onclick=()=>{
+    setTheme(appearance.theme!=='light');
+    preference('theme',appearance.theme);
+};
+background.onchange=()=>{
+    appearance.histograms=background.value;
+    preference('histograms',background.value);
+};
+
 const names=['Source','Slit','Toroidal mirror','Screen'];
 const plots=names.map((title,k)=>{
     const plot=document.createElement('article');
@@ -61,6 +87,7 @@ function parameters(p,update) {
         ['size','RMS width',10,350,1,'µm'],
         ['divergence','RMS divergence',.02,.7,.01,'mrad']
     ]);
+    if(p.slitY) energyControls(root.lastElementChild,p,update);
     if(p.slitY) group('Rectangular slit',[
         ['width','Width',.05,4,.05,'mm'],['height','Height',.05,3,.05,'mm']
     ]);
@@ -85,17 +112,32 @@ function ranges(maps) {
 }
 
 async function start() {
-    const scenes=await (await fetch('./scenes.json')).json();
-    for (const s of scenes) $('scene').add(new Option(s.name,s.name));
+    const [traced,{materials,models}]=await Promise.all(['scenes','assemblies'].map(async name=>
+        (await fetch('./'+name+'.json')).json()));
+    const scenes=[...traced,...models];
+    for(const [label,entries] of [['Beamlines',traced],['Kinematics · static models',models]]) {
+        const group=document.createElement('optgroup');
+        group.label=label;
+        for(const s of entries) group.append(new Option(s.name,s.name));
+        $('scene').append(group);
+    }
     const adapter=await navigator.gpu?.requestAdapter();
     if(!adapter) throw Error('WebGPU is unavailable. Open this viewer on localhost or HTTPS in a WebGPU browser with hardware acceleration enabled.');
     const device=await adapter.requestDevice();
     device.addEventListener('uncapturederror',e=>failure(e.error));
     device.lost.then(info=>failure(Error('WebGPU device lost. Reload to resume. '+info.message)));
     const sim=await simulation(device);
-    const display=await renderer(device,sim);
+    const display=await renderer(device,sim,materials);
     let config,mode='adaptive',sigma=1.5,paused=false,revision=0,applied=-1;
     let dirty=true,busy=false,scheduled=false,changed=0;
+    let recolor=false;
+    const colors=colorControls(()=>{recolor=true;request();},()=>{dirty=true;request();});
+    // Redraw directly from the existing atlas, even when paused or complete.
+    theme.addEventListener('click',()=>display.draw());
+    background.addEventListener('change',()=>{
+        colors.redrawPlots();
+        display.draw(true);
+    });
     function request() {
         if(busy || scheduled || document.hidden || !$('error').hidden) return;
         scheduled=true;
@@ -105,13 +147,17 @@ async function start() {
         });
     }
     function change() {
+        colors.clear(true);
+        recolor=false;
         revision++;
         changed=performance.now();
         request();
     }
     function reset() {
         config={...scenes[$('scene').selectedIndex]};
-        parameters(config,change);
+        colors.clear();
+        document.body.classList.toggle('assembly',!!config.parts);
+        if(!config.parts) parameters(config,change);
         paused=false;
         display.resetView();
         change();
@@ -137,15 +183,16 @@ async function start() {
     };
     function status() {
         const done=sim.rays>=target;
-        $('status').textContent=done?'Complete':paused?'Paused':'Refining';
+        $('status').textContent=sim.remaining?'Recoloring':done?'Complete':paused?'Paused':'Refining';
         $('status').dataset.idle=paused||done;
         $('total').textContent=sim.rays.toLocaleString('en-US')+' rays';
         $('toggle').textContent=done?'Replay':paused?'Resume':'Pause';
         $('progress').value=sim.rays/target;
     }
     function metrics(result) {
-        const {accepted,rays,sigmas}=result;
-        $('transmission').textContent=(100*accepted[3]/rays).toFixed(1)+'% in screen map';
+        const {accepted,samples,sigmas}=result;
+        colors.update(result);
+        $('transmission').textContent=(100*accepted[3]/samples).toFixed(1)+'% in screen map';
         $('sigma').textContent=mode==='raw'?'Unfiltered counts':
             'Screen σ = '+sigmas[3].toFixed(2)+' bins';
         plots.forEach((plot,k)=>{
@@ -158,29 +205,50 @@ async function start() {
     async function work() {
         busy=true;
         const current=revision;
+        if(config.parts) {
+            if(applied!==current) {
+                display.update(config);
+                display.draw();
+                applied=current;
+                $('status').textContent='Static model';
+                $('status').dataset.idle=true;
+                $('total').textContent=config.stages+' stages';
+            }
+            busy=false;
+            return;
+        }
         if(applied!==current) {
-            const maps=await sim.reset(config);
+            const maps=await sim.reset(config,colors.axis,colors.selection);
             if(current===revision) {
                 display.update(config,maps);
                 ranges(maps);
+                if(!recolor) colors.setLimits(sim.limits,sim.selection);
                 applied=current;
                 dirty=true;
             }
+        } else if(recolor) {
+            sim.recolor(colors.axis,colors.selection);
+            colors.setLimits(sim.limits,sim.selection);
+            recolor=false;
+            dirty=true;
+        } else if(!dirty && sim.remaining) {
+            await sim.advance(16*batch);
+            dirty=true;
         } else if(!dirty && !paused && sim.rays<target && performance.now()-changed>=200) {
             await sim.advance(Math.min(4*batch,target-sim.rays));
             dirty=true;
         }
-        if(current===revision && dirty) {
+        if(current===revision && dirty && !recolor) {
             dirty=false;
-            const result=await sim.resolve(mode,sigma);
-            if(current===revision && !dirty) {
+            const result=await sim.resolve(mode,sigma,colors.intensity);
+            if(current===revision && !dirty && !recolor) {
                 metrics(result);
                 display.draw(true);
             }
         }
         status();
         busy=false;
-        if(applied!==revision || dirty) request();
+        if(applied!==revision || dirty || recolor || sim.remaining) request();
         else if(!paused && sim.rays<target) setTimeout(request,85);
     }
     reset();

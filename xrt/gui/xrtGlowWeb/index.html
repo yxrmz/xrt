@@ -22,6 +22,11 @@
         <button id="restart" title="Restart accumulation" aria-label="Restart accumulation" disabled>
             <svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>
         </button>
+        <button id="theme" title="Switch to light theme" aria-label="Switch to light theme">
+            <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+            <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></svg>
+        </button>
     </div>
     <progress id="progress" max="1" value="0"></progress>
 </header>
@@ -36,6 +41,10 @@
             <label><input type="checkbox" id="rays" checked> Rays</label>
             <label><input type="checkbox" id="caustic"> Caustic</label>
             <label><input type="checkbox" id="names" checked> Labels</label>
+            <select id="projection" aria-label="Camera projection">
+                <option value="perspective" selected>Perspective</option>
+                <option value="orthographic">Orthographic</option>
+            </select>
             <button id="fit" title="Reset camera" aria-label="Reset camera">
                 <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Fit
             </button>
@@ -57,12 +66,37 @@
         <div id="error" role="alert" hidden></div>
     </section>
     <aside>
+        <section id="colors" aria-label="Ray coloring">
+            <div class="title"><h2>Color</h2>
+                <div id="palette" class="switch" role="group" aria-label="Coloring mode">
+                    <button data-palette="xrt" aria-pressed="true">xrt</button>
+                    <button data-palette="intensity" aria-pressed="false">Intensity</button>
+                </div>
+            </div>
+            <div class="pair"><label for="colorAxis">Color axis</label><select id="colorAxis"></select></div>
+            <canvas id="histogram" aria-label="Color axis histogram" title="Drag to select a range. Double-click for the full range."></canvas>
+            <div class="meta" id="bounds"><span></span><span></span><span></span></div>
+            <div id="selection">
+                <input id="colorMin" type="number" step="any" aria-label="Lower selection bound">
+                <span>–</span>
+                <input id="colorMax" type="number" step="any" aria-label="Upper selection bound">
+                <button id="allColors" title="Clear range selection">All</button>
+            </div>
+            <p id="population"></p>
+            <div class="pair">
+                <label for="histogramBackground">Histogram background</label>
+                <select id="histogramBackground">
+                    <option value="dark">Dark</option>
+                    <option value="white">White</option>
+                </select>
+            </div>
+        </section>
         <div class="title"><h2>Beamline</h2><button id="reset">Reset</button></div>
-        <p id="preview" hidden>Gaussian approximation of the bending magnet. Figure errors omitted.</p>
+        <p id="preview" hidden>Gaussian approximation of the bending magnet with a flat energy band. Figure errors omitted.</p>
         <div id="controls"></div>
         <div class="group">
             <h3>Gaussian smoothing</h3>
-            <div id="mode" role="group" aria-label="Gaussian smoothing">
+            <div id="mode" class="switch" role="group" aria-label="Gaussian smoothing">
                 <button data-mode="raw">Raw</button><button data-mode="adaptive" aria-pressed="true">Adaptive</button><button data-mode="fixed">Fixed</button>
             </div>
             <div id="fixed" hidden></div>
@@ -70,7 +104,7 @@
         </div>
     </aside>
     <section id="footprints">
-        <div class="title"><h2>Footprints</h2><div class="key">0 <span></span> Peak</div>
+        <div class="title"><h2>Footprints</h2><div class="key"><span></span><i></i><span></span></div>
             <span id="transmission"></span></div>
         <div id="plots"></div>
     </section>

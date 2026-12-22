@@ -44,6 +44,7 @@
                 <center type="param">[0, 2500, 0]</center>
                 <kind type="param">['left', 'right', 'bottom', 'top']</kind>
                 <opening type="param">[-0.75, 0.75, -0.5, 0.5]</opening>
+                <renderSize type="param">{'apertureBladeWidth': 3.0}</renderSize>
             </properties>
             <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
             <propagate type="prop">
@@ -78,6 +79,8 @@
                 <bl type="param">beamLine</bl>
                 <name type="param">screen</name>
                 <center type="param">[0, 9500, 'auto']</center>
+                <limPhysX type="param">[-3.0, 3.0]</limPhysX>
+                <limPhysY type="param">[-3.0, 3.0]</limPhysY>
                 <x type="param">[1, 0, 0]</x>
                 <z type="param">[0, 0, 1]</z>
             </properties>

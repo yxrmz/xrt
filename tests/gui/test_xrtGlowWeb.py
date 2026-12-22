@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from xrt.gui.xrtGlowWeb.__main__ import build, QOOK
+from xrt.gui.xrtGlowWeb.__main__ import build, QOOK, spectrum
 
 
 class TestGlowWeb(unittest.TestCase):
@@ -23,6 +23,7 @@ class TestGlowWeb(unittest.TestCase):
 
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
+                     'color.js', 'colorControls.js', 'optics.js', 'assemblies.json',
                      'trace.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
             self.assertTrue((self.site / name).is_file())
         from xrt.backends import raycing
@@ -31,6 +32,42 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(len(line.flowU), 4)
         self.assertEqual(self.scenes['glow_toroid.xml']['mirrorY'], 6000)
         self.assertEqual(self.scenes['toroid_focus_lips.xml']['flip'], -1)
+        self.assertEqual(self.scenes['glow_toroid.xml']['energies'], [9000.])
+        self.assertEqual(self.scenes['glow_toroid.xml']['screenZ'], [-3., 3.])
+        self.assertEqual(self.scenes['glow_toroid.xml']['aperture']['apertureBladeWidth'], 3.)
+        self.assertEqual(self.scenes['toroid_focus.xml']['energies'], [9990., 10010.])
+
+    def test_static_assemblies(self):
+        data = json.loads((self.site / 'assemblies.json').read_text())
+        models = {s['name']: s for s in data['models']}
+        self.assertEqual({name: model['stages'] for name, model in models.items()},
+                         {'06_kb_platform.xml': 7, '07_round_tripod.xml': 5,
+                          'dcm_stages.xml': 5, 'tripod_mirror.xml': 8})
+        for model in models.values():
+            for part in model['parts']:
+                self.assertIn(part['material'], data['materials'])
+                transform = np.reshape(part['model'], (3, 4))
+                self.assertTrue(np.isfinite(transform).all())
+                self.assertGreater(abs(np.linalg.det(transform[:, :3])), 1e-9)
+        # The two mirrors share a pitched platform and 60 mm separation.
+        mirrors = [p for p in models['tripod_mirror.xml']['parts'] if p['shape'] == 'toroid']
+        a, b = [np.reshape(p['model'], (3, 4)) for p in mirrors]
+        np.testing.assert_allclose(a[:, :3], b[:, :3], atol=1e-7)
+        np.testing.assert_allclose(b[:, 3]-a[:, 3], [60, 0, 0], atol=1e-5)
+        self.assertAlmostEqual(a[2, 1]/a[1, 1], 6/1200, places=6)
+
+    def test_spectrum(self):
+        lines = spectrum(dict(distE='lines', energies='(8000, 8500)',
+                              energyWeights='[0.25, 0.75]'))
+        self.assertEqual(lines['energyWeights'], [.25, .75])
+        self.assertEqual(lines['energies'], [8000., 8500.])
+        for dist in ('normal', 'flat'):
+            source = spectrum(dict(distE=dist, energies='(8100, 10)'))
+            self.assertEqual(source['distE'], dist)
+            self.assertEqual(source['energies'], [8100., 10.])
+        self.assertEqual(spectrum(dict(distE='None'))['energies'], [9000.])
+        with self.assertRaises(ValueError):
+            spectrum(dict(distE='unknown'))
 
     @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
     def test_webgpu(self):

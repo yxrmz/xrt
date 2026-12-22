@@ -22,7 +22,8 @@ async function run(browser) {
     await page.waitForFunction(()=>document.querySelector('progress').value>0 || !document.querySelector('#error').hidden);
     assert.deepEqual(errors,[]);
     // Advance beyond the pilot so an accidental restart can't look like a pause.
-    await page.waitForFunction(()=>document.querySelector('progress').value>0.05);
+    await page.waitForFunction(()=>document.querySelector('progress').value>0.05 || !document.querySelector('#error').hidden);
+    assert.deepEqual(errors,[]);
     const before=await page.locator('progress').evaluate(el=>el.value);
     await page.fill('#scaleX','3');
     assert.equal(await page.inputValue('#scaleXValue'),'1000');
@@ -47,14 +48,19 @@ async function run(browser) {
     assert.equal(await page.inputValue('#scaleZValue'),'90');
     assert.equal(await page.textContent('#total'),total);
 
-    // Horizontal separation of two points on the Y axis must follow just
-    // cos(azimuth), with no automatic change to the magnification.
+    // Only in orthographic mode should the source-to-slit separation
+    // follow cos(azimuth) alone.
     const canvas=await page.locator('#world').boundingBox();
     const span=()=>page.locator('#labels .label').evaluateAll(labels=>
         parseFloat(labels[1].style.left)-parseFloat(labels[0].style.left));
     const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve())));
     await frame();
+    assert.equal(await page.inputValue('#projection'),'perspective');
+    const perspectiveSpan=await span();
+    await page.selectOption('#projection','orthographic');
+    await frame();
     const initialSpan=await span();
+    assert.ok(Math.abs(initialSpan-perspectiveSpan)>1);
     const dx=Math.round(canvas.height/8);
     const x=Math.floor(canvas.x+canvas.width/2), y=Math.floor(canvas.y+canvas.height/2);
     await page.mouse.move(x,y);
@@ -66,14 +72,104 @@ async function run(browser) {
     assert.ok(Math.abs(await span()-initialSpan*Math.cos(angle)/Math.cos(-.61))<.1);
     await page.click('#fit');
     await frame();
+    assert.equal(await page.inputValue('#projection'),'orthographic');
     assert.ok(Math.abs(await span()-initialSpan)<.1);
+    await page.selectOption('#projection','perspective');
+    await frame();
+    assert.ok(Math.abs(await span()-perspectiveSpan)<.1);
     assert.equal(await page.textContent('#total'),total);
     assert.deepEqual(await page.locator('#plots').screenshot(),plots);
+
+    assert.equal(await page.inputValue('#colorAxis'),'xp');
+    assert.equal(await page.getAttribute('[data-palette=xrt]','aria-pressed'),'true');
+    const histogram=await page.locator('#histogram').boundingBox();
+    await page.mouse.move(histogram.x+histogram.width*.5,histogram.y+20);
+    await page.mouse.down();
+    await page.mouse.move(histogram.x+histogram.width*.69,histogram.y+20,{steps:4});
+    await page.mouse.up();
+    await page.waitForFunction(()=>document.querySelector('#population').textContent.includes('%') &&
+        document.querySelector('#status').textContent==='Paused');
+    const fraction=parseFloat(await page.textContent('#population'));
+    assert.ok(fraction>35 && fraction<41);
+    const selectedPlots=await page.locator('#plots').screenshot();
+    assert.notDeepEqual(selectedPlots,plots);
+
+    // A theme change may redraw the scene, but only the plot background
+    // control may change the actual histogram pixels.
+    // Exclude the rounded corners where the page background shows through.
+    const plotPixels=async selector=>{
+        const {x,y,width,height}=await page.locator(selector).first().boundingBox();
+        return page.screenshot({clip:{x:x+6,y:y+6,width:width-12,height:height-12}});
+    };
+    const footprint=()=>plotPixels('.plot canvas');
+    const axisPlot=()=>plotPixels('#histogram');
+    const paper='#histogramBackground';
+    const theme=()=>page.getAttribute('html','data-theme');
+    assert.equal(await theme(),'dark');
+    assert.equal(await page.inputValue(paper),'dark');
+    const darkMap=await footprint();
+    const darkAxis=await axisPlot();
+    const darkScene=await page.locator('#world').screenshot();
+    const selection=await page.inputValue('#colorMax');
+    await page.click('#theme');
+    assert.equal(await theme(),'light');
+    const lightScene=await page.locator('#world').screenshot();
+    assert.ok(!lightScene.equals(darkScene));
+    assert.ok((await footprint()).equals(darkMap));
+    assert.ok((await axisPlot()).equals(darkAxis));
+    await page.selectOption(paper,'white');
+    const whiteMap=await footprint();
+    assert.ok(!whiteMap.equals(darkMap));
+    assert.ok(!(await axisPlot()).equals(darkAxis));
+    assert.ok((await page.locator('#world').screenshot()).equals(lightScene));
+    await page.click('#theme');
+    assert.ok((await footprint()).equals(whiteMap));
+    assert.ok((await page.locator('#world').screenshot()).equals(darkScene));
+    await page.selectOption(paper,'dark');
+    assert.ok((await page.locator('#plots').screenshot()).equals(selectedPlots));
+    assert.ok((await axisPlot()).equals(darkAxis));
+    assert.equal(await page.inputValue('#colorMax'),selection);
+    assert.equal(await page.textContent('#total'),total);
+    assert.equal(await page.textContent('#status'),'Paused');
+
+    await page.click('[data-palette=intensity]');
+    await page.waitForFunction(()=>document.querySelector('.key').textContent.includes('Peak'));
+    assert.notDeepEqual(await page.locator('#plots').screenshot(),selectedPlots);
+    const intensityMap=await footprint();
+    await page.selectOption(paper,'white');
+    assert.ok(!(await footprint()).equals(intensityMap));
+    await page.selectOption(paper,'dark');
+    assert.equal(await page.textContent('#total'),total);
+    await page.click('#allColors');
+    await page.waitForFunction(()=>document.querySelector('#population').textContent.startsWith('All') &&
+        document.querySelector('#status').textContent==='Paused');
+    await page.click('[data-palette=xrt]');
+    await page.selectOption('#colorAxis','energy');
+    await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('9000 eV'));
+    assert.ok(await page.isVisible('#energies'));
+    await page.fill('#energies','8995, 9000, 9005');
+    await page.fill('#energyParam','1, 2, 3');
+    await page.click('#spectrum button');
+    await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('8994.6'));
+    await page.fill('#colorMin','9002');
+    await page.press('#colorMin','Enter');
+    await page.waitForFunction(()=>document.querySelector('#population').textContent.includes('%'));
+    assert.ok(Math.abs(parseFloat(await page.textContent('#population'))-50)<2);
+    await page.fill('#distance','4.2');
+    await page.press('#distance','Enter');
+    await page.waitForFunction(()=>document.querySelector('#scale').textContent.includes('4.2 m'));
+    assert.equal(await page.inputValue('#colorMin'),'9002');
+    assert.ok(Math.abs(parseFloat(await page.textContent('#population'))-50)<2);
+    await page.selectOption('#colorAxis','xp');
+    await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('mrad'));
 
     await page.evaluate(async()=>{
         const {camera,home,orbit}=await import('./scene.js');
         const scene={labels:[null,null,null,[0,9500,1890]]};
         const factors=[1.5,1,3];
+        const rolled={...scene,elevation:-.53};
+        if(home(rolled,factors,false).height!==home({...scene,elevation:.53},factors,false).height)
+            throw Error('Rolled mirror has different camera magnification');
         for(const inspect of [false,true]) {
             const view=home(scene,factors,inspect);
             const gains=inspect?[1,1,1]:factors;
@@ -81,6 +177,26 @@ async function run(browser) {
             const pixels=(row,n)=>Math.hypot(...gains.map((g,i)=>row[i]*n/(2*g)));
             const project=()=>camera(scene,view,1200,600,inspect,factors);
             const baseline=pixels(project().right,1200);
+            const pivot=inspect?[0,4000,0]:[0,4750,945];
+            const ortho=camera(scene,view,1200,600,inspect,factors,false);
+            const cam=project();
+            const {az,el}=view;
+            const across=[-Math.sin(az),Math.cos(az),0];
+            const eye=[Math.cos(az)*Math.cos(el),Math.sin(az)*Math.cos(el),Math.sin(el)];
+            const point=offset=>pivot.map((v,i)=>v+(200*across[i]+offset*eye[i])/gains[i]);
+            const size=(camera,z)=>camera.project(point(z))[0]-600;
+            if(!(size(cam,100)>size(cam,0) && size(cam,0)>size(cam,-100)) ||
+                Math.abs(size(ortho,100)-size(ortho,-100))>1e-8 ||
+                Math.abs(size(cam,0)-size(ortho,0))>1e-8)
+                throw Error('Unexpected perspective or pivot magnification');
+            view.dx=31;
+            view.dy=-14;
+            for(const z of [-100,100]) {
+                const [x,y]=cam.project(point(z)), [u,v]=project().project(point(z));
+                if(Math.abs(u-x-31)>1e-8 || Math.abs(v-y+14)>1e-8)
+                    throw Error('Perspective pan depends on depth');
+            }
+            view.dx=view.dy=0;
             for(const sign of [1,-1]) {
                 orbit(view,975,sign*600,600);
                 const {right,up}=project();
@@ -97,12 +213,16 @@ async function run(browser) {
     await page.uncheck('#rays');
     await page.click('#inspect');
     await page.waitForSelector('#sectionLabels .label');
+    await page.selectOption('#projection','orthographic');
+    await frame();
+    assert.equal(await page.textContent('#total'),'16,384 rays');
+    await page.selectOption('#projection','perspective');
     await page.click('#inspect');
     await page.click('[data-mode=fixed]');
     await page.fill('#blur','2.3');
     await page.press('#blur','Enter');
     await page.waitForFunction(()=>document.querySelector('#sigma').textContent.includes('2.30'));
-    assert.equal(await page.textContent('#total'),total);
+    assert.equal(await page.textContent('#total'),'16,384 rays');
     await page.fill('#width','0.25');
     await page.press('#width','Enter');
     await page.waitForFunction(()=>parseFloat(document.querySelector('#transmission').textContent)<25);
@@ -129,20 +249,27 @@ async function run(browser) {
             data.destroy();
             return values;
         }
-        async function screenMap(maps) {
+        async function screenMap(maps,channel=3) {
             const [width,height]=maps.slice(14,16);
-            const copy=device.createBuffer({size:width*height*4,
+            const copy=device.createBuffer({size:width*height*16,
                 usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
             const cmd=device.createCommandEncoder();
             cmd.copyTextureToBuffer({texture:sim.texture,origin:[0,3*512,0]},
-                {buffer:copy,bytesPerRow:4*width},[width,height]);
+                {buffer:copy,bytesPerRow:16*width},[width,height]);
             device.queue.submit([cmd.finish()]);
             await copy.mapAsync(GPUMapMode.READ);
             const values=new Float32Array(copy.getMappedRange().slice(0));
             copy.destroy();
-            return values;
+            return values.filter((v,i)=>i%4===channel);
         }
         const rows=[];
+        const sum=a=>a.reduce((s,v)=>s+v,0);
+        const check=(ok,why)=>{if(!ok)throw Error(why);};
+        async function recolor(axis,selection) {
+            sim.recolor(axis,selection);
+            while(sim.remaining)await sim.advance(2*batch);
+            return sim.resolve('raw');
+        }
         for(const config of scenes) {
             const maps=await sim.reset(config);
             const a=await sim.resolve('adaptive');
@@ -152,6 +279,16 @@ async function run(browser) {
             const smoothed=await screenMap(maps);
             const raw=await sim.resolve('raw');
             const exact=await screenMap(maps);
+            check(sum(raw.histogram)===raw.rays && raw.selected===raw.rays,'Missing angular samples');
+            const pilotColors=await read(sim.rayColors);
+            for(let i=0;i<1024;i++) {
+                const t=Math.min(1,Math.max(0,.5+initial[12*i+10]*1000/(6*config.divergence)));
+                for(let j=0;j<3;j++) {
+                    const k=([5,3,1][j]+5.1*t)%6;
+                    const expected=1-.85*Math.max(0,Math.min(k,4-k,1));
+                    check(Math.abs(pilotColors[i*4+j]-expected)<1e-5,'Bad xrt hue');
+                }
+            }
             if(exact.reduce((s,n)=>s+n,0)!==raw.accepted[3]) throw Error('Raw image count mismatch');
             // Compare a cross-section through the centre with an independent
             // 2D convolution, including the zero extension at the edges.
@@ -166,6 +303,43 @@ async function run(browser) {
                 }
                 if(Math.abs(sum/norm-smoothed[w*h/2+x])>1e-5) throw Error('Gaussian mismatch');
             }
+            const full=await read(sim.counts);
+            const positive=await recolor('xp',[0,sim.limits[1]]);
+            check(positive.selected===sum(raw.histogram.slice(128)) &&
+                positive.histogram.every((n,i)=>n===raw.histogram[i]),'Selection biased the 1D histogram');
+            check(positive.accepted.every((n,k)=>n===0 && !raw.accepted[k] ||
+                n>0 && n<raw.accepted[k]),'Range did not reach all maps');
+            const selectedColors=await read(sim.rayColors);
+            for(let i=0;i<1024;i++) check(selectedColors[4*i+3]===Number(initial[12*i+10]>=0),
+                'Selected display paths disagree with histogram');
+            // Pilot bounds can exclude later outliers in a footprint. The
+            // axis histogram includes those rays in its outermost bins.
+            let reflected;
+            for(const key of ['zp','x','z','mx','my','sx','sz']) {
+                const result=await recolor(key);
+                if(key==='mx') {
+                    reflected=result.selected;
+                    check(reflected>=raw.accepted[2] && reflected>=raw.accepted[3] &&
+                        result.accepted[0]>=reflected-(raw.rays-raw.accepted[0]) &&
+                        result.accepted[0]<=reflected,'Invalid reflected population');
+                }
+                check(result.selected===sum(result.histogram) &&
+                    result.selected===(reflected??result.rays),
+                    'Wrong population for '+key);
+                check(result.accepted[3]===raw.accepted[3],'Screen count changed for '+key);
+            }
+            const energy=await recolor('energy');
+            if(config.distE==='lines') {
+                check(energy.histogram[128]===raw.rays,'Monochromatic source was broadened');
+                const red=await screenMap(maps,0);
+                check(red.every((r,i)=>Math.abs(r-exact[i]*38/255)<1e-4),'RGB sum mismatch');
+            } else {
+                check(energy.histogram.every(n=>n>100 && n<400),'Flat band not sampled uniformly');
+            }
+            const intensity=await sim.resolve('raw',0,true);
+            check(intensity.rays===raw.rays && intensity.accepted.every((n,i)=>n===raw.accepted[i]),
+                'Recoloring restarted intensity');
+            check((await read(sim.counts)).every((n,i)=>n===full[i]),'Replay modified original counts');
             const after=await read(sim.paths);
             if(!initial.every((v,i)=>v===after[i])) throw Error('Display rays changed');
             if(a.accepted[0]!==batch || b.accepted[0]<3.9*batch || b.accepted[3]<=a.accepted[3] ||
@@ -174,9 +348,73 @@ async function run(browser) {
                 throw Error('Unexpected histogram statistics for '+config.name);
             rows.push([config.name,Array.from(maps),Array.from(initial.slice(0,12*256))]);
         }
+        const lines={...scenes[0],energies:[9000,9000.0001,9000.0002],energyWeights:[1,2,1]};
+        await sim.reset(lines,'energy');
+        const discrete=await sim.resolve('raw');
+        const spikes=discrete.histogram.filter(n=>n>0);
+        check(spikes.length===3 && Math.abs(spikes[1]/batch-.5)<.02,'Weighted lines lost precision');
+        const single=await recolor('energy',[9000.0001,9000.0001]);
+        check(single.selected===spikes[1],'Narrow line selection failed');
+        await sim.reset({...scenes[0],distE:'normal',energies:[9000,2]},'energy');
+        const gaussian=await recolor('energy',[8998,9002]);
+        check(Math.abs(gaussian.selected/batch-.6827)<.02,'Incorrect Gaussian energy spread');
         device.destroy();
         return rows;
     });
+    // Static mounts must be inspectable from every side, independent of the
+    // previous beamline's caustic view, anisotropic scale and pause state.
+    await page.click('#inspect');
+    await page.waitForSelector('#sectionLabels .label');
+    const names=await page.evaluate(async()=>{
+        const {assembly}=await import('./scene.js');
+        const {stride}=await import('./optics.js');
+        const {models,materials}=await (await fetch('./assemblies.json')).json();
+        const ids=Object.fromEntries(Object.keys(materials).map((name,i)=>[name,i+1]));
+        for(const model of models) {
+            const {data,solidCount}=assembly(model,ids);
+            if(!data.every(Number.isFinite) || solidCount%3 || !solidCount)
+                throw Error('Invalid assembly mesh '+model.name);
+            for(let i=0;i<data.length;i+=stride) {
+                if(Math.abs(Math.hypot(data[i+10],data[i+11],data[i+12])-1)>1e-5 ||
+                    data[i+13]<1 || data[i+13]>Object.keys(ids).length)
+                    throw Error('Invalid surface normal or material '+model.name);
+            }
+        }
+        return models.map(m=>[m.name,m.stages]);
+    });
+    for(const [name,stages] of names) {
+        await page.selectOption('#scene',name);
+        await page.waitForFunction(n=>document.querySelector('#total').textContent===n+' stages',stages);
+        assert.equal(await page.textContent('#status'),'Static model');
+        assert.equal(await page.inputValue('#projection'),'perspective');
+        assert.ok(!await page.isVisible('#footprints') && !await page.isVisible('#inspect'));
+        await page.mouse.move(400,360);
+        await frame();
+        const original=await page.locator('#world').screenshot();
+        await page.selectOption('#projection','orthographic');
+        await frame();
+        assert.ok(!(await page.locator('#world').screenshot()).equals(original));
+        await page.selectOption('#projection','perspective');
+        await page.mouse.move(400,360);
+        await page.mouse.down();
+        await page.mouse.move(525,320);
+        await page.mouse.up();
+        await frame();
+        assert.ok(!(await page.locator('#world').screenshot()).equals(original),name+' did not rotate');
+        await page.click('#fit');
+        await page.mouse.move(400,360);
+        await frame();
+        assert.ok((await page.locator('#world').screenshot()).equals(original),name+' did not reset');
+    }
+    await page.selectOption('#scene','glow_toroid.xml');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Refining');
+    assert.ok(await page.isVisible('#footprints') && await page.isVisible('#scales'));
+    await page.selectOption(paper,'white');
+    await page.click('#theme');
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector('progress').value>0);
+    assert.equal(await theme(),'light');
+    assert.equal(await page.inputValue(paper),'white');
     assert.deepEqual(errors,[]);
     return samples;
 }
