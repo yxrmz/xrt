@@ -1,7 +1,7 @@
 import {prepare,N,STEPS} from './model.js';
 import {fieldSolver} from './volumeGPU.js';
 import {renderer,section} from './renderer.js';
-import {scene} from './scene.js';
+import {homeView,scene} from './scene.js';
 import {orientation} from './orientation.js';
 import {exitProfile} from './profile.js';
 
@@ -70,7 +70,7 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
 // The calculator mounts this workspace in a shadow root inside its scan form.
 export async function createViewer(root,catalog,palettes,{current,onResult,onError}) {
     const $=id=>root.getElementById(id);
-    const view={az:.59,el:.36,zoom:1};
+    const view={...homeView};
     const volume=$('volume');
     const units=['planes','normals','dots','amplify','trueScale','log'];
     let model,failed=false,paused=false;
@@ -197,7 +197,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
         busy=false;
     }
 
-    function home() {Object.assign(view,{az:.59,el:.36,zoom:1});redraw();}
+    function home() {Object.assign(view,homeView);redraw();}
     const pointers=new Map();
     const separation=()=>{const [a,b]=pointers.values();return Math.hypot(a[0]-b[0],a[1]-b[1]);};
     function zoom(f) {view.zoom=Math.min(4,Math.max(.6,view.zoom*f));redraw();}
@@ -213,8 +213,11 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
         pointers.set(e.pointerId,[e.clientX,e.clientY]);
         if(gap)zoom(separation()/gap);
         else {
-            view.az-=(e.clientX-last[0])*.009;
-            view.el=Math.max(.02,Math.min(1.51,view.el+(e.clientY-last[1])*.008));
+            // Match Glow's 240 degrees per viewport height on both axes.
+            const step=(240*Math.PI/180)/volume.clientHeight;
+            const az=view.az-(e.clientX-last[0])*step;
+            view.az=az-2*Math.PI*Math.floor((az+Math.PI)/(2*Math.PI));
+            view.el=Math.max(-Math.PI/2,Math.min(Math.PI/2,view.el+(e.clientY-last[1])*step));
             redraw();
         }
     };

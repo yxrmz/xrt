@@ -5,6 +5,17 @@ const orange=[.94,.34,.07,1], white=[1,1,1,.92];
 const fade=(color,a)=>[color[0],color[1],color[2],a];
 const mix=(a,b,u)=>a+u*(b-a);
 
+export const homeView=Object.freeze({az:.59,el:.36,zoom:1});
+const homeCos=Math.cos(homeView.az),homeSin=Math.sin(homeView.az);
+
+// Fit the wafer at the home orientation. Orbiting changes only the view
+// basis and perspective depth, even when the wafer turns edge-on.
+function framingScale(width,height,rx,ry,depth) {
+    const span=2*(homeCos*rx+homeSin*ry);
+    const rise=1.4*depth*Math.cos(homeView.el)+2*Math.sin(homeView.el)*(homeSin*rx+homeCos*ry);
+    return Math.min(.88*width/span,.78*height/rise);
+}
+
 // Build the cut in material coordinates before applying u. The TT section
 // is carried by the same tessellation, so its intersections survive bending.
 export function scene(canvas,m,view) {
@@ -24,8 +35,7 @@ export function scene(canvas,m,view) {
     const sp=Math.sin(phi),cp=Math.cos(phi);
     const ca=Math.cos(view.az),sa=Math.sin(view.az),ce=Math.cos(view.el),se=Math.sin(view.el);
     const camera=view.perspective ? 1/(3.4*Math.hypot(rx,ry,.5*t*zScale)) : 0;
-    const scale=view.zoom*(camera ? .91 : 1)*Math.min(.88*W/(2*(Math.abs(ca)*rx+Math.abs(sa)*ry)),
-        .78*H/(1.4*t*zScale*ce+2*se*(Math.abs(sa)*rx+Math.abs(ca)*ry)));
+    const scale=view.zoom*(camera ? .91 : 1)*framingScale(W,H,rx,ry,t*zScale);
     // The orientation guide uses the view basis at the centre of the wafer.
     function direction(x,y,z) {
         return [x*ca+y*sa,(x*sa-y*ca)*se-z*ce];

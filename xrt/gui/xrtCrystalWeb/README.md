@@ -40,8 +40,9 @@ local file does not serve the ES modules and data tables.
   by availability of elastic data. Flat-only materials temporarily disable
   both bends. Returning to a material with elastic data restores them.
 * The cutaway opens in perspective. Choose Orthographic for parallel
-  projection. Drag to orbit, scroll or pinch to zoom and double-click
-  to reset the camera. At symmetric cut, +Y follows the incident beam projected
+  projection. Drag to orbit at fixed magnification, scroll or pinch to zoom
+  and double-click to reset the camera. You can rotate all the way to
+  either pole. At symmetric cut, +Y follows the incident beam projected
   onto the central tangent plane, X is sagittal and +Z points out of the
   entrance face. These axes stay fixed as the cut sweeps through normal
   incidence. ΔY decreases to the right in Laue and increases in Bragg.
