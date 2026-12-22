@@ -2,15 +2,18 @@ import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {fieldPanel} from './fieldPanel.js';
-import {heatmap} from './map.js';
+import {heatmap, limits as mapLimits} from './map.js';
 import {crystalSketch, gratingSketch, zoneSketch, plateSketch, materialColors as colors} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
-const field = fieldPanel(ui,run);
+const field = fieldPanel(ui,run,{
+    get catalog() { return catalog; },
+    apply: applyVolume
+});
 const plot = chart(ui,field.request);
 const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'});
-const map = heatmap(ui, worker, refineMap, selection => field.set(config,{selection}));
+const map = heatmap(ui, worker, refineMap, (selection,grid) => field.set(config,{selection,grid}));
 const mapping = () => form.elements.mode.value === 'map';
 const plate = () => ui('family').value === 'plate';
 const planarFamily = () => plate() || ui('family').value === 'planar';
@@ -29,6 +32,7 @@ const cell = () => catalog.crystals[ui('crystal').value];
 const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
+let volumeSelection;
 let catalog, revision = 0, config, timer, result, originalMap, runtimeTimer, percent, sliding;
 
 function addLayer(key, name, width) {
@@ -584,7 +588,26 @@ function fail(message) {
     ui('download').disabled = true;
 }
 
-function run(fromSlider=false) {
+// Recalculate the spectrum only when the expanded viewer changed a scan
+// parameter. A new probe alone can use the already computed array.
+function applyVolume(values, selection) {
+    for (const [key,value] of Object.entries(values)) ui(key).value = value ?? 'inf';
+    if (Object.keys(values).length) {
+        layout();
+        // Rebuild both the reset map and its refinement after crystal edits.
+        if (result?.detail) selection.range = mapLimits(result);
+        run(false,selection);
+    } else if (result?.y) {
+        map.select(selection);
+    } else if (result) {
+        ui('probe').value = selection.index;
+        ui('probe').dispatchEvent(new Event('input'));
+        if (!ui('fieldLive').checked) ui('probe').dispatchEvent(new Event('change'));
+    }
+}
+
+function run(fromSlider=false,selection=null) {
+    volumeSelection = selection;
     sliding = fromSlider===true;
     if (!sliding) field.clear();
     clearTimeout(timer);
@@ -649,9 +672,11 @@ worker.onmessage = ({data}) => {
     data.transmit = config.geometry?.endsWith('transmitted');
     if (data.y) {
         if (!data.detail) originalMap = data;
-        map.set(data,originalMap);
+        if (volumeSelection?.range && !data.detail) return refineMap(volumeSelection.range,false);
+        map.set(data,originalMap,volumeSelection);
     }
-    else plot(data, config, sliding);
+    else plot(data, config, sliding || !!volumeSelection, volumeSelection?.index);
+    volumeSelection = null;
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
@@ -715,14 +740,26 @@ async function init() {
     const mode = location.hash.split('-')[0];
     if (['#map', '#surface'].includes(mode)) form.elements.mode.value = 'map';
     if (['#field','#map-field','#surface-field'].includes(location.hash)) ui('showField').checked = true;
+    if (['#volume','#map-volume','#surface-volume'].includes(location.hash)) {
+        ui('family').value = 'bent';
+        ui('crystal').value = 'Si';
+        ui('geometry').value = 'Laue reflected';
+        ui('showField').checked = true;
+        form.elements.crystalMode.value = 'volume';
+        changeFamily();
+    }
     if (mode === '#surface') form.elements.projection.value = 'surface';
     layout();
     ui('backend').onchange = run;
     form.onsubmit = event => { event.preventDefault(); run(); };
     form.addEventListener('change', event => {
-        if (['mode', 'projection'].includes(event.target.name) || event.target.id==='showField') {
+        if (['mode', 'projection', 'crystalMode'].includes(event.target.name) ||
+                ['showField','family'].includes(event.target.id)) {
             let fragment = mapping() ? (form.elements.projection.value === 'surface' ? '#surface' : '#map') : '';
-            if (ui('showField').checked) fragment += mapping() ? '-field' : '#field';
+            if (ui('showField').checked) {
+                const volume = crystal() && form.elements.crystalMode.value === 'volume';
+                fragment += (mapping() ? '-' : '#') + (volume ? 'volume' : 'field');
+            }
             history.replaceState(null, '', location.pathname + location.search + fragment);
         }
         if (event.target.closest('.chart')) return;

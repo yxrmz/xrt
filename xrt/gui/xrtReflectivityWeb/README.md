@@ -110,7 +110,7 @@ a sample. The vertical slider changes the fixed energy or grazing angle
 and recalculates the spectrum. Change its range under **Settings**.
 Clear **Live** to calculate on slider release. Dragging the curve still zooms.
 
-The field runs locally in a separate worker. The timer
+The standing-wave and non-crystal fields run locally in a separate worker. The timer
 above the map includes the wait for the worker and canvas drawing. The
 spectrum keeps its selected backend. During a drag only the latest pending
 position is retained. The map shows the energy and grazing angle of the
@@ -150,7 +150,7 @@ of each stack, independently on the land and in the groove.
   larger. Zoom or enter depth limits to resolve coatings on thick plates.
 - Planar fields use smooth interfaces and omit interface RMS.
   The coherent rear-face option includes the return through the substrate.
-- Crystal fields use two-wave propagation with the scan's asymmetry and
+- Crystal fields in **Standing wave** mode use two-wave propagation with the scan's asymmetry and
   elastic data. Amplitude, intensity and phase show two lattice spacings
   by default. **Settings → Lattice spacings** accepts 1–8. Absorption and
   normal flux are averaged over one spacing and shown as depth profiles.
@@ -224,6 +224,44 @@ The browser computes both Snell radicands, normal wavevectors and complex
 propagation factors in FP64 before uploading them to the shared Fresnel
 shaders. The CPU FP64 path accepts the same inputs. Transmission exports
 include Ts, Tp, their unpolarized mean and both complex amplitudes.
+
+### Diffraction volume
+
+For a **Flat crystal** or **Bent crystal**, select **Real-space field** and
+choose **Diffraction volume**. **Standing wave** retains the lattice-scale
+field and its zoom controls. The two views share the probe and polarization.
+Open `#volume`, `#map-volume` or `#surface-volume` to start with bent
+Si(111) in Laue geometry. The fragment selects a starting view and does
+not save the current scan parameters.
+
+Move the probe on a 1D scan or select a cell on a 2D map. The cutaway
+and the TT intensity section use the same field buffer. The exit profile
+is taken from the rear face except for Bragg diffraction, which exits
+through the entrance face. Choose **Forward** or **Diffracted** independently
+of the plotted spectrum. The color scale is relative to the visible
+maximum and the profile is normalized to its own peak. These are field
+intensities without the flux correction used for reflectivity.
+
+**Beam σ** is the RMS intensity width along the entrance surface. The
+initial 3 µm Gaussian has unit peak intensity. Zero gives a unit-area point
+excitation with a broad angular spectrum. Move **Entry X** or **Entry Y**
+to change the entry position at a fixed incident direction. **Settings**
+controls the 500 × 1000 µm lateral dimensions and **Fit field**. Thickness,
+asymmetry, elastic data, rotation, signed radii and the scattering table
+come from the scan. Clear **Live** to update on slider release.
+
+**Expand** opens the viewer across the browser window. Scan sliders
+follow the sampled coordinates, including the current map refinement.
+The fixed slider on a 1D scan uses the same range as the calculator.
+Edit thickness in µm and signed curvatures in m⁻¹ here. **Back to calculator**
+or Escape returns to the selected point and applies all edits together.
+For a zoomed map the calculator updates both the base and refined grids. On narrow screens, **Controls** hides the slider panel.
+
+The field is a two-beam, 2D Takagi–Taupin section through a local tangent
+slab with constant strain gradient. Wafer edges clip the drawing only.
+The viewer loads on demand and uses a separate WebGPU device from the
+scan worker. The [standalone viewer](../xrtCrystalWeb/README.md) uses
+the same renderer and Fourier solver, including its resolution warnings.
 
 ### Crystals
 

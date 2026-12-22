@@ -9,16 +9,46 @@ function limits(input) {
     return bounds;
 }
 
-export function fieldPanel(ui,run) {
+export function fieldPanel(ui,run,volumeOptions) {
     const panel = ui('fieldPanel'), fixed = ui('fixedSlider'), probe = ui('probe');
     const plot = fieldPlot(ui,request);
-    let cfg, axis, point, worker, active, pending, range, fixedUnit, rangeKey;
+    let cfg, axis, point, grid, worker, active, pending, range, fixedUnit, rangeKey;
     let scanning = false, nextFixed;
     const counts = {};
     let periodKind;
     for (const name of names) ui('fieldColors').add(new Option(name,name));
     ui('fieldColors').value = 'inferno';
 
+    const volumeMode = () => !ui('crystalModes').hidden &&
+        ui('crystalModes').querySelector(':checked').value==='volume';
+    let volume, loading, generation=0;
+    function modes() {
+        const crystal = ['crystal','bent'].includes(ui('family').value);
+        ui('crystalModes').hidden = !crystal;
+        const viewing = volumeMode();
+        ui('standingPanel').hidden = viewing;
+        ui('volumePanel').hidden = !viewing;
+        for (const id of ['fieldKind','fieldReset','fieldSettings']) ui(id).hidden = viewing;
+        ui('fieldLive').parentElement.hidden = !viewing && ui('plot').hidden;
+        if (!viewing || panel.hidden) {
+            generation++;
+            volume?.pause();
+        }
+    }
+    async function showVolume(x) {
+        const ticket = ++generation;
+        const message = ui('volumeMessage');
+        if (!volume) message.textContent = 'Preparing diffraction volume…';
+        try {
+            loading ??= import('./volumePanel.js').then(m => m.mountVolume(ui,volumeOptions));
+            volume = await loading;
+            if (ticket!==generation) return;
+            message.textContent = '';
+            volume.set(cfg,x,point?.angle,range,grid);
+        } catch (e) {
+            if (ticket===generation) message.textContent = e.message;
+        }
+    }
     function cancel() {
         worker?.terminate();
         worker = active = pending = null;
@@ -27,7 +57,7 @@ export function fieldPanel(ui,run) {
         const opened = ui('showField').checked, map = ui('plot').hidden;
         panel.hidden = !opened;
         ui('probeBar').hidden = !opened || map;
-        ui('fieldLive').parentElement.hidden = map;
+        modes();
         ui('mapProbeHint').hidden = !map;
         fixed.hidden = !opened || map || !cfg || (cfg.whole && cfg.axis==='energy');
         ui('sliderLabel').hidden = fixed.hidden;
@@ -35,6 +65,9 @@ export function fieldPanel(ui,run) {
         if (!opened) cancel();
     }
     function fail(message) {
+        generation++;
+        volume?.pause();
+        ui('volumeMessage').textContent = message;
         ui('fieldError').textContent = message;
         ui('fieldError').hidden = false;
         ui('fieldTime').textContent = ui('fieldPosition').textContent = '';
@@ -75,6 +108,8 @@ export function fieldPanel(ui,run) {
     }
     function request() {
         if (panel.hidden || !cfg) return;
+        const x = point ? point.energy : axis[probe.valueAsNumber];
+        if (volumeMode()) return showVolume(x);
         const mean = cfg.crystal && ['Absorption','Normal flux'].includes(ui('fieldKind').value);
         ui('periodsLabel').hidden = !periodKind || Boolean(mean);
         if (!active) ui('fieldTime').textContent = 'Computing…';
@@ -86,7 +121,6 @@ export function fieldPanel(ui,run) {
             if (plot.view) Object.assign(options,plot.view);
             else options.limits = limits(ui('fieldDepth').value);
             if (point) options.mapAngle = point.angle;
-            const x = point ? point.energy : axis[probe.valueAsNumber];
             send({cfg,x,options,start:performance.now()});
         } catch (error) {
             if (active) active.cancelled = true;
@@ -123,6 +157,7 @@ export function fieldPanel(ui,run) {
             ui('sliderRange').title = ui('sliderRange').placeholder;
             ui('sliderRange').setCustomValidity('');
         } catch (error) {
+            range = [cfg.fixed,cfg.fixed];
             fixed.disabled = true;
             ui('sliderRange').setCustomValidity(error.message);
             ui('sliderRange').reportValidity();
@@ -161,6 +196,8 @@ export function fieldPanel(ui,run) {
     };
     ui('sliderRange').onchange = () => { if (cfg) configureRange(); };
     panel.onchange = event => {
+        if (event.target.name==='crystalMode') modes();
+        if (event.target===ui('volumeHost')) return;
         if (['fieldColors','fieldEdges','sliderRange','fieldLive'].includes(event.target.id)) return;
         if (['fieldDepth','fieldPeriods'].includes(event.target.id))
             plot.clear(event.target.id==='fieldDepth');
@@ -180,7 +217,7 @@ export function fieldPanel(ui,run) {
         clear() {
             plot.clear();
             scanning = false;
-            nextFixed = cfg = axis = point = pending = null;
+            nextFixed = cfg = axis = point = grid = pending = null;
             if (active) cancel();
             visibility();
             if (!panel.hidden) fail('Waiting for spectrum…');
@@ -191,9 +228,10 @@ export function fieldPanel(ui,run) {
             if (active) active.cancelled = true;
             if (!panel.hidden) fail('Check the scan parameters.');
         },
-        set(config,{x,selection,sliding}) {
+        set(config,{x,selection,sliding,grid:mapGrid}) {
             cfg = config;
             axis = x;
+            grid = mapGrid ?? {x};
             point = selection;
             // Discard the previous map probe, but keep showing intermediate
             // frames when navigating the field at the same probe.

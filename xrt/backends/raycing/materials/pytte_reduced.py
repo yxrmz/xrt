@@ -128,12 +128,13 @@ def _functions(q, laue):
                   (abs(a)**2 + abs(b)**2))
         for item in f[1:]:
             item[small] *= factor
-    return f
+    return f, scale
 
 
-def _interval(d, g, B, H, h, u, v, laue):
+def _interval_matrix(d, g, B, H, h, laue):
     """Correct exp(A*h) through sixth order in the gradient.
 
+    Return the four entries and the log scale removed in Bragg geometry.
     With fixed midpoint, the transfer matrix obeys
     dU/dh = (A U + U A)/2 + h [A', U]/4. Odd corrections are
     antisymmetric in the two off-diagonal factors. Even corrections
@@ -143,7 +144,7 @@ def _interval(d, g, B, H, h, u, v, laue):
     b = B*H*h**2
     k = -0.5j*g*h**2
     k2 = k*k
-    f = _functions(b+a*a, laue)
+    f, scale = _functions(b+a*a, laue)
     c = f[0] + b*k2*(f[3]/3 + k2*(
         2/15*(25*b*f[6]+18*f[5]) + k2*8/63*(
             980*b*b*f[9]+1323*b*f[8]+405*f[7])))
@@ -155,8 +156,12 @@ def _interval(d, g, B, H, h, u, v, laue):
             140*b*b*f[9]+168*b*f[8]+45*f[7])))
     w = k*(f[2] + k2*(2*(4*b*f[5]+3*f[4]) + k2*8*(
         35*b*b*f[8]+48*b*f[7]+15*f[6])))
-    u, v = ((c+a*t)*u - 1j*h*B*(x+w)*v,
-            (c-a*t)*v + 1j*h*H*(x-w)*u)
+    return c+a*t, -1j*h*B*(x+w), 1j*h*H*(x-w), c-a*t, scale
+
+
+def _interval(d, g, B, H, h, u, v, laue):
+    a, b, c, e, _ = _interval_matrix(d, g, B, H, h, laue)
+    u, v = a*u + b*v, e*v + c*u
     return (u, v) if laue else (1., v/u)
 
 

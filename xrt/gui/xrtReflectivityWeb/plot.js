@@ -31,7 +31,7 @@ export function chart(ui, onProbe) {
     let x, fields, efficiency, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
     const probe = ui('probe');
     const linked = () => !ui('fieldPanel').hidden;
-    function setScan(result, config, keepProbe=false) {
+    function setScan(result, config, keepProbe=false,index) {
         ({x, fields, efficiency, transmit} = result);
         [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
             ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
@@ -40,7 +40,8 @@ export function chart(ui, onProbe) {
             hi = x.length - 1;
         }
         drag = null;
-        update(keepProbe);
+        if (index!=null) cursor = Math.min(hi,Math.max(lo,index));
+        update(keepProbe || index!=null);
     }
     function update(keepProbe=false) {
         phase = !efficiency && document.querySelector('[name=quantity]:checked').value === 'phase';

@@ -155,6 +155,12 @@ def build(target, revision=None, measurement_id=None):
     for asset in SOURCE.iterdir():
         if asset.suffix in ('.css', '.js', '.wgsl'):
             shutil.copyfile(asset, target / asset.name)
+    # The crystal workspace shares the calculator's catalog and ES modules.
+    viewer = SOURCE.parent / 'xrtCrystalWeb'
+    for name in ('viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
+                 'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl'):
+        shutil.copyfile(viewer / name, target / name)
+    shutil.copyfile(viewer / 'style.css', target / 'volume.css')
     for shader in ('fresnel', 'planar', 'multilayer', 'pytte_reduced', 'grating_reduced',
                    'grating_blazed', 'grating_slab', 'grating_binary', 'grating_multilayer',
                    'zone_plate', 'field_slab', 'field_synthesis', 'field_tree'):

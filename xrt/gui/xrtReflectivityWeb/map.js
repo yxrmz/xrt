@@ -4,7 +4,7 @@ import {channels, formatSample as format, superscript, tickStep} from './plot.js
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 
-function limits({x,y}) {
+export function limits({x,y}) {
     return {start:x[0],stop:x.at(-1),angleStart:y[0],angleStop:y.at(-1)};
 }
 
@@ -265,7 +265,7 @@ export function heatmap(ui, worker, refine, onProbe) {
     }
     function selectCell(col,row) {
         selection = {energy:scan.x[col],angle:scan.y[row]};
-        onProbe(selection);
+        onProbe(selection,{x:scan.x, y:scan.y, bounds:limits(original)});
     }
     function inspectSelection() {
         if (!selection || surface || drag || !ui('showField').checked) return;
@@ -477,7 +477,20 @@ export function heatmap(ui, worker, refine, onProbe) {
             scan = original = target = sample = cursor = drag = heights = hover = selection = null;
             ui('unzoom').hidden = true;
         },
-        set(result,base) {
+        select(point) {
+            if (!scan) return;
+            selection = point;
+            const {col,row} = selectedCell();
+            selectCell(col,row);
+            inspectSelection();
+            draw();
+        },
+        set(result,base,point) {
+            if (point) {
+                selection = point;
+                target = point.range;
+                ui('unzoom').hidden = !target;
+            }
             clearTimeout(pickTimer);
             cursor = sample = null;
             original = base;

@@ -1,0 +1,85 @@
+    <div class="workspace">
+      <section class="panel volume">
+        <div class="row heading"><h2>Crystal cutaway</h2>
+          <div class="row">
+            <select id="projection" aria-label="Camera projection">
+              <option value="perspective">Perspective</option>
+              <option value="orthographic">Orthographic</option>
+            </select>
+            <button id="home" class="quiet" title="Restore the original camera">Reset view</button>
+          </div>
+        </div>
+        <div class="stage">
+          <canvas id="volume" aria-label="Orbit the cutaway by dragging, scroll to zoom"></canvas>
+          <svg id="guide" viewBox="-52 -52 104 104" role="img"
+               aria-label="X sagittal, Y along the beam projection at symmetric cut, Z out of the top surface">
+            <title>X sagittal · Y along the beam projection at symmetric cut · Z out of the top surface</title>
+            <circle r="50" fill="#ffffff" opacity=".82"/>
+            <g id="axisX" color="#c04439"><line/><circle r="9"/><text>X</text></g>
+            <g id="axisY" color="#098065"><line/><circle r="9"/><text>Y</text></g>
+            <g id="axisZ" color="#315fc1"><line/><circle r="9"/><text>Z</text></g>
+            <circle r="2.7" fill="#40566d"/>
+          </svg>
+          <div class="key"><span>Incident ray</span><span id="planesLabel"></span></div>
+          <div id="notice" role="alert" hidden></div>
+          <div id="scale"></div>
+          <div id="clipped" hidden title="The 2D plot still shows the full tangent slab. Use Fit field to resize the wafer.">Section clipped · Try Fit field</div>
+        </div>
+        <div class="toggles">
+          <label><input type="checkbox" id="planes" checked>Planes</label>
+          <label><input type="checkbox" id="dots" checked>Grid points</label>
+          <label><input type="checkbox" id="normals">Normals</label>
+          <label><input type="checkbox" id="amplify" checked>Magnify bend</label>
+          <label><input type="checkbox" id="trueScale">1:1 axes</label>
+        </div>
+      </section>
+      <section class="panel slice">
+        <div class="row heading"><h2>TT intensity</h2>
+          <select id="component" aria-label="Field component">
+            <option value="h">Diffracted · |Dₕ|²</option>
+            <option value="0">Forward · |D₀|²</option>
+          </select>
+        </div>
+        <div class="mapbox">
+          <div class="plot">
+            <div class="ylabel">Depth (µm)</div>
+            <canvas id="map" aria-label="Intensity in the diffraction plane"></canvas>
+            <div id="zaxis"></div>
+          </div>
+          <div class="row profileHeading">
+            <b>Exit · <span id="faceLabel"></span></b><span id="exitValue"></span>
+          </div>
+          <div class="profile">
+            <div class="ylabel">I / Iₘₐₓ</div>
+            <div id="iaxis"><span>1</span><span>0.5</span><span>0</span></div>
+            <svg id="profile" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
+                 aria-label="Exit intensity relative to the maximum along this face">
+              <path d="M0 0H1000 M0 50H1000 M0 100H1000 M250 0V100 M500 0V100 M750 0V100"
+                    stroke="#d5e1ea" fill="none"/>
+              <path id="area" fill="#3276be" opacity=".10"/>
+              <path id="curve" stroke="#215ebb" stroke-width="1.55" stroke-linejoin="round" fill="none"/>
+            </svg>
+            <div id="xaxis"></div>
+          </div>
+          <div id="cursor" hidden></div>
+          <div class="xlabel">ΔY from entry (µm)</div>
+        </div>
+        <div class="color">
+          <div class="row"><span id="peak">Relative to peak</span><label><input type="checkbox" id="log" checked>Log scale</label></div>
+          <div id="bar"></div><div class="row" id="ticks"></div>
+        </div>
+        <div class="row mapfoot"><select id="palette" aria-label="Colormap"></select><span id="grid"></span></div>
+      </section>
+      <section class="panel axes">
+        <div class="heading row"><h2>Crystal orientation</h2><span id="elastic"></span></div>
+        <div class="diagrams">
+          <figure><canvas id="side"></canvas><figcaption>Meridional section</figcaption></figure>
+          <figure><canvas id="face"></canvas><figcaption>Along H · <b id="rowLabel"></b></figcaption></figure>
+          <dl>
+            <div><dt>Bragg angle</dt><dd id="braggAngle"></dd></div>
+            <div><dt>Local offset</dt><dd id="shift"></dd></div>
+            <div><dt>Meridional modulus</dt><dd id="modulus"></dd></div>
+          </dl>
+        </div>
+      </section>
+    </div>

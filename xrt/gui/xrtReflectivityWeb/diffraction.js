@@ -70,7 +70,22 @@ function strain(S, rm, rs) {
     const mx = ((m[1]-n[1])*sum + (m[1]+n[1])*delta)/denom;
     const my = ((m[1]-m[0])*sum - (m[1]+m[0])*delta)/denom;
     const coeff = i => m[i]*mx + n[i]*my;
-    return [coeff(2), coeff(4)*Math.cos(alpha)-coeff(3)*Math.sin(alpha), x];
+    // Same ordering as pyTTE's djparams, including the sagittal terms.
+    return [coeff(2), coeff(4)*Math.cos(alpha)-coeff(3)*Math.sin(alpha), x,
+            coeff(4)*Math.sin(alpha)+coeff(3)*Math.cos(alpha), y];
+}
+
+// Return the angle to the planes in radians. Energy-offset scans keep
+// the reference incidence, even though the Bragg angle changes with energy.
+export function crystalIncidence(cfg, cutoff) {
+    if (cfg.axis === 'energyOffset') {
+        const reference = Math.asin(cutoff / cfg.fixed);
+        return () => reference;
+    }
+    if (cfg.axis === 'angle' || cfg.axis === 'map')
+        return (thetaB, angle) => thetaB + angle*1e-6;
+    const laue = cfg.geometry.startsWith('Laue'), alpha = (cfg.asymmetry ?? 0)*pi/180;
+    return (_, angle) => (laue ? 90-angle : angle)*pi/180 - alpha;
 }
 
 export async function crystal(catalog, cfg, energies) {
@@ -85,18 +100,19 @@ export async function crystal(catalog, cfg, energies) {
     const phi = alpha + (laue ? pi/2 : 0);
     const sp = Math.sin(phi), cp = Math.cos(phi);
     // Crystal.set_OE_properties uses the isotropic model if nu is set.
-    let [c1, c2, invR] = [0, 0, 0];
+    let [c1, c2, invR, c3, invS] = [0, 0, 0, 0, 0];
     if (!flat && cell.nu != null) {
         invR = cfg.rm ? 1e-6/cfg.rm : 0;
-        c1 = cell.nu/(1-cell.nu)*(invR + (cfg.rs ? 1e-6/cfg.rs : 0));
+        invS = cfg.rs ? 1e-6/cfg.rs : 0;
+        c1 = cell.nu/(1-cell.nu)*(invR + invS);
     } else if (!flat) {
         const S = compliance(cell, cut.vector, phi, (cfg.rotation ?? 0)*pi/180);
-        [c1, c2, invR] = strain(S, cfg.rm, cfg.rs);
+        [c1, c2, invR, c3, invS] = strain(S, cfg.rm, cfg.rs);
     }
     const thickness = 1000*cfg.thickness; // mm to µm
     const params = Float32Array.of(thickness, ...catalog.coefficients);
     const h = 2*pi/cut.d;
-    const reference = cfg.axis === 'energyOffset' ? Math.asin(catalog.ch/(2*cut.d*cfg.fixed)) : null;
+    const incidence = crystalIncidence(cfg, catalog.ch/(2*cut.d));
     const columns = Array.from(energies, energy => {
         const wavelength = catalog.ch/energy, k = 2*pi/wavelength;
         const sinB = wavelength/(2*cut.d);
@@ -105,9 +121,7 @@ export async function crystal(catalog, cfg, energies) {
     });
     // The field probe needs the same geometry and strain before FP32 packing.
     function ray({k, sinB, thetaB, chi0, ch, cb}, angle) {
-        // Rocking curves and maps follow the Bragg angle of each column.
-        const theta = reference ?? (cfg.axis === 'angle' || cfg.axis === 'map'
-            ? thetaB + angle*1e-6 : (laue ? 90-angle : angle)*pi/180 - alpha);
+        const theta = incidence(thetaB, angle);
         if (!(theta > 0 && theta <= pi/2))
             throw new Error('Check grazing angle and asymmetry. The angle to the planes must be in (0°, 90°].');
         const limit = laue ? pi/2-theta : theta;
@@ -156,7 +170,7 @@ export async function crystal(catalog, cfg, energies) {
                 constants:!laue && transmitted ? {} : {laue, transmitted}, groups:Math.ceil(count/64),
                 layout:{stride:3, s:0, p:1, flag:2, grating:false}};
     }
-    return {columns, allocate, ray};
+    return {columns, allocate, ray, strain: {c1, c2, invR, c3, invS}};
 }
 
 export function susceptibility([dr,di]) {
