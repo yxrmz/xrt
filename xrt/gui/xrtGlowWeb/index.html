@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xrtGlow · WebGPU</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+    <div class="brand"><svg viewBox="0 0 38 34" width="36" height="34" fill="none" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+        <path d="M2 5 16 14 36 1M2 29 16 20 36 33" stroke="#49caee"/>
+        <path d="m2 12 14 5 20-9M2 22l14-5 20 9M24 17h12" stroke="#ffc56d"/>
+        <circle cx="16" cy="17" r="3" fill="white"/>
+    </svg><h1>xrt<span>Glow</span></h1><small>WebGPU</small></div>
+    <label class="scene">Scene <select id="scene" aria-label="Qook beamline"></select></label>
+    <div class="run">
+        <span id="status" role="status">Starting</span>
+        <b id="total">0 rays</b>
+        <button id="toggle" disabled>Pause</button>
+        <button id="restart" title="Restart accumulation" aria-label="Restart accumulation" disabled>
+            <svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>
+        </button>
+    </div>
+    <progress id="progress" max="1" value="0"></progress>
+</header>
+<main>
+    <section id="viewport" aria-label="Interactive 3D beamline">
+        <canvas id="world" title="Drag to orbit · Shift + drag to pan · Scroll to zoom"></canvas>
+        <div id="labels">
+            <span class="label">Source</span><span class="label below">Slit</span>
+            <span class="label below">Toroidal mirror</span><span class="label">Screen</span>
+        </div>
+        <div class="toolbar">
+            <label><input type="checkbox" id="rays" checked> Rays</label>
+            <label><input type="checkbox" id="caustic"> Caustic</label>
+            <label><input type="checkbox" id="names" checked> Labels</label>
+            <button id="fit" title="Reset camera" aria-label="Reset camera">
+                <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Fit
+            </button>
+        </div>
+        <button id="inspect" aria-pressed="false">View caustic
+            <svg viewBox="0 0 24 24"><path d="M4 20 20 4M9 4h11v11"/></svg>
+        </button>
+        <div id="sectionLabels" hidden>
+            <span class="label">Mirror</span><span class="label">Screen</span>
+            <span class="label below">X</span><span class="label">Z</span>
+        </div>
+        <div id="scales" role="group" aria-label="Beamline display scale">
+            <span>Scale</span>
+            <button id="resetScale" title="Reset display scale" aria-label="Reset display scale">
+                <svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>
+            </button>
+        </div>
+        <div id="scale" hidden></div>
+        <div id="error" role="alert" hidden></div>
+    </section>
+    <aside>
+        <div class="title"><h2>Beamline</h2><button id="reset">Reset</button></div>
+        <p id="preview" hidden>Gaussian approximation of the bending magnet. Figure errors omitted.</p>
+        <div id="controls"></div>
+        <div class="group">
+            <h3>Gaussian smoothing</h3>
+            <div id="mode" role="group" aria-label="Gaussian smoothing">
+                <button data-mode="raw">Raw</button><button data-mode="adaptive" aria-pressed="true">Adaptive</button><button data-mode="fixed">Fixed</button>
+            </div>
+            <div id="fixed" hidden></div>
+            <p id="sigma"></p>
+        </div>
+    </aside>
+    <section id="footprints">
+        <div class="title"><h2>Footprints</h2><div class="key">0 <span></span> Peak</div>
+            <span id="transmission"></span></div>
+        <div id="plots"></div>
+    </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
