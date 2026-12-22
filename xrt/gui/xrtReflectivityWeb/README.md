@@ -94,8 +94,9 @@ field map. Presets with the same formula, such as **SiO₂ — Quartz** and
 
 ### Local field map
 
-Select **Real-space field** beside **Intensity** and **Phase**. Open
-`#field` for a 1D scan or `#map-field` for an energy–angle map.
+**Real-space field** is on by default. Clear the checkbox beside
+**Intensity** and **Phase** to hide it. The calculator remembers this
+choice as you switch optical systems in the same session.
 
 On a **2D map**, click or tap a cell to place the circular field marker.
 The arrow keys move it one sample at a time. Hovering inspects intensity
@@ -227,8 +228,8 @@ include Ts, Tp, their unpolarized mean and both complex amplitudes.
 
 ### Diffraction volume
 
-For a **Flat crystal** or **Bent crystal**, select **Real-space field** and
-choose **Diffraction volume**. **Standing wave** retains the lattice-scale
+**Flat crystal** and **Bent crystal** open in **Diffraction volume** mode.
+Choose **Standing wave** for the lattice-scale
 field and its zoom controls. The two views share the probe and polarization.
 Open `#volume`, `#map-volume` or `#surface-volume` to start with bent
 Si(111) in Laue geometry. The fragment selects a starting view and does
@@ -248,7 +249,19 @@ excitation with a broad angular spectrum. Move **Entry X** or **Entry Y**
 to change the entry position at a fixed incident direction. **Settings**
 controls the 500 × 1000 µm lateral dimensions and **Fit field**. Thickness,
 asymmetry, elastic data, rotation, signed radii and the scattering table
-come from the scan. Clear **Live** to update on slider release.
+come from the scan.
+
+Drag **Asymmetry** to change the cut. The slider limits account for the
+incidence and exit angles across the full scan. For a bent crystal,
+**Meridional** and **Sagittal** control the signed curvatures 1/R in m⁻¹.
+The sliders give finer control near zero. Type an exact value in either box.
+The corresponding radii in metres appear below. Zero curvature gives an
+infinite radius along that axis. Use **Flat crystal** for two flat axes.
+
+With **Live** enabled the section, exit profile and cutaway follow the
+sliders. The 1D curve updates as each scan finishes. The full energy–angle
+map recalculates on release, preserving the zoom and marker. Clear **Live**
+to defer all slider calculations until release.
 
 **Expand** opens the viewer across the browser window. Scan sliders
 follow the sampled coordinates, including the current map refinement.

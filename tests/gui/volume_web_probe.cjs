@@ -17,7 +17,7 @@ async function test(browser) {
         assets.push(asset);
         return route.fulfill({path:path.join(process.argv[2],asset)});
     });
-    await page.goto(root+'#field');
+    await page.goto(root);
     if(!await page.evaluate(async()=>!!(await navigator.gpu?.requestAdapter())))
         return console.log('no WebGPU');
     const v=id=>page.locator('#volumeHost').locator('#'+id);
@@ -31,12 +31,29 @@ async function test(browser) {
         await v(id).press('Tab');
     };
     const inline=()=>page.waitForFunction(()=>document.querySelector('#volumePanel #volumeHost:not([hidden])'));
+    const main=id=>page.evaluate(key=>document.getElementById(key).value,id);
+    const ready=()=>page.waitForFunction(()=>!document.getElementById('download').disabled);
+    const slider=id=>v(id).locator('../..').locator('input[type=range]');
+    await ready();
+    assert.ok(await page.locator('#showField').isChecked());
+    assert.ok(await page.locator('#fieldCanvas').isVisible());
+    assert.equal(assets.some(a=>a.endsWith('/viewer.js')),false);
     await page.selectOption('#family','crystal');
+    await wait('faceLabel','Entrance face');
+    assert.ok(await page.locator('[name=crystalMode][value=volume]').isChecked());
+    assert.ok(await slider('asymmetry').isVisible());
+    assert.equal(await v('rm').isVisible(),false);
+    assert.equal(await v('rs').isVisible(),false);
+    assert.ok(+await v('asymmetry').getAttribute('max')<13);
+    await set('asymmetry','2');
+    await ready();
+    assert.equal(await main('asymmetry'),'2');
+    await set('asymmetry','0');
+    await ready();
+    await modes.first().click();
     await page.waitForFunction(()=>document.querySelector('#fieldTime').textContent.includes('ms') &&
         document.querySelector('#subtitle').textContent.includes('Bragg'));
-    assert.equal(assets.some(a=>a.endsWith('/viewer.js')),false);
     await modes.last().click();
-    await wait('faceLabel','Entrance face');
     assert.equal(await v('sigma').inputValue(),'3');
     assert.equal(await v('palette').inputValue(),'jet');
     assert.ok((await v('curve').getAttribute('d')).length>500);
@@ -55,7 +72,43 @@ async function test(browser) {
     await page.selectOption('#family','bent');
     await page.selectOption('#geometry','Laue reflected');
     await wait('sample','Laue');
+    const initialProbe=await main('probe');
+    assert.ok(await slider('rm').isVisible());
+    assert.ok(await slider('rs').isVisible());
+    assert.equal(await v('rm').inputValue(),'0.2');
+    assert.equal(await v('rs').inputValue(),'0');
+    // Exercise an input event before releasing the range control.
+    const drag=async(id,value)=>slider(id).evaluate((el,v)=>{
+        el.value=v;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+    },value);
+    await drag('rm','-250');
+    await wait('radii','Rₘ -');
+    await ready();
+    const gentle=Number(await v('rm').inputValue());
+    assert.ok(gentle<-.1 && gentle>-.3);
+    assert.equal(Number(await main('rm')),1/gentle);
+    await slider('rm').dispatchEvent('change');
+    await set('rm','0.2');
+    await ready();
+    await page.locator('#fieldLive').uncheck();
+    await drag('rs','-1000');
+    assert.equal(await main('rs'),'inf');
+    assert.match(await v('radii').innerText(),/flat/);
+    await slider('rs').dispatchEvent('change');
+    await wait('radii','-0.05 m');
+    await ready();
+    assert.equal(await main('rs'),'-0.05');
+    await page.locator('#fieldLive').check();
+    await set('rs','0');
+    await ready();
+    await set('asymmetry','3');
+    await ready();
+    assert.equal(await main('probe'),initialProbe);
+    assert.equal(await main('asymmetry'),'3');
+    assert.equal(await main('rs'),'inf');
     await v('expand').click();
+    assert.equal(await v('asymmetry').inputValue(),'3');
     await set('rm','0');
     await v('back').click();
     await v('invalid').waitFor();
@@ -73,7 +126,6 @@ async function test(browser) {
     await v('back').click();
     await inline();
     await wait('location','9200 eV · Δθ 20');
-    const main=id=>page.evaluate(key=>document.getElementById(key).value,id);
     for(const [id,value] of Object.entries({rotation:'45',rs:'-2',asymmetry:'4',
             fixed:'9200',thickness:'0.15',fieldPol:'p',probe:'450'}))
         assert.equal(await main(id),value,id);
@@ -88,6 +140,13 @@ async function test(browser) {
     await wait('location','11500 eV · Δθ 20');
     await page.locator('#axes').press('ArrowUp');
     await wait('location','11500 eV · Δθ 30');
+    await drag('rm','-1000');
+    await wait('radii','-0.05 m');
+    assert.equal(await main('rm'),'5');
+    await slider('rm').dispatchEvent('change');
+    await ready();
+    await wait('location','11500 eV · Δθ 30');
+    assert.equal(await main('rm'),'-0.05');
     await v('expand').click();
     await set('scanX','8000');
     await set('scanY','-10');
@@ -129,6 +188,10 @@ async function test(browser) {
     assert.equal(await page.locator('#volumePanel').isVisible(),false);
     assert.ok(await page.locator('#fieldCanvas').isVisible());
     assert.equal(assets.filter(a=>a.endsWith('/field.wgsl')).length,1);
+    await page.locator('#showField').uncheck();
+    await page.selectOption('#family','crystal');
+    await ready();
+    assert.equal(await page.locator('#fieldPanel').isVisible(),false);
     await page.goto(root+'#volume');
     await page.reload();
     await wait('sample','Laue');
