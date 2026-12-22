@@ -11,7 +11,7 @@ const box=(x,y,z,w,l,h)=>[w,0,0,x, 0,l,0,y, 0,0,h,z];
 const edges=(x,y)=>[x,1-x,y,1-y];
 
 export function hardware(data,materials,scale=[1,1,1]) {
-    function emit(model,material) {
+    function emit(model,material,face) {
         const id=materials[material];
         if(!id) throw Error('Missing Glow material '+material);
         const m=model.map((v,i)=>v*scale[i>>2]);
@@ -20,6 +20,13 @@ export function hardware(data,materials,scale=[1,1,1]) {
         const u=cross(b,c),v=cross(c,a),w=cross(a,b);
         const sign=Math.sign(a[0]*u[0]+a[1]*u[1]+a[2]*u[2]);
         return ([x,y,z],[i,j,k],edge=white,uv=zero,kind=-1)=>{
+            // Unit boxes and discs are baked around their geometric center.
+            // Only their top surface carries optical coordinates.
+            if(face && k===1) {
+                const [l,r,b,t]=face.bounds;
+                uv=[b+(y+.5)*(t-b),l+(x+.5)*(r-l)];
+                kind=face.index;
+            }
             const nx=u[0]*i+v[0]*j+w[0]*k, ny=u[1]*i+v[1]*j+w[1]*k, nz=u[2]*i+v[2]*j+w[2]*k;
             const f=sign/Math.hypot(nx,ny,nz);
             data.push(m[0]*x+m[1]*y+m[2]*z+m[3],
@@ -28,8 +35,8 @@ export function hardware(data,materials,scale=[1,1,1]) {
                       ...edge,...uv,kind,nx*f,ny*f,nz*f,id);
         };
     }
-    function plate(model,material) {
-        const put=emit(model,material);
+    function plate(model,material,face) {
+        const put=emit(model,material,face);
         for(let i=0;i<3;i++) for(const sign of [-1,1]) {
             const n=axis(i,sign);
             for(const [x,y] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) {
@@ -40,8 +47,8 @@ export function hardware(data,materials,scale=[1,1,1]) {
             }
         }
     }
-    function disk(model,material,chord) {
-        const put=emit(model,material);
+    function disk(model,material,chord,face) {
+        const put=emit(model,material,face);
         const cut=chord!==undefined;
         const arc=cut?Math.acos(2*chord):Math.PI;
         const rim=i=>{
@@ -96,35 +103,78 @@ export function hardware(data,materials,scale=[1,1,1]) {
         for(const [x,y] of [[x0,y0],[x1,y0],[x1,y1],[x0,y0],[x1,y1],[x0,y1]])
             put([x,y,back],[0,0,-1],edges(Number(x===x0),Number(y===y0)));
     }
-    function component(part) {
-        if(part.shape==='toroid') toroid(part,-1);
-        else if(part.shape==='box') plate(part.model,part.material);
-        else disk(part.model,part.material,part.chord);
+    function component(part,face) {
+        if(part.shape==='toroid') toroid(part,face?.index??-1);
+        else if(part.shape==='box') plate(part.model,part.material,face);
+        else disk(part.model,part.material,part.chord,face);
     }
-    function beamline(p,m,maps,mark) {
-        if(p.slitY) {
-            mark('Slit');
-            const {style='mask',apertureBladeWidth=5,slitThicknessFraction=50,
-                   apertureDefaultSpan=10,thickness=1}=p.aperture;
-            const mask=style==='mask',w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
-            const fullX=mask?p.width+2*w:Math.max(p.width,apertureDefaultSpan);
-            const fullZ=mask?p.height:Math.max(p.height,apertureDefaultSpan);
-            const shift=mask?0:thickness/2;
-            for(const s of [-1,1]) {
-                plate(box(s*(p.width+w)/2,p.slitY+shift,0,w,thickness,fullZ),'Cu');
-                plate(box(0,p.slitY-shift,s*(p.height+w)/2,fullX,thickness,w),'Cu');
+    // Schematic pole pieces. Keep the wiggler's actual longitudinal pitch.
+    function magnet({period,periods}) {
+        const [sx,sy,sz]=scale;
+        const count=periods?2*periods:1;
+        const pitch=periods?period/2:680/sy;
+        for(let i=0;i<count;i++) {
+            const y=(i+.5-count/2)*pitch;
+            for(const side of [-1,1]) {
+                const red=((i%2)===0)===(side>0);
+                plate(box(0,y,side*225/sz,520/sx,.91*pitch,230/sz),
+                    red?'Aluminum (red anodized)':'Aluminum (blue anodized)');
             }
         }
-        mark('Toroidal mirror');
-        const f=p.flip,s=m[8],c=m[9];
-        toroid({model:[f,0,0,0, 0,c,-s,p.mirrorY, 0,f*s,f*c,0],material:'Si',
-            x:[-p.halfX,p.halfX],y:[-p.halfY,p.halfY],r:m[10],R:m[11],back:-p.thickness},2);
-        mark('Screen');
-        const half=Math.max(maps[12],maps[13]);
-        const [x0,x1]=p.screenX||[-half,half],[z0,z1]=p.screenZ||[-half,half];
-        const screen=emit(box(0,p.mirrorY+m[12],m[13],1,1,1),'Screen');
-        for(const [x,z] of [[x0,z0],[x1,z0],[x1,z1],[x0,z0],[x1,z1],[x0,z1]])
-            screen([x,0,z],[0,-1,0],edges(Number(x===x0),Number(z===z0)),[x,z],3);
     }
-    return {beamline,component};
+    function beamline(p,line,mark) {
+        line.nodes.forEach((node,k)=>{
+            if(!k || node.kind==='skip') return;
+            mark(node.name);
+            const {center,axes}=node;
+            const [,y,z]=center;
+            if(node.kind==='mirror') {
+                const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
+                const depth=node.thickness??p.thickness;
+                if(node.r) {
+                    toroid({model,material:'Si',x:node.bounds.slice(0,2),y:node.bounds.slice(2),
+                        r:node.r,R:node.R,back:-depth},k);
+                } else {
+                    // The two channel-cut faces have different eccentric
+                    // bounds. Use the same optical origin as the ray kernel.
+                    const [l,r,b,t]=node.bounds;
+                    const offset=[(l+r)*.5,(b+t)*.5,-depth*.5];
+                    const size=[r-l,t-b,depth];
+                    for(let i=0;i<3;i++) for(let j=0;j<3;j++) {
+                        model[i*4+3]+=axes[j][i]*offset[j];
+                        model[i*4+j]*=size[j];
+                    }
+                    plate(model,node.crystal?'Silicon':'Si',{bounds:node.bounds,index:k});
+                }
+            } else if(node.kind==='screen') {
+                const half=node.half;
+                const [x0,x1]=p.screenX||[-half,half],[z0,z1]=p.screenZ||[-half,half];
+                const screen=emit(box(0,y,z,1,1,1),'Screen');
+                for(const [x,h] of [[x0,z0],[x1,z0],[x1,z1],[x0,z0],[x1,z1],[x0,z1]])
+                    screen([x,0,h],[0,-1,0],edges(Number(x===x0),Number(h===z0)),[x,h],k);
+            } else if(node.thickness) {
+                // The diamond footprint is the transmitted geometric window.
+                detector(node,node.bounds[1],node.bounds[3],k);
+            } else {
+                const {style='mask',apertureBladeWidth=5,slitThicknessFraction=50,
+                       apertureDefaultSpan=10,thickness=1}=p.aperture||{};
+                const mask=style==='mask',w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
+                const [l,r,b,t]=node.bounds,width=r-l,height=t-b;
+                const fullX=mask?width+2*w:Math.max(width,apertureDefaultSpan);
+                const fullZ=mask?height:Math.max(height,apertureDefaultSpan);
+                const shift=mask?0:thickness/2;
+                for(const s of [-1,1]) {
+                    plate(box(s*(width+w)/2,y+shift,z,w,thickness,fullZ),'Cu');
+                    plate(box(0,y-shift,z+s*(height+w)/2,fullX,thickness,w),'Cu');
+                }
+            }
+        });
+    }
+    function detector({center,axes},w,h,index) {
+        const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
+        const put=emit(model,'Screen');
+        for(const [x,z] of [[-w,-h],[w,-h],[w,h],[-w,-h],[w,h],[-w,h]])
+            put([x,0,z],[0,-1,0],edges(Number(x>0),Number(z>0)),[x,z],index);
+    }
+    return {beamline,component,detector,magnet};
 }

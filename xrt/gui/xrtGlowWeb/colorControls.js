@@ -1,4 +1,4 @@
-import {axes,spectrum} from './color.js';
+import {axes,spectrum,defaultAxis} from './color.js';
 
 const $=id=>document.getElementById(id);
 const format=x=>String(+x.toPrecision(12));
@@ -6,6 +6,7 @@ const format=x=>String(+x.toPrecision(12));
 export function colorControls(recolor,redraw) {
     const axis=$('colorAxis'), canvas=$('histogram'), ctx=canvas.getContext('2d');
     for(const [key,name,unit] of axes) axis.add(new Option(name+' · '+unit,key));
+    axis.value=defaultAxis;
     const inputs=[$('colorMin'),$('colorMax')];
     const key=document.querySelector('.key');
     const buttons=[...$('palette').children];
@@ -44,6 +45,23 @@ export function colorControls(recolor,redraw) {
                 ctx.fillRect(x,bottom-height,Math.max(width,1),height);
             }
             ctx.fillRect(x,bottom+3*dpr,width,7*dpr);
+        }
+        const flux=axis.value==='energy' && distribution?.transmitted;
+        const high=flux && Math.max(...flux);
+        $('spectrumKey').hidden=!high;
+        if(high) {
+            // Both spectra use the same energy bins. Scale independently
+            // to keep the passband visible even for very narrow apertures.
+            ctx.beginPath();
+            flux.forEach((v,i)=>ctx.lineTo(w*(i+.5)/flux.length,bottom-(bottom-4*dpr)*v/high));
+            const white=background.value==='white';
+            ctx.lineJoin='round';
+            ctx.lineWidth=3*dpr;
+            ctx.strokeStyle=white?'#ffffffcc':'#071224cc';
+            ctx.stroke();
+            ctx.lineWidth=1.4*dpr;
+            ctx.strokeStyle=white?'#132842':'#ffffff';
+            ctx.stroke();
         }
         if(selection) {
             const [a,b]=selection.map(v=>w*(v-limits[0])/(limits[1]-limits[0]));
@@ -136,7 +154,7 @@ export function colorControls(recolor,redraw) {
         if(!distribution || result.colored>=distribution.colored) distribution=result;
         const eligible=result.histogram.reduce((a,b)=>a+b,0);
         const percentage=eligible?100*result.selected/eligible:0;
-        const population=axis.selectedIndex>=5?'reflected':'launched';
+        const population=axis.selectedIndex>=7?'detected':axis.selectedIndex>=5?'reflected':'launched';
         $('population').textContent=selection ?
             percentage.toFixed(2)+'% of '+population+' rays selected' :
             'All '+population+' rays · Drag to select';
