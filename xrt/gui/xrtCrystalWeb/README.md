@@ -71,7 +71,7 @@ local file does not serve the ES modules and data tables.
   Positive σ gives a coherent Gaussian of unit peak intensity. Try 3 µm
   for rocking. At zero the solver launches a unit-area point impulse with
   broad angular content. Its forward spike depends on the numerical bandwidth.
-* Jet is the default colormap in both views. The color bar shows intensity
+* Turbo is the default colormap in both views. The color bar shows intensity
   relative to the peak in the visible window.
   Log scale displays four decades. With it disabled the colors follow the
   square root of intensity. Switching geometry selects an initial

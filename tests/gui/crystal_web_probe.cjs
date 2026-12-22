@@ -24,7 +24,7 @@ async function test(browser) {
     await page.waitForFunction(()=>document.querySelector('#grid').textContent ||
         !document.querySelector('#notice').hidden);
     assert.equal(await page.locator('#notice').innerText(),'');
-    assert.equal(await page.locator('#palette').inputValue(),'jet');
+    assert.equal(await page.locator('#palette').inputValue(),'turbo');
     for(const [id,value] of Object.entries({sizeX:'500',sizeY:'1000',thickness:'100',
             projection:'perspective',crystal:'Si',hkl:'111'}))
         assert.equal(await page.locator('#'+id).inputValue(),value);
@@ -110,7 +110,7 @@ async function test(browser) {
     await page.locator('#reset').click();
     await page.waitForFunction(()=>document.querySelector('#grid').textContent.includes('Point'));
     assert.equal(await page.locator('#laue').getAttribute('aria-pressed'),'true');
-    assert.equal(await page.locator('#palette').inputValue(),'jet');
+    assert.equal(await page.locator('#palette').inputValue(),'turbo');
     const results = await page.evaluate(async()=>{
         const {fieldSolver} = await import('./volumeGPU.js');
         const {prepare,N,STEPS} = await import('./model.js');

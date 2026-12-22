@@ -423,10 +423,12 @@ the first and last sample centers, with up to 1024 samples per axis.
 Choose s, p or unpolarized intensity, or s or p phase. The logarithmic floor
 clips the displayed colors only. Magenta indicates a shader error at a cell.
 
-Use **Colormap** to switch between the original xrt palettes and Matplotlib
-colormaps. The 2D map, 3D surface and color key share the same selection.
+Intensity maps, real-space fields and diffraction volumes default to Turbo.
+Use **Colormap** to choose another palette, including Jet. The 2D map,
+3D surface and color key share the same selection.
 Intensity and phase remember separate choices while the page is open.
-For wrapped phase, try the cyclic xrt phase or twilight palette.
+Phase maps default to the cyclic xrt phase palette and real-space phase
+fields use twilight.
 
 Scroll over the 2D map to zoom around the pointer, or drag a rectangle
 to select a region. The existing samples give an immediate preview. After

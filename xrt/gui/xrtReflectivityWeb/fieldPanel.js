@@ -1,4 +1,4 @@
-import {names} from './palette.js';
+import {defaultMap, names} from './palette.js';
 import {fieldPlot} from './fieldPlot.js';
 
 function limits(input) {
@@ -17,7 +17,7 @@ export function fieldPanel(ui,run,volumeOptions) {
     const counts = {};
     let periodKind;
     for (const name of names) ui('fieldColors').add(new Option(name,name));
-    ui('fieldColors').value = 'inferno';
+    ui('fieldColors').value = defaultMap(false);
 
     const volumeMode = () => !ui('crystalModes').hidden &&
         ui('crystalModes').querySelector(':checked').value==='volume';
@@ -203,7 +203,7 @@ export function fieldPanel(ui,run,volumeOptions) {
             plot.clear(event.target.id==='fieldDepth');
         if (active) cancel();
         if (event.target.id==='fieldKind') ui('fieldColors').value =
-            ui('fieldKind').value==='Phase' ? 'twilight' : 'inferno';
+            ui('fieldKind').value==='Phase' ? 'twilight' : defaultMap(false);
         request();
     };
     panel.onkeydown = event => {
