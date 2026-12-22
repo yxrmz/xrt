@@ -32,7 +32,7 @@
 </header>
 <main>
     <section id="viewport" aria-label="Interactive 3D beamline">
-        <canvas id="world" title="Drag to orbit · Shift + drag to pan · Scroll to zoom"></canvas>
+        <canvas id="world" title="Drag to orbit · Shift + drag to pan · Scroll to zoom · Right-click to center or orient"></canvas>
         <div id="labels">
             <span class="label">Source</span><span class="label below">Slit</span>
             <span class="label below">Toroidal mirror</span><span class="label">Screen</span>
@@ -45,9 +45,36 @@
                 <option value="perspective" selected>Perspective</option>
                 <option value="orthographic">Orthographic</option>
             </select>
+            <button id="viewMenu" popovertarget="navigation" aria-controls="navigation" aria-expanded="false" title="Center and orient the view">
+                View<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
             <button id="fit" title="Reset camera" aria-label="Reset camera">
                 <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Fit
             </button>
+        </div>
+        <div id="navigation" popover role="dialog" aria-label="Center and orient the view">
+            <div class="title"><h2>Orientation</h2>
+                <button id="closeView" aria-label="Close view controls"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </div>
+            <div class="viewRow">
+                <button data-preset="side">Side</button><button data-preset="front">Front</button>
+                <button data-preset="top">Top</button><button data-preset="isometric">Isometric</button>
+            </div>
+            <div class="viewRow" id="angles">
+                <label>Azimuth <input id="azimuth" type="number" min="-180" max="180" step="any">°</label>
+                <label>Elevation <input id="elevation" type="number" min="-90" max="90" step="any">°</label>
+            </div>
+            <div class="pair"><label for="viewTarget">Target</label><select id="viewTarget"></select></div>
+            <div class="viewRow">
+                <button data-frame="center" title="Keep the current axes and clear pan">Center here</button>
+                <button data-frame="local" title="Use the element's local axes">To local</button>
+                <button data-frame="global" title="Use the global axes at the target">Restore global</button>
+            </div>
+            <div class="viewRow" id="alignment">
+                <button data-frame="beamLocal" title="Align the outgoing beam with local Y">Align with Y local</button>
+                <button data-frame="beamGlobal" title="Align the outgoing beam with global Y">Align with Y global</button>
+            </div>
+            <p id="viewFrame"></p>
         </div>
         <button id="inspect" aria-pressed="false">View caustic
             <svg viewBox="0 0 24 24"><path d="M4 20 20 4M9 4h11v11"/></svg>
@@ -58,9 +85,20 @@
         </div>
         <div id="scales" role="group" aria-label="Beamline display scale">
             <span>Scale</span>
-            <button id="resetScale" title="Reset display scale" aria-label="Reset display scale">
-                <svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>
-            </button>
+            <div id="scaleActions">
+                <button id="lockScale" aria-pressed="false" aria-label="Lock scale ratios" title="Keep X, Y and Z in their current proportions">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/>
+                        <path d="M8 10V7a4 4 0 0 1 8 0M12 14v3"/><path class="shackle" d="M16 7v3"/></svg>
+                    <span>Lock</span>
+                </button>
+                <button id="equalScale" aria-label="Equal scales" title="Set all axes to the largest current scale">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg>
+                    <span>Equal</span>
+                </button>
+                <button id="resetScale" title="Reset display scale" aria-label="Reset display scale">
+                    <svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>
+                </button>
+            </div>
         </div>
         <div id="scale" hidden></div>
         <div id="error" role="alert" hidden></div>

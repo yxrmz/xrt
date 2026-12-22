@@ -23,7 +23,7 @@ class TestGlowWeb(unittest.TestCase):
 
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
-                     'color.js', 'colorControls.js', 'optics.js', 'assemblies.json',
+                     'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
                      'trace.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
             self.assertTrue((self.site / name).is_file())
         from xrt.backends import raycing
@@ -44,11 +44,23 @@ class TestGlowWeb(unittest.TestCase):
                          {'06_kb_platform.xml': 7, '07_round_tripod.xml': 5,
                           'dcm_stages.xml': 5, 'tripod_mirror.xml': 8})
         for model in models.values():
+            self.assertEqual({p['name'] for p in model['parts']}, set(model['targets']))
+            for item in model['targets'].values():
+                self.assertTrue(np.isfinite(item['center']).all())
+                if 'axes' in item:
+                    axes = np.asarray(item['axes'])
+                    np.testing.assert_allclose(axes @ axes.T, np.eye(3), atol=1e-6)
+                    if item['beam'] is not None:
+                        self.assertAlmostEqual(np.linalg.norm(item['beam']), 1)
             for part in model['parts']:
                 self.assertIn(part['material'], data['materials'])
                 transform = np.reshape(part['model'], (3, 4))
                 self.assertTrue(np.isfinite(transform).all())
                 self.assertGreater(abs(np.linalg.det(transform[:, :3])), 1e-9)
+        # The first DCM crystal pivots on the optical reference, not its backing.
+        x1 = models['dcm_stages.xml']['targets']['X1']
+        np.testing.assert_allclose(x1['center'], [0, 10000, 0], atol=1e-6)
+        self.assertGreater(x1['beam'][2], 0)
         # The two mirrors share a pitched platform and 60 mm separation.
         mirrors = [p for p in models['tripod_mirror.xml']['parts'] if p['shape'] == 'toroid']
         a, b = [np.reshape(p['model'], (3, 4)) for p in mirrors]

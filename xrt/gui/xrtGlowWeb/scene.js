@@ -1,10 +1,17 @@
 import {optics} from './simulation.js';
 import {hardware,stride} from './optics.js';
 
+const globalAxes=[[1,0,0],[0,1,0],[0,0,1]];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const unit=v=>{const length=Math.hypot(...v);return v.map(x=>x/length);};
+
 export function assembly(model,materials) {
-    const vertices=[];
+    const vertices=[],parts=[];
     const mesh=hardware(vertices,materials);
-    for(const part of model.parts)mesh.component(part);
+    for(const part of model.parts) {
+        parts.push({name:part.name,start:vertices.length/stride});
+        mesh.component(part);
+    }
     const lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
     for(let i=0;i<vertices.length;i+=stride) for(let j=0;j<3;j++) {
         lo[j]=Math.min(lo[j],vertices[i+j]);
@@ -16,8 +23,12 @@ export function assembly(model,materials) {
     const unit=6000/Math.max(...spans);
     for(let i=0;i<vertices.length;i+=stride) for(let j=0;j<3;j++)
         vertices[i+j]=(vertices[i+j]-center[j])*unit;
+    const targets={};
+    for(const [name,target] of Object.entries(model.targets)) {
+        targets[name]={...target,center:target.center.map((v,i)=>(v-center[i])*unit)};
+    }
     return {data:new Float32Array(vertices),solidCount:vertices.length/stride,
-        scale:[1,1,1],size:spans.map(v=>v*unit)};
+        scale:[1,1,1],size:spans.map(v=>v*unit),parts,targets,azimuth:model.azimuth};
 }
 
 // Optical faces, footprint UVs and rays share one display transform.
@@ -35,10 +46,12 @@ export function geometry(p,maps,materials) {
     function shade(c,f) { return [c[0]*f,c[1]*f,c[2]*f,c[3]]; }
     const steel=[.37,.49,.64,1], bright=[.64,.78,.91,1], dark=[.16,.23,.32,1];
     const gold=[1,.63,.14,1];
-    const floor=Math.min(-950,high-950);
     const grid=[[-14,-14],[14,-14],[14,14],[-14,14]];
-    quad(...grid.map(([x,y])=>[x*640,end/2+y*640,floor]),[0,0,0,1],-2,grid);
+    quad(...grid.map(([x,y])=>[x*640,y*640,-950]),[0,0,0,1],-2,grid);
 
+    const parts=[];
+    const mark=name=>parts.push({name,start:data.length/stride});
+    mark('Source');
     // Concentric machined rings around the geometric source.
     function ring(y0,y1,r0,r1,color) {
         const pt=(i,r,y)=>[r*Math.cos(i*Math.PI/32),y,r*Math.sin(i*Math.PI/32)];
@@ -60,7 +73,7 @@ export function geometry(p,maps,materials) {
     ring(-516,-516,74,0,[1,.91,.65,1]);
     for(const y of [-390,-302,-214,-126]) ring(y,y+35,367,367,dark);
 
-    hardware(data,materials,[sx,sy,sz]).beamline(p,m,maps);
+    hardware(data,materials,[sx,sy,sz]).beamline(p,m,maps,mark);
     const solidCount=data.length/stride;
     // Split along the centreline so the crossing transparent sheets can be
     // drawn back to front. The inspector uses independent transverse scales.
@@ -81,13 +94,55 @@ export function geometry(p,maps,materials) {
     const extents=[[370,520,370],[(m[4]+blade)*sx,sy,(m[5]+blade)*sz],
         [p.halfX*sx,p.halfY*sy,(p.halfY*m[8]+p.thickness)*sz],
         [screenHalf(p.screenX)*sx,0,screenHalf(p.screenZ)*sz]];
-    return {data:new Float32Array(data),scale:[sx,sy,sz],labels,solidCount,extents,
+    // Centers use mesh coordinates. Orientations and beam directions must
+    // remain in physical space until the user-selected scales are applied.
+    const targets={Source:{center:labels[0],axes:globalAxes,beam:globalAxes[1]}};
+    if(p.slitY) targets.Slit={center:labels[1],axes:globalAxes,beam:globalAxes[1]};
+    const f=p.flip,s=m[8],c=m[9];
+    targets['Toroidal mirror']={center:labels[2],beam:[0,m[12],m[13]],
+        axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]]};
+    targets.Screen={center:labels[3],axes:globalAxes};
+    return {data:new Float32Array(data),scale:[sx,sy,sz],labels,solidCount,extents,parts,targets,
         elevation:p.slitY ? .33 : p.flip*.53};
 }
 
-function center(scene,inspecting) {
+const causticTargets={Mirror:{center:[0,0,0]},Screen:{center:[0,6400,0]}};
+export function targetsFor(scene,inspecting) {
+    return inspecting?causticTargets:scene.targets;
+}
+
+function center(scene,inspecting,name) {
+    if(name) return targetsFor(scene,inspecting)[name].center;
     if(inspecting) return [0,4000,0];
     return scene.size?[0,0,0]:scene.labels[3].map(v=>v/2);
+}
+
+export function centerView(view,name,mode='center') {
+    view.target=name;
+    view.dx=view.dy=0;
+    // Center here preserves the active frame, even when owned by another OE.
+    if(mode!=='center') {
+        view.reference=mode==='global'?'':name;
+        view.mode=mode;
+    }
+}
+
+function orientation(scene,view) {
+    if(!view.reference) return globalAxes;
+    const target=scene.targets[view.reference];
+    const a=scene.azimuth||0,c=Math.cos(a),s=Math.sin(a);
+    const axes=view.mode==='beamGlobal'?[[c,-s,0],[s,c,0],[0,0,1]]:target.axes.map(unit);
+    if(view.mode==='local') return axes;
+    // Shortest rotation from the chosen +Y to the next element's center,
+    // equivalent to Glow's QQuaternion.rotationTo. Keep the transverse roll.
+    const [x,y,z]=axes,b=unit(target.beam);
+    const denom=1+dot(y,b);
+    if(denom<1e-12) return [x,b,z.map(v=>-v)];
+    function turn(v) {
+        const k=dot(v,b)/denom;
+        return v.map((t,i)=>t-k*(y[i]+b[i]));
+    }
+    return [turn(x),b,turn(z)];
 }
 
 function corners(origin,half,visit) {
@@ -116,7 +171,7 @@ function frame(scene,factors,inspecting,az,el,width,height) {
             if(pt && (i!==1 || pt[1])) corners(pt,scene.extents?.[i]||[0,0,0],include);
         });
     }
-    return {az,el,width,height,bounds,zoom:1,dx:0,dy:0};
+    return {az,el,width,height,bounds,zoom:1,dx:0,dy:0,target:'',reference:'',mode:'global'};
 }
 
 export function home(scene,factors,inspecting) {
@@ -150,7 +205,7 @@ export function orbit(view,dx,dy,height) {
 export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
     const {az,el,dx,dy,zoom,width,height}=view;
     const a=Math.sin(az),b=Math.cos(az),c=Math.sin(el),d=Math.cos(el);
-    const pivot=center(scene,inspecting);
+    const pivot=center(scene,inspecting,view.target);
     const [kx,ky,kz]=inspecting||scene.size?[1,1,1]:factors;
     // Glow's 60 degree vertical field of view. Fit the nearer corners too,
     // and use the same magnification at the pivot in either projection.
@@ -162,11 +217,28 @@ export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
     const scale=zoom*focal/distance;
     const inv=perspective?1/distance:0;
     const gain=[kx,ky,kz];
+    const axes=orientation(scene,view);
+    // The mesh already includes its initial exaggeration S. Undo S, change
+    // physical frame, then scale along the new axes. This is essential at
+    // grazing incidence where Z can be magnified hundreds of times.
+    const initial=scene.scale||[1,1,1];
+    const model=axes.map((axis,i)=>axis.map((v,j)=>v*gain[i]*initial[i]/initial[j]));
     function row(x,y,z,f,offset) {
-        return [x*kx*f,y*ky*f,z*kz*f,offset-(pivot[1]*y*ky+pivot[2]*z*kz)*f];
+        const r=[0,1,2].map(j=>(x*model[0][j]+y*model[1][j]+z*model[2][j])*f);
+        return [...r,offset-dot(r,pivot)];
     }
     const clipW=row(b*d,a*d,c,-inv,1);
-    const eye=[b*d,a*d+pivot[1]*ky*inv,c+pivot[2]*kz*inv,inv];
+    const eye=[b*d,a*d,c].map((v,i)=>v+dot(model[i],pivot)*inv);
+    eye.push(inv);
+    // Center the reference grid along the line, below the lowest element
+    // in the active frame. Re-centering the camera alone leaves it fixed.
+    let gridOrigin=[0,0,0];
+    if(!scene.size&&!inspecting) {
+        const mid=center(scene,false);
+        const height=p=>dot(axes[2],p.map((x,i)=>x/initial[i]));
+        const dz=Math.min(...scene.labels.filter(Boolean).map(height))-height(mid);
+        gridOrigin=mid.map((x,i)=>x+dz*axes[2][i]*initial[i]);
+    }
     // Pan after the perspective divide so dragging moves all depths equally.
     const pan=(r,offset)=>r.map((v,i)=>v+offset*clipW[i]);
     const right=pan(row(-a,b,0,scale*2/w,0),2*dx/w);
@@ -176,10 +248,10 @@ export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
     const depth=perspective?row(b*d,a*d,c,-inv,1-near):
         row(b*d,a*d,c,-1/(60000*Math.max(kx,ky,kz)),.5);
     function project(pt) {
-        const dot=r=>r[0]*pt[0]+r[1]*pt[1]+r[2]*pt[2]+r[3];
-        const q=dot(clipW);
+        const q=dot(clipW,pt)+clipW[3];
         if(q<near)return null;
-        return [(1+dot(right)/q)*w/2,(1-dot(up)/q)*h/2];
+        return [(1+(dot(right,pt)+right[3])/q)*w/2,(1-(dot(up,pt)+up[3])/q)*h/2,
+            (dot(depth,pt)+depth[3])/q];
     }
     function verticalExtent(pt,half,y) {
         let lift=0;
@@ -189,5 +261,5 @@ export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
         });
         return lift;
     }
-    return {right,up,depth,clipW,eye,project,verticalExtent,gain};
+    return {right,up,depth,clipW,eye,project,verticalExtent,gain,axes,gridOrigin};
 }

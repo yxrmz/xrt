@@ -8,6 +8,8 @@ struct View {
     eye: vec4f, // scaled eye position and reciprocal camera distance
     light: f32,
     whitePlots: f32,
+    localToWorld: mat3x3f,
+    gridOrigin: vec3f,
 }
 struct Material {
     ambient: vec4f, diffuse: vec4f, specular: vec4f, // shininess in specular.w
@@ -41,7 +43,15 @@ fn sampleMap(k: u32, uv: vec2f) -> vec4f {
     return vec4f(sum.rgb/max(sum.w,1e-12),value);
 }
 
-fn palette(data: vec4f, white: bool) -> vec3f {
+fn intensityColor(value: f32, zero: vec3f) -> vec3f {
+    let colors = array(zero,vec3f(.15,.18,.51),vec3f(.08,.45,.88),
+        vec3f(.04,.81,.88),vec3f(.38,.94,.53),vec3f(.99,.91,.24),
+        vec3f(1,.49,.11),vec3f(.98,.13,.09));
+    let t = min(6.999,value*7);
+    return mix(colors[u32(t)],colors[u32(t)+1u],fract(t));
+}
+
+fn plotColor(data: vec4f, white: bool) -> vec3f {
     let paper=select(vec3f(.025,.045,.093),vec3f(1),white);
     if style.x==0u {
         var rgb=data.rgb;
@@ -54,11 +64,19 @@ fn palette(data: vec4f, white: bool) -> vec3f {
         }
         return mix(paper,rgb,data.w);
     }
-    let colors = array(paper,vec3f(.15,.18,.51),vec3f(.08,.45,.88),
-        vec3f(.04,.81,.88),vec3f(.38,.94,.53),vec3f(.99,.91,.24),
-        vec3f(1,.49,.11),vec3f(.98,.13,.09));
-    let t = min(6.999,data.w*7);
-    return mix(colors[u32(t)],colors[u32(t)+1u],fract(t));
+    return intensityColor(data.w,paper);
+}
+
+// On an optic the shaded material is the background. Use the normalized
+// intensity once as coverage, without baking plot paper into the footprint.
+fn footprint(data: vec4f, base: vec4f) -> vec4f {
+    if data.w<=0.0 { return base; }
+    var rgb=data.rgb;
+    if style.x!=0u { rgb=intensityColor(data.w,base.rgb); }
+    // A caustic plane is itself translucent. Return straight alpha for
+    // the scene pass. For opaque optics this reduces to a single RGB mix.
+    let alpha=mix(base.a,1.0,data.w);
+    return vec4f(mix(base.rgb,rgb,data.w/alpha),alpha);
 }
 
 struct Vertex {
@@ -76,7 +94,7 @@ struct Vertex {
     return Vertex(vec4f(xy[index],0,1),vec4f(1),0.5+0.5*xy[index],i32(k),vec3f(0),0,vec3f(0));
 }
 @fragment fn heatmap(v: Vertex) -> @location(0) vec4f {
-    return vec4f(palette(sampleMap(u32(v.kind),v.uv),view.whitePlots!=0),1);
+    return vec4f(plotColor(sampleMap(u32(v.kind),v.uv),view.whitePlots!=0),1);
 }
 
 fn project(p: vec3f) -> vec4f {
@@ -89,8 +107,14 @@ fn project(p: vec3f) -> vec4f {
     var position=project(p);
     // The reference grid is drawn first. It must not occlude hardware
     // when inspecting a rolled mirror from underneath.
-    if kind==-2.0 { position.z=position.w; }
-    return Vertex(position,color,uv,i32(kind),surfaceData.xyz/view.gain.xyz,u32(surfaceData.w),p);
+    if kind==-2.0 {
+        position=project(view.gridOrigin+view.scale.xyz*(view.localToWorld*(p/view.scale.xyz)));
+        position.z=position.w;
+    }
+    // Inverse transpose of the camera's change of basis and display scales.
+    let normal=transpose(view.localToWorld)*(surfaceData.xyz*view.scale.xyz)
+        /(view.scale.xyz*view.gain.xyz);
+    return Vertex(position,color,uv,i32(kind),normal,u32(surfaceData.w),p);
 }
 
 // Static hardware uses a single shadow map in assembly space. Orbiting
@@ -122,7 +146,8 @@ fn visibility(p: vec3f) -> f32 {
 fn illuminate(v: Vertex, contour: f32) -> vec4f {
     if v.material==0u { return v.color; }
     let mat=materials[v.material-1u];
-    let eye=normalize(view.eye.xyz-v.world*view.gain.xyz*view.eye.w);
+    let local=transpose(view.localToWorld)*(v.world/view.scale.xyz);
+    let eye=normalize(view.eye.xyz-local*view.scale.xyz*view.gain.xyz*view.eye.w);
     let n=faceForward(normalize(v.normal),-eye,v.normal);
     var diffuse=0.0;
     var specular=0.0;
@@ -138,11 +163,12 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let base=.28*mat.ambient.rgb+.22*.45*diffuse*mat.diffuse.rgb;
     // A key and a broad overhead reflection separate parallel metal plates
     // that have nearly identical shading under the symmetric fill lights.
-    let direct=max(0.0,dot(n,keyLight));
+    let worldNormal=view.localToWorld*n;
+    let direct=max(0.0,dot(worldNormal,keyLight));
     let sky=reflect(-eye,n);
     let panel=smoothstep(.1,.9,sky.z)+.45*pow(max(0.0,sky.x),12.0);
     let shine=(.75*specular+.25*rim+.23*panel)*mat.specular.rgb;
-    let light=visibility(v.world+n*2.0);
+    let light=visibility(v.world+worldNormal*2.0);
     let metal=base*(.60+.32*n.z)+shine+mat.ambient.rgb*(.12+.36*direct);
     let shaded=metal*(.64+.36*light)*vec3f(.97,1,1.07);
     let edge=select(vec3f(.56,.62,.69)+.25*mat.specular.rgb,vec3f(.07,.10,.14),view.light!=0);
@@ -165,10 +191,8 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
         let k = u32(v.kind);
         if k>=4u {
             let data = sampleMap(k,v.uv);
-            let t = data.w;
             let light=view.light!=0;
             let base = select(vec3f(0.12,0.28,0.4),vec3f(.54,.72,.85),light);
-            let col = mix(base,palette(data,false),smoothstep(0.0,0.25,t));
             let edge = min(v.uv,1.0-v.uv);
             if view.scale.w<0.0 {
                 if abs(v.uv.x-0.8)<spacing.x*0.75 {
@@ -178,11 +202,10 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
                     return select(vec4f(.45,.86,1,.64),vec4f(.07,.30,.48,.72),light);
                 }
             }
-            return vec4f(col,0.21+0.75*smoothstep(0.0,0.45,t));
+            return footprint(data,vec4f(base,.21));
         }
         let uv = 0.5+0.5*v.uv/maps[k].xy;
-        let data = sampleMap(k,uv);
-        return mix(lit,vec4f(palette(data,false),1),smoothstep(0.0,0.08,data.w*data.w));
+        return footprint(sampleMap(k,uv),lit);
     }
     return lit;
 }

@@ -23,6 +23,22 @@ def matrix(pose):
     return np.round(pose[:3].ravel(), 9).tolist()
 
 
+def outgoing(line, key, center):
+    """Use Glow's first downstream beam consumer, including split branches."""
+    for element, operations in line.flowU.items():
+        for args in operations.values():
+            if key not in raycing.beam_input_ids(args.get('beam')):
+                continue
+            try:
+                delta = np.asarray(line.oesDict[element][0].center, float) - center
+            except (ValueError, TypeError):
+                return None  # Auto-positioned screen needs propagation.
+            length = np.linalg.norm(delta)
+            if np.isfinite(length) and length > 1e-12:
+                return np.round(delta / length, 12).tolist()
+            return None
+
+
 def appearance(materials, obj, fallback):
     name = obj.renderOptions.get('color', 'auto')
     optical = getattr(obj, 'material', None)
@@ -42,6 +58,7 @@ def assembly(path, materials):
     parent = SimpleNamespace(**json.loads(settings.read_text(encoding='utf-8')))
     parts = []
     meshes = {}
+    targets = {}
     # Restrict the snapshot to mounted hardware. Remote sources and
     # auto-positioned image planes require the propagated beam.
     for key, (oe, *_) in line.oesDict.items():
@@ -50,6 +67,12 @@ def assembly(path, materials):
         mesh = meshes[key] = OEMesh3D(oe, parent)
         mesh.isEnabled = True
         mesh.transMatrix[0] = mesh.get_loc2glo_transformation_matrix(oe)
+        # Capture the physical frame before converting the optical surfaces
+        # to scaled primitives. A crystal's center can be far from its centroid.
+        local = np.array(mesh.transMatrix[0].data()).reshape(4, 4, order='F')
+        center = np.asarray(oe.center, float)
+        targets[oe.name] = dict(center=center.tolist(), axes=local[:3, :3].T.tolist(),
+                                beam=outgoing(line, key, center))
         aperture = is_aperture(oe)
         material = appearance(materials, oe, 'Cu' if aperture else 'Si')
         for face in _aperture_surfaces(oe) if aperture else [0]:
@@ -73,6 +96,7 @@ def assembly(path, materials):
                 part.update(shape='disk' if disk else 'box', model=matrix(pose))
             parts.append(part)
     for stage, kind, pose in stage_plates(line, meshes):
+        targets[stage.name] = dict(center=list(stage.center))
         part = dict(name=stage.name, material=appearance(materials, stage, 'Steel'),
                     model=matrix(pose))
         if isinstance(kind, tuple):
@@ -80,7 +104,8 @@ def assembly(path, materials):
         else:
             part.update(shape='disk' if kind else 'box')
         parts.append(part)
-    return dict(name=path.name, stages=len(line.stagesDict), parts=parts)
+    return dict(name=path.name, stages=len(line.stagesDict), parts=parts,
+                targets=targets, azimuth=line.azimuth)
 
 
 if __name__ == '__main__':
