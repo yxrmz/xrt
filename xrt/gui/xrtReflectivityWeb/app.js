@@ -9,6 +9,7 @@ const ui = id => document.getElementById(id);
 const form = ui('setup');
 const field = fieldPanel(ui,run,{
     get catalog() { return catalog; },
+    get scanning() { return !result || !!volumeSelection; },
     apply: applyVolume
 });
 const plot = chart(ui,field.request);
@@ -476,7 +477,10 @@ function parameters() {
     else Object.assign(cfg, {
         axis: ui('axis').value, start: number('start'), stop: number('stop'),
         fixed: number('fixed'), points: number('points')});
-    if (crystal() && fixedAngle(cfg.axis)) cfg.fixed = grazingAngle(cfg);
+    if (crystal() && fixedAngle(cfg.axis)) {
+        cfg.autoAngle = ui('fixed').value.trim().toLowerCase()==='auto';
+        cfg.fixed = grazingAngle(cfg);
+    }
     const offset = crystal() && ['angle','energyOffset'].includes(cfg.axis);
     if (!((cfg.start > 0 || offset || (radial() && cfg.start === 0)) && cfg.stop > cfg.start && (mapping()
         ? (crystal() || cfg.angleStart > 0) && cfg.angleStop > cfg.angleStart : cfg.fixed > 0)))
@@ -588,14 +592,16 @@ function fail(message) {
     ui('download').disabled = true;
 }
 
-// Recalculate the spectrum only when the expanded viewer changed a scan
-// parameter. A new probe alone can use the already computed array.
+// Geometry sliders and expanded edits share the same probe and zoom.
+// A new probe alone can use the already computed array.
 function applyVolume(values, selection) {
     for (const [key,value] of Object.entries(values)) ui(key).value = value ?? 'inf';
     if (Object.keys(values).length) {
-        layout();
+        if (selection.inline) diagram();
+        else layout();
         // Rebuild both the reset map and its refinement after crystal edits.
         if (result?.detail) selection.range = mapLimits(result);
+        else if (volumeSelection?.range) selection.range = volumeSelection.range;
         run(false,selection);
     } else if (result?.y) {
         map.select(selection);
@@ -609,7 +615,7 @@ function applyVolume(values, selection) {
 function run(fromSlider=false,selection=null) {
     volumeSelection = selection;
     sliding = fromSlider===true;
-    if (!sliding) field.clear();
+    if (!sliding && !selection?.inline) field.clear();
     clearTimeout(timer);
     stopRuntime();
     ui('gpuDetails').hidden = true;

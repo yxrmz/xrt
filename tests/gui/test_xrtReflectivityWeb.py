@@ -715,7 +715,7 @@ class TestWebReflectivity(unittest.TestCase):
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {volumePoint} from './volumePanel.js';
+import {cutLimits,volumePoint} from './volumePanel.js';
 import {prepare} from './model.js';
 import {reflection} from './crystal.js';
 const catalog = JSON.parse(await readFile('data/catalog.json'));
@@ -728,6 +728,17 @@ for (const laue of [true,false]) {
     const theta = (angle+rock*1e-6)*180/Math.PI+alpha;
     const grazing = laue ? 90-theta : theta;
     const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000};
+    // The most restrictive corner of a map combines opposite endpoints
+    // on the two axes. Include sufficient rocking to expose a wrong corner.
+    const base = {crystal,hkl,geometry:laue?'Laue reflected':'Bragg reflected',
+        asymmetry:0,axis:'map',start:8000,stop:15000,angleStart:-12000,angleStop:9000};
+    const [low,high] = cutLimits(catalog,base);
+    const a = Math.asin(cutoff/(laue?8000:15000))+(laue?.009:-.012);
+    const limit = laue ? 90-a*180/Math.PI : a*180/Math.PI;
+    assert.equal(-low,high);
+    assert.ok(high < limit && limit-high <= .10001);
+    const [gmin,gmax] = cutLimits(catalog,{...base,axis:'grazing',start:12,stop:15});
+    assert.deepEqual([gmin,gmax],laue ? [-5.9,74.9] : [-74.9,5.9]);
     const expected = await prepare(catalog,{...local,crystal,hkl,table:'Henke',energy,
         laue,rock,alpha,thickness:150,km:.25,ks:-.125,rotation:37});
     for (const [axis,x,f,offset] of [

@@ -5,7 +5,7 @@ import {scene} from './scene.js';
 import {orientation} from './orientation.js';
 import {exitProfile} from './profile.js';
 
-export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,samples}={}) {
+export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,samples,signedScale,digits}={}) {
     const wrap=document.createElement('div');
     wrap.className='control';
     wrap.innerHTML='<div class="row"><label for="'+key+'">'+name+'</label>'+
@@ -14,11 +14,19 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
     group.appendChild(wrap);
     const [number,range]=wrap.querySelectorAll('input');
     Object.assign(number,{min,max,step});
-    Object.assign(range,logarithmic ? {min:0,max:1000,step:1} :
+    Object.assign(range,signedScale ? {min:-1000,max:1000,step:1} :
+        logarithmic ? {min:0,max:1000,step:1} :
         samples ? {min:0,max:samples.length-1,step:1} : {min,max,step});
     let value;
     function update(val,typing=false) {
-        if(logarithmic) {
+        if(signedScale) {
+            // Signed inverse radii span both sides of zero. Give gentle
+            // bends room near the centre without cutting off tight bends.
+            const span=Number(number.max);
+            value=Math.max(-span,Math.min(span,val));
+            range.value=1000*Math.asinh(value/signedScale)/Math.asinh(span/signedScale);
+            range.setAttribute('aria-valuetext',value+' m⁻¹');
+        } else if(logarithmic) {
             value=Math.min(max,Math.max(min,Math.round(val)));
             range.value=1000*Math.log(value/min)/Math.log(max/min);
             range.setAttribute('aria-valuetext',value+' µm');
@@ -37,7 +45,11 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
     update(initial);
     range.oninput=()=>{
         const pos=range.valueAsNumber;
-        update(logarithmic ? min*(max/min)**(pos/1000) :
+        if(signedScale) {
+            const extent=Math.asinh(Number(number.max)/signedScale);
+            update(+(signedScale*Math.sinh(extent*pos/1000)).toPrecision(3));
+        } else if(digits!=null)update(+pos.toFixed(digits));
+        else update(logarithmic ? min*(max/min)**(pos/1000) :
             samples ? samples[pos] : step==='any' ? +pos.toPrecision(8) : pos);
         notify(false);
     };

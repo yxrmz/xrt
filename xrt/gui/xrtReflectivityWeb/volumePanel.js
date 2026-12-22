@@ -25,6 +25,43 @@ export function volumePoint(catalog,cfg,x,angle) {
         km:cfg.rm ? 1/cfg.rm : 0,ks:cfg.rs ? 1/cfg.rs : 0};
 }
 
+// The asymmetry slider must keep both characteristics on the correct
+// faces over the entire scan, including the part outside a map zoom.
+export function cutLimits(catalog,cfg) {
+    const laue=cfg.geometry.startsWith('Laue');
+    let lo,hi;
+    if(cfg.axis==='grazing' || (!cfg.autoAngle && ['energy','wavelength'].includes(cfg.axis))) {
+        // Fixed grazing g gives θ = g − α (Bragg) or 90° − g − α (Laue).
+        const a=cfg.axis==='grazing' ? cfg.start : cfg.fixed;
+        const b=cfg.axis==='grazing' ? cfg.stop : cfg.fixed;
+        [lo,hi]=laue ? [-a/2,90-b] : [b-90,a/2];
+    } else {
+        const cutoff=catalog.ch/(2*reflection(catalog.crystals[cfg.crystal],cfg.hkl).d);
+        const incidence=crystalIncidence(cfg,cutoff);
+        // In Bragg the tight corner is high energy and low angle.
+        // In Laue it is low energy and high angle.
+        const ends=[fieldPoint(catalog,cfg,cfg.start,cfg.angleStart),
+            fieldPoint(catalog,cfg,cfg.stop,cfg.angleStop)];
+        hi=90;
+        for(const {energy} of ends)for(const {degrees} of ends) {
+            const theta=incidence(Math.asin(cutoff/energy),degrees)*180/Math.PI;
+            hi=Math.min(hi,laue ? 90-theta : theta);
+        }
+        lo=-hi;
+    }
+    // Leave a small margin at grazing incidence. Always keep the exact
+    // current value accessible when a user entered it near a limit.
+    return [Math.min(cfg.asymmetry,(Math.floor(10*lo)+1)/10),
+            Math.max(cfg.asymmetry,(Math.ceil(10*hi)-1)/10)];
+}
+
+function adjusted(cfg,values) {
+    const next={...cfg,...values};
+    if(cfg.autoAngle && values.asymmetry!=null && values.fixed==null)
+        next.fixed+=(values.asymmetry-cfg.asymmetry)*(cfg.geometry.startsWith('Laue') ? -1 : 1);
+    return next;
+}
+
 async function workspace(root) {
     const [markup,base,layout] = await Promise.all(['viewer.html','volume.css','volumePanel.css']
         .map(async file=>(await readAsset(file)).text()));
@@ -59,10 +96,14 @@ async function workspace(root) {
             <div class="row group"><h3>Crystal size</h3><button class="quiet" id="fit">Fit field</button></div>
             <div id="size"></div>
           </div>
-          <div class="expanded">
-            <div id="cut"></div>
+          <div class="expanded" id="cut"></div>
+          <div id="shape">
+            <div id="angleControl"></div>
             <div id="bend"></div>
-            <div class="muted" id="radii"></div>
+          </div>
+          <div class="muted" id="radii"></div>
+          <div id="shapeNote" role="status" hidden></div>
+          <div class="expanded">
             <p class="muted">Returning to the calculator keeps the probe and updates the scan with your changes.</p>
             <button id="restore" class="quiet">Reset scan controls</button>
           </div>
@@ -105,8 +146,74 @@ export async function mountVolume(ui,options) {
     add('size','sizeX','Width X (µm)',10,100000,1,500,true);
     add('size','sizeY','Length Y (µm)',10,100000,1,1000,true);
     $('sigma').title='RMS intensity width on the entrance surface. Zero gives a point source.';
+    // Use the same controls inside and outside the dialog. Their DOM
+    // nodes must survive a scan result arriving in the middle of a drag.
+    const shape={};
+    let dragging=false;
+    function shapeSlider(key,label,min,max) {
+        const group=key==='asymmetry'?'angleControl':'bend';
+        const scale=key==='asymmetry' ? {digits:2} : {signedScale:.1};
+        shape[key]=slider($(group),key,label,min,max,'any',0,shapeChanged,scale);
+    }
+    shapeSlider('asymmetry','Asymmetry (°)',-90,90);
+    shapeSlider('rm','Meridional (m⁻¹)',-20,20);
+    shapeSlider('rs','Sagittal (m⁻¹)',-20,20);
+    for(const key of ['rm','rs']) {
+        const c=shape[key];
+        c.number.title=c.range.title='Signed curvature 1/R. Zero is flat in this direction.';
+    }
+    function syncShape() {
+        const {cfg,bounds}=state;
+        const bent=cfg.optic==='bent';
+        $('bend').hidden=$('radii').hidden=!bent;
+        host.toggleAttribute('bent',bent);
+        const [lo,hi]=cutLimits(catalog,{...cfg,...bounds});
+        for(const [key,c] of Object.entries(shape)) {
+            const angle=key==='asymmetry';
+            const v=angle ? cfg.asymmetry : cfg[key] ? 1/cfg[key] : 0;
+            const span=Math.max(20,Math.abs(v));
+            c.number.min=angle ? lo : -span;
+            c.number.max=angle ? hi : span;
+            if(angle)Object.assign(c.range,{min:lo,max:hi});
+            c.update(v);
+        }
+    }
+    function shapeValues() {
+        const {cfg}=state,values={};
+        if(shape.asymmetry.value!==cfg.asymmetry)values.asymmetry=shape.asymmetry.value;
+        if(cfg.optic==='bent')for(const key of ['rm','rs']) {
+            const k=shape[key].value;
+            if(k!==(cfg[key] ? 1/cfg[key] : 0))values[key]=k ? 1/k : null;
+        }
+        return values;
+    }
+    function shapeChanged(commit) {
+        $('shapeNote').hidden=true;
+        if(edit)return change(commit);
+        dragging=!commit;
+        if(!commit && !live())return;
+        const {cfg,x,angle,y}=state;
+        const values=shapeValues();
+        const flat=cfg.optic==='bent' && !shape.rm.value && !shape.rs.value;
+        if(flat && commit) {
+            syncShape();
+            $('shapeNote').textContent='Keep one curvature nonzero for a bent crystal. Choose Flat crystal for zero curvature in both directions.';
+            $('shapeNote').hidden=false;
+        }
+        viewer.refresh();
+        if(flat)return;
+        // Keep field updates independent of the cost of a full map. During
+        // a live 1D drag only submit another curve once the previous one is ready.
+        if(!commit && (y || options.scanning || root.activeElement?.type==='number'))return;
+        if(!Object.keys(values).length)return;
+        const selection=y ? {energy:x,angle} : {index:ui('probe').valueAsNumber};
+        // Compare the next edit to the submitted geometry even when a
+        // fast reversal arrives before the worker has returned its curve.
+        state.cfg=adjusted(cfg,values);
+        options.apply(values,{...selection,inline:true});
+    }
     function current() {
-        const {cfg,x,angle}=edit ? edit() : state;
+        const {cfg,x,angle}=edit ? edit() : {...state,cfg:adjusted(state.cfg,shapeValues())};
         const values=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
         return {...volumePoint(catalog,cfg,x,angle),...values,
             pi:ui('fieldPol').value==='p',forward:$('component').value==='0'};
@@ -137,7 +244,8 @@ export async function mountVolume(ui,options) {
     $('expand').onclick=()=>{
         $('pol').value=ui('fieldPol').value;
         $('live').checked=live();
-        edit=editScan($,state,change);
+        syncShape();
+        edit=editScan($,state,change,shapeValues);
         ui('volumePanel').style.minHeight=host.offsetHeight+'px';
         host.setAttribute('expanded','');
         dialog.append(host);
@@ -151,7 +259,8 @@ export async function mountVolume(ui,options) {
         dialog.scrollTop=0;
     };
     $('restore').onclick=()=>{
-        edit=editScan($,state,change);
+        syncShape();
+        edit=editScan($,state,change,shapeValues);
         change(true);
     };
     // Validate both ends of the scan as well as the previewed point.
@@ -174,7 +283,8 @@ export async function mountVolume(ui,options) {
     }
     $('back').onclick=finish;
     $('discard').onclick=()=>{
-        edit=editScan($,state,change);
+        syncShape();
+        edit=editScan($,state,change,shapeValues);
         $('invalid').hidden=true;
         dialog.close();
     };
@@ -186,6 +296,7 @@ export async function mountVolume(ui,options) {
     dialog.onclose=()=>{
         const {values,selection}=edit();
         edit=null;
+        syncShape();
         host.removeAttribute('expanded');
         host.removeAttribute('collapsed');
         $('toggle').setAttribute('aria-expanded','true');
@@ -195,13 +306,18 @@ export async function mountVolume(ui,options) {
         options.apply(values,selection);
     };
     return {
-        pause() {host.hidden=true;viewer.pause(true);},
+        pause() {host.hidden=true;dragging=false;viewer.pause(true);},
         set(cfg,x,angle,range,{x:axis,y,bounds}) {
             if(cfg.geometry!==state?.cfg.geometry)
                 $('component').value=cfg.geometry.endsWith('transmitted')?'0':'h';
             const first=y ? 0 : Number(ui('probe').min);
             const last=y ? axis.length : Number(ui('probe').max)+1;
+            const changed=cfg!==state?.cfg;
             state={cfg,x,angle,range,first,axis:axis.subarray(first,last),y,bounds};
+            if(changed && !dragging && !edit) {
+                $('shapeNote').hidden=true;
+                syncShape();
+            }
             host.hidden=false;
             viewer.pause(false);
             viewer.refresh();
@@ -211,9 +327,9 @@ export async function mountVolume(ui,options) {
 
 // Work with the actual sampled axes, including a refined map. Keep edits
 // local during dragging, then apply all edits together on close.
-function editScan($,state,change) {
+function editScan($,state,change,shapeValues) {
     const {cfg,x,angle,range,axis,y,first}=state;
-    for(const id of ['position','cut','bend'])$(id).replaceChildren();
+    for(const id of ['position','cut'])$(id).replaceChildren();
     function sampled(key,title,axis,value) {
         const lo=axis[0],hi=axis.at(-1);
         const control=slider($('position'),key,title,lo,hi,'any',value,change,{samples:axis});
@@ -232,19 +348,13 @@ function editScan($,state,change) {
             cfg.axis==='energyOffset' ? 'Reference (eV)' : axes.energy,range[0],range[1],cfg.fixed);
     }
     parameter('cut','thickness','Thickness (µm)',5,2000,cfg.thickness*1000,v=>v/1000);
-    parameter('cut','asymmetry','Asymmetry (°)',-90,90,cfg.asymmetry);
     if(cfg.rotation!=null)parameter('cut','rotation','In-plane (°)',0,360,cfg.rotation);
-    if(cfg.optic==='bent') {
-        $('bend').innerHTML='<div class="group row"><h3>Curvature</h3><span class="muted">1/R · m⁻¹</span></div>';
-        for(const [key,name] of [['rm','Meridional'],['rs','Sagittal']])
-            parameter('bend',key,name,-20,20,cfg[key]?1/cfg[key]:0,v=>v ? 1/v : null);
-    }
     return ()=>{
-        const values={};
+        const values=shapeValues();
         for(const {key,control,value,convert} of entries)
             if(control.value!==value)values[key]=convert(control.value);
         const index=col(),sample=axis[index],offset=row && y[row()];
-        return {cfg:{...cfg,...values},values,x:sample,angle:offset,
+        return {cfg:adjusted(cfg,values),values,x:sample,angle:offset,
             selection:row ? {energy:sample,angle:offset} : {index:index+first}};
     };
 }
