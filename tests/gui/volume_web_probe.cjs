@@ -37,6 +37,11 @@ async function test(browser) {
     await ready();
     assert.ok(await page.locator('#showField').isChecked());
     assert.ok(await page.locator('#fieldCanvas').isVisible());
+    assert.equal(await main('fieldColors'),'turbo');
+    await page.selectOption('#fieldKind','Phase');
+    assert.equal(await main('fieldColors'),'twilight');
+    await page.selectOption('#fieldKind','Intensity');
+    assert.equal(await main('fieldColors'),'turbo');
     assert.equal(assets.some(a=>a.endsWith('/viewer.js')),false);
     await page.selectOption('#family','crystal');
     await wait('faceLabel','Entrance face');
@@ -55,7 +60,7 @@ async function test(browser) {
         document.querySelector('#subtitle').textContent.includes('Bragg'));
     await modes.last().click();
     assert.equal(await v('sigma').inputValue(),'3');
-    assert.equal(await v('palette').inputValue(),'jet');
+    assert.equal(await v('palette').inputValue(),'turbo');
     assert.ok((await v('curve').getAttribute('d')).length>500);
     await page.locator('#probe').fill('0');
     await wait('location','-80');
@@ -138,6 +143,7 @@ async function test(browser) {
     await page.fill('#rows','29');
     await page.locator('#rows').press('Tab');
     await wait('location','11500 eV · Δθ 20');
+    assert.equal(await main('colormap'),'turbo');
     await page.locator('#axes').press('ArrowUp');
     await wait('location','11500 eV · Δθ 30');
     await drag('rm','-1000');

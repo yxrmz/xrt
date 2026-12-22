@@ -5,6 +5,8 @@ import {scene} from './scene.js';
 import {orientation} from './orientation.js';
 import {exitProfile} from './profile.js';
 
+export const defaultPalette='turbo';
+
 export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,samples,signedScale,digits}={}) {
     const wrap=document.createElement('div');
     wrap.className='control';
@@ -227,7 +229,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     device.lost.then(info=>error('GPU device lost. Reload the page. '+info.message,true));
     const solver=await fieldSolver(device);
     for(const name of Object.keys(palettes))$('palette').add(new Option(name,name));
-    $('palette').value='jet';
+    $('palette').value=defaultPalette;
     const [draw3d,drawMap]=await renderer(device,solver,[volume,$('map')]);
     $('component').onchange=refresh;
     $('projection').onchange=redraw;

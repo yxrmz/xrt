@@ -26,5 +26,5 @@ for (const [name, rgba] of Object.entries(colormaps)) {
 }
 
 export const names = [...tables.keys()];
-export const defaultMap = phase => phase ? 'xrt phase' : 'xrt';
+export const defaultMap = phase => phase ? 'xrt phase' : 'turbo';
 export const colors = view => tables.get(view.colormap ?? defaultMap(view.phase));

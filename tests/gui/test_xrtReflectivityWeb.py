@@ -642,8 +642,9 @@ SURFACE = """
 import assert from 'node:assert/strict';
 import {home, cameraFor, drawSoftware} from './surface.js';
 import {colors, names} from './palette.js';
-for (const name of ['viridis','twilight','gnuplot']) assert.ok(names.includes(name),name);
-assert.notDeepEqual(colors({phase: true}), colors({phase: false}));
+for (const name of ['viridis','twilight','gnuplot','jet','turbo']) assert.ok(names.includes(name),name);
+assert.equal(colors({phase: false}), colors({colormap:'turbo'}));
+assert.equal(colors({phase: true}), colors({colormap:'xrt phase'}));
 for (const colormap of names) {
     const rgba = colors({colormap});
     assert.equal(rgba.length, 256 * 4);

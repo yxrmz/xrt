@@ -1,4 +1,4 @@
-import {createViewer,slider as makeSlider} from './viewer.js';
+import {createViewer,defaultPalette,slider as makeSlider} from './viewer.js';
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 
@@ -62,7 +62,7 @@ function configure() {
         for(const control of Object.values(controls))control.update(control.initial);
         $('pol').value='s';
         $('component').value='h';
-        $('palette').value='jet';
+        $('palette').value=defaultPalette;
         for(const id of viewer.units)$(id).checked=$(id).defaultChecked;
         laue=false;
         geometry(true);
