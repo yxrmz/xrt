@@ -101,8 +101,9 @@ export function hardware(data,materials,scale=[1,1,1]) {
         else if(part.shape==='box') plate(part.model,part.material);
         else disk(part.model,part.material,part.chord);
     }
-    function beamline(p,m,maps) {
+    function beamline(p,m,maps,mark) {
         if(p.slitY) {
+            mark('Slit');
             const {style='mask',apertureBladeWidth=5,slitThicknessFraction=50,
                    apertureDefaultSpan=10,thickness=1}=p.aperture;
             const mask=style==='mask',w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
@@ -114,9 +115,11 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 plate(box(0,p.slitY-shift,s*(p.height+w)/2,fullX,thickness,w),'Cu');
             }
         }
+        mark('Toroidal mirror');
         const f=p.flip,s=m[8],c=m[9];
         toroid({model:[f,0,0,0, 0,c,-s,p.mirrorY, 0,f*s,f*c,0],material:'Si',
             x:[-p.halfX,p.halfX],y:[-p.halfY,p.halfY],r:m[10],R:m[11],back:-p.thickness},2);
+        mark('Screen');
         const half=Math.max(maps[12],maps[13]);
         const [x0,x1]=p.screenX||[-half,half],[z0,z1]=p.screenZ||[-half,half];
         const screen=emit(box(0,p.mirrorY+m[12],m[13],1,1,1),'Screen');

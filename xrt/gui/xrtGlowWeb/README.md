@@ -32,7 +32,11 @@ uses relative URLs and has no external runtime dependencies.
   to reframe the scene at the starting angle.
 * Adjust X, Y and Z independently under the beamline. Each logarithmic
   slider runs from 1× to 10,000,000×. Type a multiplier and press Enter for
-  an exact value. The arrow beside Z restores the scene's default scales.
+  an exact value. **Lock** keeps the current X:Y:Z ratios when you edit
+  any axis. All three stop together at the first scale limit. **Equal**
+  sets all three axes to the largest current scale for true proportions. The reset
+  arrow restores the scene's default scales. If Lock is on, it keeps
+  the new proportions after either action.
   These are camera transforms. The current accumulation, physical footprint
   limits and enlarged caustic view are unaffected.
 * Drag a slit, mirror or screen parameter. The first 16,384 rays establish
@@ -55,6 +59,30 @@ uses relative URLs and has no external runtime dependencies.
   centre to 1.25 times the screen distance, excluding points before
   reflection. Each plane uses a logarithmic display scale.
 
+## Centering and orientation
+
+Open **View** or right-click an element, its label or a stage. Choose a
+target in the menu to reach hardware hidden behind other parts. The
+**Side**, **Front**, **Top** and **Isometric** buttons set Glow's standard
+camera angles. Azimuth and elevation are also editable in degrees.
+
+* **Center here** moves the orbit pivot to the selected center and clears
+  pan. It keeps the current coordinate frame, zoom and camera angles.
+* **To local** centers on the optical element and uses its local axes.
+  For example, select the toroidal mirror, choose **To local**, then
+  **Side** to see its tangent horizontal.
+* **Align with Y local** and **Align with Y global** point the Y axis
+  along the beam to the next element. The first starts from the optic's
+  axes, the second from the beamline axes. Try both on a rolled mirror.
+  These commands need a known downstream center.
+* **Restore global** restores the world axes at the target. **Fit**
+  restores the whole scene, its initial angles and global axes.
+
+The viewer applies the coordinate frame before X, Y and Z magnification.
+The center follows the target when optical parameters change. The caustic
+view keeps its own camera and can center on the mirror or screen. Static
+stages support centering. Local and beam frames belong to optical elements.
+
 ## Optical elements and static assemblies
 
 The traced layouts use Glow's copper aperture, silicon mirror and screen
@@ -70,12 +98,14 @@ all axes. Orbit, pan, zoom and Fit work as in the beamline. No propagation,
 actuator controls or remote unmounted components are included in these
 views. Switching to a beamline resumes the normal tracing interface.
 
-`assemblies.json` holds the material presets, local optical parameters
-and assembly transforms exported from the four XML examples in
+`assemblies.json` holds the material presets, local optical parameters,
+assembly transforms and navigation targets exported from the four XML examples in
 `examples/withRaycing/21_Kinematics` at xrt revision `f0c054db`.
 To refresh it, run `export_assemblies.py` as a script with that desktop
 checkout on `PYTHONPATH` and its GUI dependencies installed. The exporter
-uses Glow's own surface bounds, stage evaluation and `stage_plates`.
+uses Glow's own surface bounds, optical axes, stage centers and `stage_plates`.
+Beam alignment uses the first downstream consumer with a beam input from
+the selected element. Unresolved auto-positioned screens have no alignment.
 The web build copies the resulting file. No desktop checkout is needed
 to serve the snapshots.
 
@@ -93,6 +123,9 @@ On white plots, **xrt** uses the equivalent of the plotter's
 white while the hue for a given axis value stays the same. **Intensity**
 uses white at zero and keeps its blue-to-red scale. The histogram
 background setting leaves the 3D rays, optical surfaces and caustics alone.
+In the 3D view, intensity controls the opacity of each footprint. Weak bins
+fade into the shaded optical surface or translucent caustic plane, and
+empty bins leave that surface unchanged.
 
 Drag over the colored histogram to isolate a band. Drag either edge or
 edit the numeric bounds for precise selection. The limits are inclusive.

@@ -92,14 +92,34 @@ canvas{width:100%;height:100%;display:block}
 #sectionLabels .label:after{height:9px}
 #viewport.inspecting .toolbar label:not(:last-of-type){display:none}
 .noLabels .label{display:none}
-#fit{background:var(--overlay);padding:4px 9px}
+#viewMenu,#fit{background:var(--overlay);padding:4px 9px}
+#viewMenu{gap:4px}
+#viewMenu svg{width:14px}
+#viewMenu[aria-expanded=true]{border-color:var(--accent);color:var(--accent)}
+#navigation{position:fixed;inset:auto;margin:0;padding:12px 14px 14px;max-height:calc(100dvh - 16px);
+    width:min(326px,100vw - 16px);background:var(--bg);color:var(--ink);border:1px solid var(--outline);
+    border-radius:9px;box-shadow:0 8px 30px #0003;font-size:13px}
+#navigation .viewRow{display:flex;align-items:center;gap:6px;margin-top:9px}
+#navigation .pair{border-top:1px solid var(--rule);padding-top:12px;margin-top:12px}
+#navigation button{padding:5px 7px;white-space:nowrap;font-size:12px;flex:auto}
+#navigation #closeView{background:transparent;flex:none;padding:3px;border:none}
+#navigation [aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#viewTarget{min-width:0;width:76%;font-size:13px;padding:4px 7px}
+#angles{justify-content:space-between;color:var(--secondary)}
+#angles input{width:64px;padding:3px 5px;margin:0 2px}
+#viewFrame{margin-top:10px;overflow-wrap:anywhere}
 #scale{right:20px;font-size:12px;color:var(--muted);bottom:14px;pointer-events:none}
 #scales{bottom:10px;left:18px;right:18px;display:flex;align-items:center;gap:20px;font-size:13px;color:var(--toolbar)}
 #scales .axis{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px}
 .axis label{font-weight:600;color:var(--ink)}
 .axis input[type=range]{margin:0;height:24px}
 .axis input[type=number]{width:82px}
-#resetScale{padding:5px}
+#scaleActions{display:flex;gap:5px}
+#scaleActions button{padding:5px 8px;background:var(--overlay);gap:4px}
+#scaleActions button:hover{border-color:var(--accent)}
+#scaleActions [aria-pressed=true]{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+#lockScale[aria-pressed=false] .shackle{display:none}
+#scaleActions #resetScale{padding:5px}
 #viewport.inspecting #scales{display:none}
 #error{left:8%;right:8%;top:20%;color:#ffbe93;background:#321d19;border:1px solid #a46750;padding:20px;border-radius:10px;white-space:pre-wrap;max-height:65%;overflow:auto}
 #footprints{border-top:1px solid var(--rule);display:flex;flex-direction:column;padding:15px 20px 18px;gap:13px}
@@ -146,6 +166,9 @@ aside .title{padding:6px 0}.group{padding:8px 0}
 input[type=range]{margin:3px 0 5px}
 }
 @media(max-width:1150px){
+#scales{gap:12px}
+#scaleActions button{padding:5px}
+#scaleActions span{display:none}
 main{grid-template-columns:minmax(0,1fr) 274px}aside{padding:0 14px}
 header{padding:0 15px;gap:16px}.scene{padding-left:14px}
 #plots{gap:9px}#footprints{padding:12px}
@@ -181,6 +204,13 @@ select{font-size:13px;min-width:130px}
 .key i{width:64px}#footprints .title{gap:8px}.key{font-size:11px}
 #transmission{display:none}article{height:164px}.meta{font-size:10px}
 .label{font-size:11px}.label:after{height:7px}.toolbar{gap:11px;left:10px}
+}
+@media(max-width:355px){
+#scales{gap:6px}
+#scaleActions{gap:3px}
+#navigation{padding:9px}#navigation button{padding:5px 4px}
+#angles input{width:58px;font-size:12px}
+.toolbar{gap:6px}
 }
 .assembly main{display:block}
 .assembly #viewport{height:100%}

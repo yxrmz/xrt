@@ -48,6 +48,47 @@ async function run(browser) {
     assert.equal(await page.inputValue('#scaleZValue'),'90');
     assert.equal(await page.textContent('#total'),total);
 
+    const scales=()=>page.locator('.axis input[type=number]').evaluateAll(fields=>fields.map(el=>el.valueAsNumber));
+    const scaleValue=async (axis,value)=>{
+        const id='#scale'+axis+'Value';
+        await page.fill(id,String(value));
+        await page.press(id,'Enter');
+    };
+    assert.equal(await page.getAttribute('#lockScale','aria-pressed'),'false');
+    await page.click('#lockScale');
+    await scaleValue('X',528);
+    assert.deepEqual(await scales(),[528,1.6,144]);
+    await page.fill('#scaleY','1');
+    assert.deepEqual(await scales(),[3300,10,900]);
+    await scaleValue('Z',1);
+    assert.deepEqual(await scales(),[330,1,90]);
+    await page.fill('#scaleY','7');
+    const [sx,sy,sz]=await scales();
+    assert.ok(sx===1e7 && Math.abs(sx/sy-330)<1e-8 && Math.abs(sz/sy-90)<1e-8);
+    await scaleValue('Y',2.375);
+    await page.click('#equalScale');
+    assert.deepEqual(await scales(),[783.75,783.75,783.75]);
+    await scaleValue('Z',4);
+    assert.deepEqual(await scales(),[4,4,4]);
+    await page.click('#resetScale');
+    await scaleValue('Z',180);
+    assert.deepEqual(await scales(),[660,2,180]);
+    await page.click('#lockScale');
+    await page.click('#equalScale');
+    assert.deepEqual(await scales(),[660,660,660]);
+    await scaleValue('Z',750);
+    await page.click('#equalScale');
+    assert.deepEqual(await scales(),[750,750,750]);
+    await scaleValue('Y',800);
+    await page.click('#equalScale');
+    assert.deepEqual(await scales(),[800,800,800]);
+    await scaleValue('X',11);
+    assert.deepEqual(await scales(),[11,800,800]);
+    await page.click('#resetScale');
+    assert.deepEqual(await scales(),[330,1,90]);
+    assert.equal(await page.textContent('#total'),total);
+    assert.ok((await page.locator('#plots').screenshot()).equals(plots));
+
     // Only in orthographic mode should the source-to-slit separation
     // follow cos(azimuth) alone.
     const canvas=await page.locator('#world').boundingBox();
@@ -79,6 +120,59 @@ async function run(browser) {
     assert.ok(Math.abs(await span()-perspectiveSpan)<.1);
     assert.equal(await page.textContent('#total'),total);
     assert.deepEqual(await page.locator('#plots').screenshot(),plots);
+
+    // Select the mirror by its label, then select it again on the actual
+    // backing plate. Centering clears pan without resetting the rotation.
+    const openView=async()=>{
+        await page.click('#viewMenu');
+        await page.waitForSelector('#navigation:popover-open');
+    };
+    const orient=async mode=>{
+        await page.click('[data-frame="'+mode+'"]');
+        await frame();
+    };
+    const preset=async name=>{
+        await openView();
+        await page.click('[data-preset="'+name+'"]');
+        await frame();
+    };
+    const mirrorLabel=page.locator('#labels .label').nth(2);
+    const label=await mirrorLabel.boundingBox();
+    await page.mouse.click(label.x+label.width/2,label.y+label.height/2,{button:'right'});
+    assert.equal(await page.inputValue('#viewTarget'),'Toroidal mirror');
+    await orient('local');
+    await preset('side');
+    await page.mouse.click(x,y+7,{button:'right'});
+    assert.equal(await page.inputValue('#viewTarget'),'Toroidal mirror');
+    await orient('beamLocal');
+    await page.mouse.move(x,y);
+    await page.mouse.down({button:'middle'});
+    await page.mouse.move(x+62,y+5);
+    await page.mouse.up({button:'middle'});
+    await openView();
+    await page.selectOption('#viewTarget','Screen');
+    assert.ok(await page.isDisabled('[data-frame=beamGlobal]'));
+    await orient('center');
+    const centerX=()=>page.locator('#labels .label').nth(3).evaluate(el=>parseFloat(el.style.left));
+    assert.ok(Math.abs(await centerX()-canvas.width/2)<.1);
+    await openView();
+    assert.ok((await page.textContent('#viewFrame')).includes('Y local at Toroidal mirror'));
+    assert.equal(await page.inputValue('#azimuth'),'0');
+    await orient('global');
+    await preset('front');
+    await openView();
+    assert.equal(await page.inputValue('#azimuth'),'89.99');
+    await page.fill('#elevation','-15.25');
+    await page.press('#elevation','Enter');
+    await page.keyboard.press('Escape');
+    await openView();
+    assert.equal(await page.inputValue('#elevation'),'-15.25');
+    await page.keyboard.press('Escape');
+    await page.click('#fit');
+    await frame();
+    assert.ok(Math.abs(await span()-perspectiveSpan)<.1);
+    assert.equal(await page.textContent('#total'),total);
+    assert.ok((await page.locator('#plots').screenshot()).equals(plots));
 
     assert.equal(await page.inputValue('#colorAxis'),'xp');
     assert.equal(await page.getAttribute('[data-palette=xrt]','aria-pressed'),'true');
@@ -164,10 +258,37 @@ async function run(browser) {
     await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('mrad'));
 
     await page.evaluate(async()=>{
-        const {camera,home,orbit}=await import('./scene.js');
+        const {camera,centerView,home,orbit}=await import('./scene.js');
         const scene={labels:[null,null,null,[0,9500,1890]]};
         const factors=[1.5,1,3];
         const rolled={...scene,elevation:-.53};
+        // A rolled mirror reverses X and Z. Beam alignment must be computed
+        // before the anisotropic scale, even when the downstream point moves.
+        const t=.003,s=Math.sin(t),c=Math.cos(t);
+        const mirror={center:[0,6000,0],beam:[0,3500,-3500*Math.tan(2*t)],
+            axes:[[-1,0,0],[0,c,-s],[0,-s,-c]]};
+        const downstream=[0,9500,90*mirror.beam[2]];
+        const line={scale:[330,1,90],labels:[[0,0,0],null,mirror.center,downstream],
+            targets:{mirror,screen:{center:downstream}}};
+        const side=home(line,factors,false);
+        side.az=side.el=0;
+        for(const mode of ['local','beamLocal','beamGlobal']) {
+            centerView(side,'mirror',mode);
+            const cam=camera(line,side,1200,600,false,factors);
+            const [x,y]=cam.project(mirror.center);
+            if(Math.abs(x-600)+Math.abs(y-300)>1e-7) throw Error('Lost mirror center');
+            const point=mode==='local'?[0,6000+100*c,-90*100*s]:downstream;
+            if(Math.abs(cam.project(point)[1]-300)>1e-7 ||
+                Math.sign(cam.axes[0][0])!==(mode==='beamGlobal'?1:-1))
+                throw Error('Incorrect physical frame '+mode);
+        }
+        centerView(side,'screen');
+        downstream[1]+=100;
+        downstream[2]=90*(downstream[1]-6000)*mirror.beam[2]/3500;
+        const aligned=camera(line,side,1200,600,false,factors);
+        if(Math.abs(aligned.project(downstream)[0]-600)>1e-7 ||
+            Math.abs(aligned.project(mirror.center)[1]-300)>1e-7)
+            throw Error('Center or orientation failed to follow the screen');
         if(home(rolled,factors,false).height!==home({...scene,elevation:.53},factors,false).height)
             throw Error('Rolled mirror has different camera magnification');
         for(const inspect of [false,true]) {
@@ -213,6 +334,11 @@ async function run(browser) {
     await page.uncheck('#rays');
     await page.click('#inspect');
     await page.waitForSelector('#sectionLabels .label');
+    await openView();
+    await page.selectOption('#viewTarget','Mirror');
+    assert.ok(await page.isDisabled('[data-frame=local]'));
+    await orient('center');
+    await preset('top');
     await page.selectOption('#projection','orthographic');
     await frame();
     assert.equal(await page.textContent('#total'),'16,384 rays');
@@ -265,6 +391,33 @@ async function run(browser) {
         const rows=[];
         const sum=a=>a.reduce((s,v)=>s+v,0);
         const check=(ok,why)=>{if(!ok)throw Error(why);};
+        // Exercise the actual scene shader with a known material. The green
+        // channel is identical in the material and the beam, so a dark halo
+        // from compositing against plot paper would change it.
+        const code=await (await fetch('./view.wgsl')).text();
+        const module=device.createShaderModule({code:code+`
+            @group(0) @binding(11) var<storage,read_write> samples: array<vec4f>;
+            @compute @workgroup_size(1) fn testFootprint() {
+                let base=vec4f(.75,.5,.25,1);
+                let dim=vec4f(.25,.5,.75,.25);
+                samples[0]=footprint(vec4f(0),base);
+                samples[1]=footprint(dim,base);
+                samples[2]=footprint(dim,vec4f(base.rgb,.2));
+                samples[3]=footprint(vec4f(dim.rgb,1),base);
+            }`});
+        const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'testFootprint'}});
+        const pixels=device.createBuffer({size:64,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+        const cmd=device.createCommandEncoder();
+        const pass=cmd.beginComputePass();
+        pass.setPipeline(pipe);
+        pass.setBindGroup(0,device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[
+            {binding:6,resource:{buffer:sim.style}},{binding:11,resource:{buffer:pixels}}]}));
+        pass.dispatchWorkgroups(1);
+        pass.end();
+        device.queue.submit([cmd.finish()]);
+        const expected=[.75,.5,.25,1, .625,.5,.375,1, .4375,.5,.5625,.4, .25,.5,.75,1];
+        check((await read(pixels)).every((v,i)=>Math.abs(v-expected[i])<1e-6),'Footprint alpha blending');
+        pixels.destroy();
         async function recolor(axis,selection) {
             sim.recolor(axis,selection);
             while(sim.remaining)await sim.advance(2*batch);
@@ -366,12 +519,19 @@ async function run(browser) {
     await page.click('#inspect');
     await page.waitForSelector('#sectionLabels .label');
     const names=await page.evaluate(async()=>{
-        const {assembly}=await import('./scene.js');
+        const {assembly,camera,centerView,home}=await import('./scene.js');
         const {stride}=await import('./optics.js');
         const {models,materials}=await (await fetch('./assemblies.json')).json();
         const ids=Object.fromEntries(Object.keys(materials).map((name,i)=>[name,i+1]));
         for(const model of models) {
-            const {data,solidCount}=assembly(model,ids);
+            const scene=assembly(model,ids),{data,solidCount}=scene;
+            const view=home(scene,[1,1,1],false);
+            for(const [name,item] of Object.entries(scene.targets)) {
+                centerView(view,name,item.axes?'local':'center');
+                const cam=camera(scene,view,920,680,false,[1,1,1]);
+                const [x,y]=cam.project(item.center);
+                if(Math.abs(x-460)+Math.abs(y-340)>1e-6) throw Error('Off-center '+name);
+            }
             if(!data.every(Number.isFinite) || solidCount%3 || !solidCount)
                 throw Error('Invalid assembly mesh '+model.name);
             for(let i=0;i<data.length;i+=stride) {

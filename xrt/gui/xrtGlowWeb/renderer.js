@@ -1,13 +1,39 @@
 import {bindings,shader} from './simulation.js';
 import {assembly,camera,geometry,home,orbit} from './scene.js';
 import {stride} from './optics.js';
+import {navigation} from './navigation.js';
 
 // Only the display transform sees these multipliers. Keep typed values exact
 // even when their logarithms fall between adjacent slider ticks.
 function scaleControls(redraw) {
+    const actions=document.querySelector('#scaleActions');
+    const lock=document.querySelector('#lockScale');
     const reset=document.querySelector('#resetScale');
     const factors=[1,1,1];
-    let defaults,sceneName;
+    let values=[1,1,1],defaults=values,sceneName,ratios=null;
+    const clamp=n=>Math.min(1e7,Math.max(1,n));
+    function apply(next) {
+        values=next;
+        axes.forEach((set,i)=>set(values[i]));
+        redraw();
+    }
+    function edit(i,value) {
+        if(!Number.isFinite(value)) return apply(values);
+        const next=values.slice();
+        if(ratios) {
+            // Clamp the common multiplier, so reaching an axis limit never
+            // distorts the model. Always use the ratios captured at lock time.
+            const requested=value/ratios[i];
+            const scale=Math.max(1/Math.min(...ratios),Math.min(requested,1e7/Math.max(...ratios)));
+            ratios.forEach((v,j)=>{next[j]=clamp(+(v*scale).toPrecision(12));});
+            if(requested===scale) next[i]=clamp(value);
+        } else next[i]=clamp(value);
+        apply(next);
+    }
+    function setProportions(next) {
+        if(ratios) ratios=next;
+        apply(next);
+    }
     const axes=['X','Y','Z'].map((axis,i)=>{
         const row=document.createElement('div');
         row.className='axis';
@@ -16,7 +42,7 @@ function scaleControls(redraw) {
                    aria-label="${axis} scale, logarithmic">
             <input id="scale${axis}Value" type="number" min="1" max="10000000" step="any"
                    aria-label="${axis} scale factor">`;
-        reset.before(row);
+        actions.before(row);
         const [rail,field]=row.querySelectorAll('input');
         function set(value) {
             factors[i]=value/defaults[i];
@@ -24,15 +50,18 @@ function scaleControls(redraw) {
             rail.value=Math.log10(value);
             rail.style.setProperty('--pct',100*rail.value/7+'%');
             rail.setAttribute('aria-valuetext',value+'×');
-            redraw();
         }
-        rail.oninput=()=>set(Number((10**rail.value).toPrecision(5)));
-        field.onchange=()=>set(field.value==='' ? defaults[i]*factors[i] :
-            Math.min(1e7,Math.max(1,field.valueAsNumber)));
+        rail.oninput=()=>edit(i,Number((10**rail.value).toPrecision(5)));
+        field.onchange=()=>edit(i,field.valueAsNumber);
         field.onkeydown=e=>{if(e.key==='Enter') field.blur();};
         return set;
     });
-    reset.onclick=()=>axes.forEach((set,i)=>set(defaults[i]));
+    lock.onclick=()=>{
+        ratios=ratios?null:values;
+        lock.setAttribute('aria-pressed',String(!!ratios));
+    };
+    document.querySelector('#equalScale').onclick=()=>setProportions(Array(3).fill(Math.max(...values)));
+    reset.onclick=()=>setProportions(defaults);
     function initialize(name,[x,y,z]) {
         if(name===sceneName) return;
         sceneName=name;
@@ -45,7 +74,7 @@ function scaleControls(redraw) {
 export async function renderer(device,sim,presets) {
     const module=await shader(device,'view.wgsl');
     const format=navigator.gpu.getPreferredCanvasFormat();
-    const uniform=device.createBuffer({size:128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    const uniform=device.createBuffer({size:192,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     const materials={},values=[];
     for(const [key,[ambient,diffuse,specular,shininess]] of Object.entries(presets)) {
         materials[key]=1+values.length/12;
@@ -105,7 +134,7 @@ export async function renderer(device,sim,presets) {
         if (w!==el.width || h!==el.height) { el.width=w; el.height=h; return true; }
         return false;
     }
-    let depth,color,scene,vertices,view,otherView,queued=false;
+    let depth,color,scene,vertices,view,otherView,cam,queued=false;
     const drawRays=document.querySelector('#rays');
     const caustic=document.querySelector('#caustic');
     const projection=document.querySelector('#projection');
@@ -114,6 +143,7 @@ export async function renderer(device,sim,presets) {
     const sectionLabels=document.querySelector('#sectionLabels');
     let inspecting=false,sectionScale='',needsFit=true;
     const scales=scaleControls(redraw);
+    const nav=navigation(canvas,()=>({scene,view,cam,inspecting}),redraw);
     function draw(includeMaps=false) {
         if (!scene) return;
         const cmd=device.createCommandEncoder();
@@ -125,14 +155,15 @@ export async function renderer(device,sim,presets) {
             depth=attachment('depth24plus');
             color=attachment(format);
         }
-        const cam=camera(scene,view,canvas.clientWidth,canvas.clientHeight,inspecting,scales.factors,
+        cam=camera(scene,view,canvas.clientWidth,canvas.clientHeight,inspecting,scales.factors,
             projection.value==='perspective');
         const {theme,histograms}=document.documentElement.dataset;
         const light=theme==='light';
         const opacity=caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
         device.queue.writeBuffer(uniform,0,new Float32Array([
             ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : opacity,
-            ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white')
+            ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white'),
+            0,0,...cam.axes.flatMap(axis=>[...axis,0]),...cam.gridOrigin,0
         ]));
         const pass=cmd.beginRenderPass({
             colorAttachments:[{view:color.createView(),resolveTarget:contexts[0].getCurrentTexture().createView(),
@@ -211,6 +242,7 @@ export async function renderer(device,sim,presets) {
     }
     let drag;
     canvas.onpointerdown=e=>{
+        if(e.button!==0 && e.button!==1) return;
         canvas.setPointerCapture(e.pointerId);
         drag={x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button===1};
     };
@@ -271,5 +303,5 @@ export async function renderer(device,sim,presets) {
         labels[1].hidden=!p.slitY;
         plots[1].closest('article').hidden=!p.slitY;
     }
-    return {update,draw,resetView() { needsFit=true; }};
+    return {update,draw,resetView() { nav.close();needsFit=true; }};
 }
