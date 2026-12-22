@@ -89,6 +89,8 @@ async function test(browser) {
     await page.mouse.move(x+45,y);
     await page.mouse.up();
     await page.waitForFunction(start=>Number(document.querySelector('#axisX line').getAttribute('x2'))<start-5, x0);
+    const height=await page.locator('#volume').evaluate(el=>el.clientHeight);
+    assert.ok(Math.abs(await axis('X','x2')-39*Math.sin(.59-45*240*Math.PI/180/height))<.01);
     await page.locator('#home').click();
     await page.locator('#palette').selectOption('inferno');
     await page.locator('#bragg').click();
@@ -147,6 +149,17 @@ async function test(browser) {
             thickness:103,entry:-166,entryX:0,alpha:0,rock:25,sizeX:500,sizeY:1000});
         const canvas=document.querySelector('#volume');
         for(const perspective of [false,true]) {
+            // Recover the magnification from the off-centre entry marker.
+            // Undo perspective depth and ordinary horizontal foreshortening.
+            function magnification(az,el,zoom=1) {
+                const {dot:[x,,w]}=scene(canvas,bragg,{...view,az,el,zoom,perspective});
+                return (x-canvas.clientWidth/2)*w/(bragg.meridian*Math.cos(az));
+            }
+            const base=magnification(view.az,view.el);
+            for(const [az,el] of [[0,0],[.9,.72],[-1.1,-Math.PI/2],[2.23,Math.PI/2]]) {
+                if(!(Math.abs(magnification(az,el,1.4)/base-1.4)<1e-9))
+                    throw Error('Orbit changed crystal magnification');
+            }
             const textured=planes=>{
                 const {data}=scene(canvas,bragg,{...view,az:-.35,planes,normals:true,perspective});
                 const uv=[];
