@@ -28,15 +28,12 @@
             <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></svg>
         </button>
     </div>
-    <progress id="progress" max="1" value="0"></progress>
+    <progress id="progress" aria-label="Mean map progress" max="1" value="0"></progress>
 </header>
 <main>
     <section id="viewport" aria-label="Interactive 3D beamline">
         <canvas id="world" title="Drag to orbit · Shift + drag to pan · Scroll to zoom · Right-click to center or orient"></canvas>
-        <div id="labels">
-            <span class="label">Source</span><span class="label below">Slit</span>
-            <span class="label below">Toroidal mirror</span><span class="label">Screen</span>
-        </div>
+        <div id="labels"></div>
         <div class="toolbar">
             <label><input type="checkbox" id="rays" checked> Rays</label>
             <label><input type="checkbox" id="caustic"> Caustic</label>
@@ -76,6 +73,7 @@
             </div>
             <p id="viewFrame"></p>
         </div>
+        <button id="hardware" hidden>View assembly</button>
         <button id="inspect" aria-pressed="false">View caustic
             <svg viewBox="0 0 24 24"><path d="M4 20 20 4M9 4h11v11"/></svg>
         </button>
@@ -120,6 +118,7 @@
                 <input id="colorMax" type="number" step="any" aria-label="Upper selection bound">
                 <button id="allColors" title="Clear range selection">All</button>
             </div>
+            <p id="spectrumKey" hidden>Source bars · Screen line · Each scaled to peak</p>
             <p id="population"></p>
             <div class="pair">
                 <label for="histogramBackground">Histogram background</label>
@@ -130,7 +129,8 @@
             </div>
         </section>
         <div class="title"><h2>Beamline</h2><button id="reset">Reset</button></div>
-        <p id="preview" hidden>Gaussian approximation of the bending magnet with a flat energy band. Figure errors omitted.</p>
+        <label id="materialOption" hidden><input type="checkbox" id="materialMode" checked> Apply material properties</label>
+        <p id="preview" hidden></p>
         <div id="controls"></div>
         <div class="group">
             <h3>Gaussian smoothing</h3>
@@ -143,7 +143,16 @@
     </aside>
     <section id="footprints">
         <div class="title"><h2>Footprints</h2><div class="key"><span></span><i></i><span></span></div>
-            <span id="transmission"></span></div>
+            <span id="frozen"></span><span id="transmission"></span>
+            <div id="plotScroll" hidden>
+                <button id="prevPlot" aria-label="Previous footprint" aria-controls="plots">
+                    <svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+                </button>
+                <button id="nextPlot" aria-label="Next footprint" aria-controls="plots">
+                    <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+            </div>
+        </div>
         <div id="plots"></div>
     </section>
 </main>

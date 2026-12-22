@@ -55,7 +55,8 @@ export function navigation(canvas,state,redraw) {
     function open(x,y,name) {
         const {scene,view,inspecting}=state();
         if(!scene) return;
-        const midpoint=inspecting?'Caustic center':scene.size?'Assembly center':'Beamline center';
+        const midpoint=inspecting?'Caustic center':view.detail?
+            (scene.channel?'DCM center':'Assembly center'):'Beamline center';
         target.replaceChildren(new Option(midpoint,''));
         for(const key of Object.keys(targetsFor(scene,inspecting))) target.add(new Option(key,key));
         target.value=name||view.target;
@@ -109,7 +110,7 @@ export function navigation(canvas,state,redraw) {
             const box=el.getBoundingClientRect();
             return x>=box.left&&x<box.right&&y>=box.top&&y<box.bottom&&el.style.visibility!=='hidden';
         });
-        const key=label?.textContent;
+        const key=label?.dataset.name||label?.textContent;
         const name=targetsFor(scene,inspecting)[key]?key:inspecting?'':pick(scene,cam,x-r.left,y-r.top);
         open(x,y,name);
     };

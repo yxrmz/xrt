@@ -1,4 +1,4 @@
-"""Refresh the static examples with a desktop xrt checkout supporting stages.
+"""Export mounted hardware and its propagation graph from desktop xrt.
 
 Run this file as a script with the desktop checkout on PYTHONPATH. Neither
 the regular web build nor the browser needs Qt or the kinematics backend.
@@ -51,6 +51,63 @@ def appearance(materials, obj, fallback):
     return name
 
 
+def propagation(line, targets):
+    """Keep flow order. Slits change the beam in place, reflect creates a branch."""
+    steps, outputs = [], {}
+    for key, operations in line.flowU.items():
+        oe = line.oesDict[key][0]
+        for op, args in operations.items():
+            inputs = raycing.beam_input_ids(args.get('beam'))
+            step = dict(name=oe.name, inputs=[outputs[k] for k in inputs])
+            if op == 'shine':
+                assert not steps
+                step.update(kind='source', center=list(oe.center))
+                widths, profiles = [], []
+                for dim in ('x', 'z', 'xprime', 'zprime'):
+                    dist = getattr(oe, 'dist'+dim)
+                    if dist not in (None, 'flat', 'normal'):
+                        raise ValueError(dist)
+                    widths.append(float(getattr(oe, 'd'+dim)) if dist else 0.)
+                    profiles.append(dist)
+                source = dict(widths=widths, profiles=profiles, distE=oe.distE,
+                              energies=list(oe.energies), filamentBeam=oe.filamentBeam)
+                if oe.energyWeights is not None:
+                    source['energyWeights'] = list(oe.energyWeights)
+            elif op == 'propagate':
+                def limits(blades):
+                    return [blades[k] for k in ('left', 'right', 'bottom', 'top')]
+                step.update(kind='slit', bounds=limits(oe.blades))
+                if oe.outerLimits:
+                    step['outer'] = limits(oe.outerLimits)
+            elif op == 'reflect':
+                step.update(kind='mirror', bounds=[*oe.limPhysX, *oe.limPhysY],
+                            round=bool(oe.shape == 'round'))
+                if isinstance(oe, ToroidMirror):
+                    step.update(r=oe.r, R=oe.R)
+                if hasattr(oe.material, 'hkl'):
+                    step['crystal'] = True
+                    step['optical'] = dict(element='Si', hkl=list(oe.material.hkl),
+                                           tK=float(oe.material.tK), table=oe.material.elements[0].table)
+                elif oe.material is not None:
+                    el = oe.material.elements[0]
+                    step['optical'] = dict(element=el.name, rho=float(oe.material.rho), table=el.table)
+            elif op == 'expose':
+                x, z = np.asarray(oe.x), np.asarray(oe.z)
+                center = list(oe.center)
+                auto = bool(center[2] == 'auto')
+                if auto:
+                    center[2] = targets[steps[step['inputs'][0]]['name']]['center'][2]
+                step.update(kind='screen', center=center, autoZ=auto,
+                            axes=[x.tolist(), np.cross(z, x).tolist(), z.tolist()],
+                            width=oe.renderOptions.get('width', 0),
+                            height=oe.renderOptions.get('height', 0))
+            else:
+                raise ValueError(f'Unsupported operation {op}')
+            outputs[inputs[0] if op == 'propagate' else key] = len(steps)
+            steps.append(step)
+    return dict(steps=steps, **source)
+
+
 def assembly(path, materials):
     line = raycing.BeamLine()
     line.load_from_xml(str(path))
@@ -59,8 +116,7 @@ def assembly(path, materials):
     parts = []
     meshes = {}
     targets = {}
-    # Restrict the snapshot to mounted hardware. Remote sources and
-    # auto-positioned image planes require the propagated beam.
+    # Sources and image planes are generated from the propagated beam.
     for key, (oe, *_) in line.oesDict.items():
         if not (is_oe(oe) or is_aperture(oe)) or getattr(oe, 'mount', None) is None:
             continue
@@ -105,7 +161,7 @@ def assembly(path, materials):
             part.update(shape='disk' if kind else 'box')
         parts.append(part)
     return dict(name=path.name, stages=len(line.stagesDict), parts=parts,
-                targets=targets, azimuth=line.azimuth)
+                targets=targets, azimuth=line.azimuth, **propagation(line, targets))
 
 
 if __name__ == '__main__':
@@ -113,6 +169,11 @@ if __name__ == '__main__':
     materials = {k: get_render_material('auto', k) for k in ('Cu', 'Si', 'Screen', 'Steel')}
     models = [assembly(folder / name, materials) for name in (
         '06_kb_platform.xml', '07_round_tripod.xml', 'dcm_stages.xml', 'tripod_mirror.xml')]
+    # Use the same finish for the two magnet polarities, including the
+    # highlights. Keep the blue preset available for any optical hardware.
+    ambient, diffuse, specular, gloss = materials['Aluminum (red anodized)']
+    materials['Aluminum (blue anodized)'] = (
+        ambient[::-1], diffuse[::-1], specular, gloss)
     output = Path(__file__).with_name('assemblies.json')
     output.write_text(json.dumps(dict(materials=materials, models=models),
                                  allow_nan=False, indent=2) + '\n', encoding='utf-8')

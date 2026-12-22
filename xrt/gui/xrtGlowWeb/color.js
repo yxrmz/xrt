@@ -1,3 +1,7 @@
+import {maxMaps} from './propagation.js';
+
+export const defaultAxis='energy';
+
 // Axis order and units match colorValue() in trace.wgsl. Each ray carries
 // its value at one reference surface through the entire beamline.
 export const axes=[
@@ -52,9 +56,26 @@ export function spectrum(p) {
     return {data:new Float32Array(data),range:[lo,hi]};
 }
 
-export function domain(p,maps,axis) {
+export function domain(p,maps,axis,line) {
     if(axis==='energy') return spectrum(p).range;
-    const half={xp:3*p.divergence,zp:3*p.divergence*p.dzRatio,
-        x:3*p.size,z:3*p.size*p.zRatio,mx:maps[9],my:maps[8],sx:maps[12],sz:maps[13]}[axis];
+    const k={xp:2,zp:3,x:0,z:1}[axis];
+    if(k!==undefined) {
+        if(p.magnet && k>=2) {
+            const half=k===2?p.xPrimeMax:p.zPrimeMax;
+            const spread=Math.hypot(line.widths[k],k===2 && !p.magnet.K?1/p.magnet.gamma:0);
+            const width=half+3000*spread;
+            return [-width,width];
+        }
+        const center=axis==='xp'?line.angle*1000:0;
+        const half=line.widths[k]*1000*(line.profiles[k]==='flat' ? .5 : 3)||1;
+        return [center-half,center+half];
+    }
+    if(axis==='sx'||axis==='sz') {
+        const i=4*line.screen+Number(axis==='sz');
+        const mid=maps[4*maxMaps+i];
+        return [mid-maps[i],mid+maps[i]];
+    }
+    const half=Math.max(...line.nodes.map((e,i)=>e.kind==='mirror'?
+        maps[4*i+Number(axis==='mx')]+Math.abs(maps[4*maxMaps+4*i+Number(axis==='mx')]):0));
     return [-half,half];
 }

@@ -1,32 +1,49 @@
 // Millimetres, radians, +Y along the incident beam, Z up.
 // Each ray is a pure function of its index. Only the first batch is retained.
+// Centers and axes are expressed in the source frame. W components store
+// the kind, two upstream step indices and the round-aperture flag.
+struct Element {
+    center:vec4f, x:vec4f, y:vec4f, z:vec4f,
+    bounds:vec4f, outer:vec4f, curve:vec4f,
+}
 struct Optics {
-    source: vec4f, // RMS x, z, x', z'
-    slit: vec4f,   // half widths, distance, mirror centre
-    toroid: vec4f, // sin, cos, sagittal and meridional radius
-    screen: vec4f, // distance along Y, centre Z, mirror half width and length
+    widths:vec4f, profile:vec4f,
+    info:vec4f, // element count, reference mirror, terminal screen, horizontal steering
+    start:vec4f, // caustic origin
+    nodes:array<Element,MAX_ELEMENTS>,
 }
 struct Hit {
-    initial: vec4f, // source x,z and slit x,z
-    mirror: vec4f,  // local x,y,z and last stage (0 blocked, 1 missed, 2 reflected)
-    image: vec2f,   // screen x,z relative to chief ray
-    angles: vec2f,  // incident slopes, including for layouts without a slit
+    angles:vec4f, // slopes, last reflection index, energy offset (eV)
+    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
+    power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
 }
 struct Color {
     limits: vec2f, selection: vec2f,
-    axis: u32, first: u32, replay: u32,
+    axis: u32, first: u32, replay: u32, filtered: u32,
+    // Exclusive ray-index cutoff for each map, including during recoloring.
+    ends: array<vec4u,(MAX_MAPS+3u)/4u>,
+    domains: array<vec4f,AXES>,
 }
-struct Bin { r: atomic<u32>, g: atomic<u32>, b: atomic<u32>, n: atomic<u32> }
+// Each axis has its own RGB sums. Axes defined at the same reference
+// surface share a count (source, last reflection, or screen).
+struct Paint {
+    rgb: array<vec3u,AXES>,
+    eligible: u32,
+    selected: vec4u,
+}
+const MAP_BINS=65536u*MAX_MAPS;
 @group(0) @binding(0) var<uniform> model: Optics;
 @group(0) @binding(1) var<storage,read_write> paths: array<Hit>;
 @group(0) @binding(2) var<storage,read_write> extent: array<atomic<u32>>;
 @group(0) @binding(3) var<storage,read_write> counts: array<atomic<u32>>;
-@group(0) @binding(4) var<uniform> maps: array<vec4f,6>; // half ranges, nx, ny
+@group(0) @binding(4) var<uniform> maps: array<vec4f,2*MAX_MAPS>; // half ranges, nx, ny
 @group(0) @binding(5) var<uniform> color: Color;
-@group(0) @binding(6) var<storage,read_write> bins: array<Bin>;
+@group(0) @binding(6) var<storage,read_write> bins: array<atomic<u32>>;
 @group(0) @binding(7) var<storage,read_write> histogram: array<atomic<u32>>;
 @group(0) @binding(8) var<storage,read> spectrum: array<vec2f>;
 @group(0) @binding(9) var<storage,read_write> rayColors: array<vec4f>;
+
+@group(0) @binding(14) var<storage,read_write> sums: array<atomic<u32>>;
 
 fn hash(seed: u32) -> u32 {
     var x = seed;
@@ -57,17 +74,17 @@ fn energy(i: u32) -> f32 {
     return spectrum[low].x;
 }
 
-fn colorValue(h: Hit, i: u32) -> f32 {
-    switch color.axis {
+fn colorValue(h: Hit, axis:u32) -> f32 {
+    switch axis {
         case 0u: { return h.angles.x*1000.0; }
         case 1u: { return h.angles.y*1000.0; }
-        case 2u: { return h.initial.x*1000.0; }
-        case 3u: { return h.initial.y*1000.0; }
-        case 4u: { return energy(i); }
-        case 5u: { return h.mirror.x; }
-        case 6u: { return h.mirror.y; }
-        case 7u: { return h.image.x; }
-        default: { return h.image.y; }
+        case 2u: { return h.points[0].x*1000.0; }
+        case 3u: { return h.points[0].z*1000.0; }
+        case 4u: { return h.angles.w; }
+        case 5u: { return h.points[u32(h.angles.z)].x; }
+        case 6u: { return h.points[u32(h.angles.z)].y; }
+        case 7u: { return h.points[u32(model.info.z)].x; }
+        default: { return h.points[u32(model.info.z)].z; }
     }
 }
 
@@ -77,95 +94,267 @@ fn xrtRGB(t: f32) -> vec3f {
     return 1.0-.85*clamp(min(k,4.0-k),vec3f(0),vec3f(1));
 }
 
-fn trace(i: u32) -> Hit {
-    var hit: Hit;
-    let seed = 4u*i + 19u;
-    let o = gaussian(seed)*model.source.xy;
-    let d = gaussian(seed+2u)*model.source.zw;
-    hit.angles = d;
-    let sl = o + d*model.slit.z;
-    hit.initial = vec4f(o,sl);
-    if model.slit.z>0 && any(abs(sl)>model.slit.xy) { return hit; }
-    hit.mirror.w = 1.0;
-    let sc = model.toroid.xy;
-    let s = sc.x;
-    let c = sc.y;
-    let r = model.toroid.z;
-    let R = model.toroid.w;
-    let flip = sign(model.screen.y);
-    let intercept = flip*(o + d*model.slit.w);
-    // Parameterize by local meridional coordinate v near the mirror centre.
-    let inv = 1.0/(c + flip*d.y*s);
-    let slope = (flip*d.y*c - s)*inv;
-    let z0 = intercept.y*inv;
-    var v = -z0/slope;
-    var x = 0.0;
-    var z = 0.0;
-    var dx = 0.0;
-    var dy = 0.0;
-    for (var step=0; step<5; step++) {
-        x = intercept.x + flip*d.x*(v-s*intercept.y)*inv;
-        if abs(x)>=r { return hit; }
-        let root = sqrt(r*r-x*x);
-        // ToroidMirror.local_z, rationalized for shallow sagittal curvature.
-        z = 0.5*v*v/R + x*x/(r+root);
-        dx = x/root;
-        dy = v/R;
-        let error = z0 + slope*v - z;
-        let derivative = slope - dy - dx*flip*d.x*inv;
-        if derivative>=-1e-7 { return hit; }
-        if abs(error)<1e-6 { break; }
-        if step==4 { return hit; }
-        v -= error/derivative;
+fn axes(e: Element) -> mat3x3f { return mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz); }
+fn world(h: Hit,k:u32) -> vec3f {
+    let e=model.nodes[k];
+    return e.center.xyz+axes(e)*h.points[k].xyz;
+}
+struct Ray { origin:vec3f, previous:u32, direction:vec3f, valid:bool }
+
+fn launch(i:u32) -> vec4f {
+    let seed=4u*i+19u;
+    let g=vec4f(gaussian(seed),gaussian(seed+2u));
+    let flat=vec4f(vec4u(hash(seed),hash(seed+1u),hash(seed+2u),hash(seed+3u)))*(1.0/4294967296.0)-.5;
+    let u=select(g,flat,model.profile==vec4f(2));
+    return u*model.widths+vec4f(0,0,model.info.w,0);
+}
+
+fn outside(p:vec2f,box:vec4f) -> bool {
+    return any(p<box.xz) || any(p>box.yw);
+}
+
+// Intersect in physical local coordinates. Start at the global Y of this
+// element so the small grazing-incidence correction isn't added to metres.
+fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
+    let missed=Ray(vec3f(0),0u,vec3f(0),false);
+    let rotation=axes(e);
+    let delta=ray.origin-e.center.xyz;
+    if abs(ray.direction.y)<1e-8 {return missed;}
+    let offset=vec3f(delta.xz-ray.direction.xz*(delta.y/ray.direction.y),0).xzy;
+    let p=transpose(rotation)*offset;
+    let d=transpose(rotation)*ray.direction;
+    if e.center.w!=2.0 {
+        if abs(d.y)<1e-8 {return missed;}
+        var q=p-d*(p.y/d.y);
+        q.y=0;
+        return Ray(q,ray.previous,ray.direction,true);
     }
-    if any(abs(vec2f(x,v))>model.screen.zw) { return hit; }
-    hit.mirror = vec4f(x,v,z,2.0);
-    let normal = normalize(vec3f(-dx*flip,-dy*c-s,(c-dy*s)*flip));
-    let reflected = reflect(vec3f(d.x,1,d.y),normal);
-    let distance = model.screen.x - (v*c-z*s);
-    hit.image = flip*vec2f(x,v*s+z*c) + reflected.xz*(distance/reflected.y)
-                - vec2f(0,model.screen.y);
-    return hit;
-}
-
-fn coordinates(h: Hit, k: u32) -> vec2f {
-    switch k {
-        case 0u: { return h.initial.xy; }
-        case 1u: { return h.initial.zw; }
-        case 2u: { return h.mirror.yx; }
-        default: { return h.image; }
+    if d.z>=-1e-8 {return missed;}
+    var t=-p.z/d.z;
+    var q=p+d*t;
+    var normal=vec3f(0,0,1);
+    q.z=0;
+    if e.curve.x!=0 {
+        let r=e.curve.x;
+        let R=e.curve.y;
+        for(var it=0;it<8;it++) {
+            q=p+d*t;
+            if abs(q.x)>=r {return missed;}
+            let root=sqrt(r*r-q.x*q.x);
+            let sag=.5*q.y*q.y/R+q.x*q.x/(r+root);
+            normal=vec3f(-q.x/root,-q.y/R,1);
+            let slope=dot(d,normal);
+            if slope>=-1e-8 {return missed;}
+            if abs(q.z-sag)<1e-6 {q.z=sag; break;}
+            if it==7 {return missed;}
+            t-=(q.z-sag)/slope;
+        }
     }
+    if outside(q.xy,e.bounds) {return missed;}
+    if e.z.w!=0 {
+        let v=(2.0*q.xy-e.bounds.xz-e.bounds.yw)/(e.bounds.yw-e.bounds.xz);
+        if dot(v,v)>1 {return missed;}
+    }
+    *surface=normalize(rotation*normal);
+    return Ray(q,ray.previous,reflect(ray.direction,*surface),true);
 }
 
-fn surfaces(h: Hit) -> u32 {
-    if h.mirror.w==0.0 { return 1u; }
-    return select(2u,4u,h.mirror.w==2.0);
+// Match raycing's auto-center rule in the vertical plane. Measure the
+// incoming ray before the aperture or reflecting face can reject it.
+// Signed fixed-point sums stay within i32 for the 16,384-ray survey.
+fn alignment(k:u32,ray:Ray,e:Element) {
+    let offset=4u*(MAX_MAPS+1u+k);
+    let delta=ray.origin.yz-e.center.yz;
+    let terms=vec3f(delta,ray.direction.z/ray.direction.y)*vec3f(10.,1000.,1e7);
+    let q=bitcast<vec3u>(vec3i(round(clamp(terms,vec3f(-130000),vec3f(130000)))));
+    atomicAdd(&extent[offset],q.x);
+    atomicAdd(&extent[offset+1],q.y);
+    atomicAdd(&extent[offset+2],q.z);
+    atomicAdd(&extent[offset+3],1u);
 }
 
+fn trace(i:u32,survey:bool) -> Hit {
+    var h:Hit;
+    if magnet.beam.z>0 {
+        h=synchrotron(i);
+    } else {
+        let sample=launch(i);
+        h.angles=vec4f(sample.zw,0,energy(i));
+        h.points[0]=vec4f(sample.x,0,sample.y,1);
+    }
+    let horiz=select(1.,h.power[0],magnet.beam.z>0.);
+    h.power[0]=1.;
+    // All current material-bearing layouts are serial. The optical state
+    // follows the same parent links as the geometric path.
+    var polarization:array<Polarization,MAX_ELEMENTS>;
+    polarization[0]=Polarization(normalize(vec3f(1,-h.angles.x,0)),vec4f(horiz,1.-horiz,0,0));
+    var beams:array<Ray,MAX_ELEMENTS>;
+    beams[0]=Ray(h.points[0].xyz,0u,vec3f(h.angles.x,1,h.angles.y),true);
+    for(var k=1u;k<u32(model.info.x);k++) {
+        let e=model.nodes[k];
+        if e.center.w==0 {continue;}
+        var ray=beams[u32(e.x.w)];
+        // The twin mirrors have disjoint acceptance. Their shared detector
+        // uses the surviving input, without counting the source twice.
+        if !ray.valid && e.y.w>=0 {ray=beams[u32(e.y.w)];}
+        if !ray.valid {continue;}
+        if survey && e.curve.z!=0 {alignment(k,ray,e);}
+        var surface=vec3f(0,1,0);
+        let hit=intercept(e,ray,&surface);
+        if !hit.valid {continue;}
+        let parent=f32(ray.previous+1u);
+        if e.center.w==1 {
+            if outside(hit.origin.xz,e.outer) {beams[k]=ray;continue;}
+            if outside(hit.origin.xz,e.bounds) {
+                h.points[k]=vec4f(hit.origin,-parent);
+                continue;
+            }
+        }
+        if e.center.w==2 {h.angles.z=f32(k);}
+        h.points[k]=vec4f(hit.origin,parent);
+        var state=polarization[ray.previous];
+        if e.curve.w>0. {
+            state=interact(state,ray.direction,surface,e,h.angles.w);
+        }
+        polarization[k]=state;
+        h.power[k]=clamp(state.j.x+state.j.y,0.,1.);
+        // Screens and slits sample the beam without moving its optical
+        // origin. Keep the segment link for rendering through each plane.
+        let origin=select(ray.origin,e.center.xyz+axes(e)*hit.origin,e.center.w==2);
+        beams[k]=Ray(origin,k,hit.direction,true);
+    }
+    return h;
+}
+
+fn coordinates(h:Hit,k:u32) -> vec2f {
+    let p=h.points[k];
+    return select(p.xz,p.yx,model.nodes[k].center.w==2);
+}
+
+// Encode signed floats in monotonic unsigned order for atomic extrema.
+// Both extrema matter for off-axis spots much narrower than their offset.
+fn measure(k:u32,q:vec2f) {
+    let bits=bitcast<vec2u>(q);
+    let key=select(bits^vec2u(0x80000000u),~bits,(bits>>vec2u(31))!=vec2u(0));
+    atomicMax(&extent[4*k],key.x);
+    atomicMax(&extent[4*k+1],key.y);
+    atomicMax(&extent[4*k+2],~key.x);
+    atomicMax(&extent[4*k+3],~key.y);
+}
 @compute @workgroup_size(128)
-fn pilot(@builtin(global_invocation_id) id: vec3u) {
-    let h = trace(id.x);
-    paths[id.x] = h;
-    for (var k=0u;k<surfaces(h);k++) {
-        let a = bitcast<vec2u>(abs(coordinates(h,k)));
-        atomicMax(&extent[2u*k],a.x);
-        atomicMax(&extent[2u*k+1u],a.y);
+fn pilot(@builtin(global_invocation_id) id:vec3u) {
+    let h=trace(id.x,true);
+    paths[id.x]=h;
+    let count=u32(model.info.x);
+    for(var k=0u;k<count;k++) {
+        if h.points[k].w>0 {measure(k,coordinates(h,k));}
+    }
+    measureExit(h);
+}
+
+fn measureExit(h:Hit) {
+    let count=u32(model.info.x);
+    let end=u32(model.info.z);
+    let screen=h.points[end];
+    if screen.w>0 {
+        // Measure the outgoing bundle at the two longitudinal reference planes.
+        let a=world(h,u32(h.angles.z));
+        let b=world(h,end);
+        let slope=(b.xz-a.xz)/(b.y-a.y);
+        measure(count,a.xz+slope*(model.start.y-a.y));
+        measure(count+1u,b.xz+slope*(model.nodes[end].center.y-b.y));
+        // Sum local Z in microns for automatic screen positioning.
+        atomicAdd(&extent[4*MAX_MAPS],bitcast<u32>(i32(clamp(screen.z,-130.,130.)*1000.)));
+        atomicAdd(&extent[4*MAX_MAPS+1],1u);
     }
 }
 
-fn deposit(k: u32, uv: vec2f, rgba: vec4u) {
+// Sparse final apertures may need more rays for sizing than we retain
+// for drawing. These indices are counted only by the usual refinement.
+@compute @workgroup_size(128)
+fn surveyExit(@builtin(global_invocation_id) id:vec3u) {
+    let h=trace(id.x+arrayLength(&paths),false);
+    let end=u32(model.info.z);
+    if h.points[end].w>0 {
+        measure(end,coordinates(h,end));
+        measureExit(h);
+    }
+}
+
+fn accumulating(k: u32, i: u32) -> bool {
+    return i<color.ends[k/4u][k%4u];
+}
+
+// Float accumulation preserves weak off-Bragg tails without an intensity
+// threshold. The integer fast path remains exact upstream of the optics.
+fn addMoment(i:u32,value:f32) {
+    var old=atomicLoad(&bins[i]);
+    loop {
+        let next=bitcast<u32>(bitcast<f32>(old)+value);
+        let r=atomicCompareExchangeWeak(&bins[i],old,next);
+        if r.exchanged {break;}
+        old=r.old_value;
+    }
+}
+fn addRGB(i:u32,value:f32) {
+    var old=atomicLoad(&sums[i]);
+    loop {
+        let next=bitcast<u32>(bitcast<f32>(old)+value);
+        let r=atomicCompareExchangeWeak(&sums[i],old,next);
+        if r.exchanged {break;}
+        old=r.old_value;
+    }
+}
+fn moments(group:u32,index:u32,w:f32) {
+    let addr=(4u+2u*group)*MAP_BINS+2u*index;
+    addMoment(addr,w);
+    addMoment(addr+1u,w*w);
+}
+
+fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
     let m = maps[k];
     if all(uv>=vec2f(0)) && all(uv<vec2f(1)) {
         let ij = vec2u(uv*m.zw);
         let index=k*65536u + ij.y*u32(m.z)+ij.x;
-        if color.replay==0u { atomicAdd(&counts[index],1u); }
+        let weighted=k>=u32(model.nodes[0].curve.w);
+        // Each ray contributes at most once per bin, including caustics.
+        if color.replay==0u {
+            atomicAdd(&counts[index],1u);
+            if (*paint).eligible>=7u {atomicAdd(&counts[MAX_MAPS*65536u+index],1u);}
+            if (*paint).eligible>=9u {atomicAdd(&counts[2u*MAX_MAPS*65536u+index],1u);}
+            if weighted {
+                moments(1u,index,w);
+                if (*paint).eligible>=7u {moments(2u,index,w);}
+                if (*paint).eligible>=9u {moments(3u,index,w);}
+            }
+            for(var a=0u;a<(*paint).eligible;a++) {
+                let rgb=(*paint).rgb[a];
+                let base=3u*(index*AXES+a);
+                if weighted {
+                    addRGB(base,f32(rgb.r)*w);
+                    addRGB(base+1u,f32(rgb.g)*w);
+                    addRGB(base+2u,f32(rgb.b)*w);
+                } else {
+                    atomicAdd(&sums[base],rgb.r);
+                    atomicAdd(&sums[base+1u],rgb.g);
+                    atomicAdd(&sums[base+2u],rgb.b);
+                }
+            }
+        }
+        let rgba=(*paint).selected;
         if rgba.w!=0u {
-            // At most one hit per ray per bin, even for the eight disjoint
-            // caustic strata. 255 * 2^22 fits comfortably in a u32.
-            atomicAdd(&bins[index].r,rgba.r);
-            atomicAdd(&bins[index].g,rgba.g);
-            atomicAdd(&bins[index].b,rgba.b);
-            atomicAdd(&bins[index].n,1u);
+            let base=4u*index;
+            atomicAdd(&bins[base+3u],1u);
+            if weighted {
+                moments(0u,index,w);
+                addMoment(base,f32(rgba.r)*w);
+                addMoment(base+1u,f32(rgba.g)*w);
+                addMoment(base+2u,f32(rgba.b)*w);
+            } else {
+                atomicAdd(&bins[base],rgba.r);
+                atomicAdd(&bins[base+1u],rgba.g);
+                atomicAdd(&bins[base+2u],rgba.b);
+            }
         }
     }
 }
@@ -173,44 +362,82 @@ fn deposit(k: u32, uv: vec2f, rgba: vec4u) {
 // Two finite-thickness longitudinal sections, both centred on the chief ray.
 // Sample a different position in each eighth of the flight per ray. This
 // bounds work at eight samples instead of walking all 512 columns.
-fn caustic(h: Hit, i: u32, rgba: vec4u) {
-    let v = h.mirror.y;
-    let z = h.mirror.z;
-    let s = model.toroid.x;
-    let c = model.toroid.y;
-    let y0 = (c*v-s*z)/model.screen.x;
-    let xz = sign(model.screen.y)*vec2f(h.mirror.x,s*v+c*z)-vec2f(0,y0*model.screen.y);
-    let half = vec2f(maps[4].y,maps[5].y);
+fn caustic(h: Hit, i: u32, paint: ptr<function,Paint>) {
+    let k=u32(model.info.x);
+    let x=accumulating(k,i);
+    let z=accumulating(k+1u,i);
+    if !x && !z {return;}
+    let screen=u32(model.info.z);
+    let start=vec3f(maps[MAX_MAPS+k].xy,model.start.y).xzy;
+    let delta=vec3f(maps[MAX_MAPS+k+1].xy,model.nodes[screen].center.y).xzy-start;
+    let a=world(h,u32(h.angles.z))-start;
+    let b=world(h,screen)-start;
+    let y0=a.y/delta.y;
+    let y1=b.y/delta.y;
+    let xz=a.xz-y0*delta.xz;
+    let end=b.xz-y1*delta.xz;
+    let half=vec2f(maps[k].y,maps[k+1].y);
     for (var j=0u; j<8u; j++) {
         let u = (f32(j)+f32(hash(8u*i+j+0x8ac324edu))*(1.0/4294967296.0))/8.0;
-        let t = (1.25*u-y0)/(1.0-y0);
+        let t = (1.25*u-y0)/(y1-y0);
         if t<0 { continue; }
-        let pos = mix(xz,h.image,t)/half;
-        if abs(pos.y)<0.05 { deposit(4u,vec2f(u,0.5+0.5*pos.x),rgba); }
-        if abs(pos.x)<0.05 { deposit(5u,vec2f(u,0.5+0.5*pos.y),rgba); }
+        let pos = mix(xz,end,t)/half;
+        if x && abs(pos.y)<0.05 { deposit(k,vec2f(u,0.5+0.5*pos.x),paint,h.power[screen]); }
+        if z && abs(pos.x)<0.05 { deposit(k+1u,vec2f(u,0.5+0.5*pos.y),paint,h.power[screen]); }
+    }
+}
+
+// A second energy histogram shows the accepted spectrum in the same
+// energy coordinates as the source, independent of the current selection.
+fn detectedEnergy(index:u32,w:f32) {
+    let addr=256u*AXES+index;
+    var old=atomicLoad(&histogram[addr]);
+    loop {
+        let next=bitcast<u32>(bitcast<f32>(old)+w);
+        let r=atomicCompareExchangeWeak(&histogram[addr],old,next);
+        if r.exchanged {break;}
+        old=r.old_value;
     }
 }
 
 fn bin(h: Hit, i: u32) -> vec4f {
+    // A ray stopped before a reference surface has no color there.
+    let reached=h.points[u32(model.info.z)].w>0;
+    var paint:Paint;
+    paint.eligible=select(select(5u,7u,h.angles.z>0),AXES,reached);
     var rgba=vec4f(0);
-    // A lost ray has no value at a downstream reference surface. Never
-    // add such rays as a fictitious spike at zero.
-    if color.axis<5u || h.mirror.w==2.0 {
-        let v=colorValue(h,i);
-        let t=clamp((v-color.limits.x)/(color.limits.y-color.limits.x),0.0,1.0);
-        atomicAdd(&histogram[min(255u,u32(t*256.0))],1u);
+    if color.axis<paint.eligible {
+        let v=colorValue(h,color.axis);
         if v>=color.selection.x && v<=color.selection.y {
-            atomicAdd(&histogram[256],1u);
+            let t=clamp((v-color.limits.x)/(color.limits.y-color.limits.x),0.,1.);
             rgba=vec4f(xrtRGB(t),1);
+            if color.filtered!=0u {
+                atomicAdd(&histogram[256u*(AXES+1u)],1u);
+                paint.selected=vec4u(round(rgba*vec4f(255,255,255,1)));
+            }
         }
     }
-    if color.replay!=0u && rgba.w==0.0 { return rgba; }
-    let packed=vec4u(round(rgba*vec4f(255,255,255,1)));
-    for (var k=0u;k<surfaces(h);k++) {
-        if k==1u && model.slit.z==0 { continue; }
-        deposit(k,0.5+0.5*coordinates(h,k)/maps[k].xy,packed);
+    if color.replay==0u {
+        for(var a=0u;a<paint.eligible;a++) {
+            let limits=color.domains[a].xy;
+            let t=clamp((colorValue(h,a)-limits.x)/(limits.y-limits.x),0.,1.);
+            let index=min(255u,u32(t*256.));
+            atomicAdd(&histogram[256u*a+index],1u);
+            let screen=u32(model.info.z);
+            if a==4u && reached && color.domains[a].z>0. && accumulating(screen,i) {
+                detectedEnergy(index,h.power[screen]);
+            }
+            paint.rgb[a]=vec3u(round(255.*xrtRGB(t)));
+        }
+    } else if color.filtered==0u || rgba.w==0. {
+        // A switch to a full axis only has to recolor the display rays.
+        return rgba;
     }
-    if h.mirror.w==2.0 { caustic(h,i,packed); }
+    for(var k=0u;k<u32(model.info.x);k++) {
+        if h.points[k].w<=0 || !accumulating(k,i) { continue; }
+        deposit(k,0.5+0.5*(coordinates(h,k)-maps[MAX_MAPS+k].xy)/maps[k].xy,&paint,h.power[k]);
+    }
+    if reached && h.angles.z>0 { caustic(h,i,&paint); }
     return rgba;
 }
 
@@ -223,5 +450,5 @@ fn binPilot(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(128)
 fn refine(@builtin(global_invocation_id) id: vec3u) {
     let i=color.first+id.x;
-    bin(trace(i),i);
+    bin(trace(i,false),i);
 }

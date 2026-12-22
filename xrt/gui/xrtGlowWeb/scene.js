@@ -1,16 +1,70 @@
-import {optics} from './simulation.js';
+import {maxMaps} from './propagation.js';
 import {hardware,stride} from './optics.js';
 
 const globalAxes=[[1,0,0],[0,1,0],[0,0,1]];
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const unit=v=>{const length=Math.hypot(...v);return v.map(x=>x/length);};
 
-export function assembly(model,materials) {
+function quad(data,a,b,c,d,color,kind=-1,uv=[[0,0],[0,0],[0,0],[0,0]]) {
+    const pts=[a,b,c,d];
+    for (const i of [0,1,2,0,2,3]) data.push(...pts[i],...color,...uv[i],kind,0,0,0,0);
+}
+
+function source(data,center,factor) {
+    function shade(c,f) { return [c[0]*f,c[1]*f,c[2]*f,c[3]]; }
+    const steel=[.37,.49,.64,1], bright=[.64,.78,.91,1], dark=[.16,.23,.32,1];
+    const gold=[1,.63,.14,1];
+    // Concentric machined rings around the geometric source.
+    function ring(y0,y1,r0,r1,color) {
+        const pt=(i,r,y)=>[r*Math.cos(i*Math.PI/32),y,r*Math.sin(i*Math.PI/32)]
+            .map((v,j)=>center[j]+factor*v);
+        for(let i=0;i<64;i++) {
+            const f=y0===y1 ? 1 : .72+.26*Math.sin(i*Math.PI/32)+.13*Math.cos(i*Math.PI/16);
+            quad(data,pt(i,r0,y0),pt(i+1,r0,y0),pt(i+1,r1,y1),pt(i,r1,y1),shade(color,f));
+        }
+    }
+    ring(-510,-420,265,360,dark);
+    ring(-420,-70,360,360,steel);
+    ring(-70,0,360,320,bright);
+    ring(0,0,320,252,steel);
+    ring(1,1,252,220,gold);
+    ring(0,0,220,0,dark);
+    ring(2,2,110,0,[1,.92,.58,1]);
+    ring(-510,-510,265,0,dark);
+    ring(-512,-512,224,178,bright);
+    ring(-514,-514,152,120,gold);
+    ring(-516,-516,74,0,[1,.91,.65,1]);
+    for(const y of [-390,-302,-214,-126]) ring(y,y+35,367,367,dark);
+}
+
+// Split along the centreline for back-to-front drawing. The inspector uses
+// independent transverse scales for the same pair of longitudinal sections.
+function sections(data,maps,line,scale,origin) {
+    const {count,start,screen,nodes}=line;
+    const offset=4*(maxMaps+count);
+    const a=[maps[offset],start[1],maps[offset+1]];
+    const b=[maps[offset+4],nodes[screen].center[1],maps[offset+5]];
+    for(const inspect of [false,true]) {
+        for(const k of [count,count+1]) for(const t0 of [0,.5]) {
+            const uv=[[0,t0],[1,t0],[1,t0+.5],[0,t0+.5]];
+            const points=uv.map(([u,t])=>{
+                const transverse=k===count?0:2;
+                if(inspect) return [0,8000*u,0].map((v,j)=>v+(j===transverse?(2*t-1)*1350:0));
+                const width=(2*t-1)*maps[4*k+1];
+                return a.map((v,j)=>(v-origin[j]+1.25*u*(b[j]-v)+(j===transverse?width:0))*scale[j]);
+            });
+            quad(data,...points,[1,1,1,1],k,uv);
+        }
+    }
+}
+
+export function assembly(model,materials,line,maps) {
     const vertices=[],parts=[];
     const mesh=hardware(vertices,materials);
     for(const part of model.parts) {
         parts.push({name:part.name,start:vertices.length/stride});
-        mesh.component(part);
+        const index=line.nodes.findIndex(n=>n.kind==='mirror'&&n.name===part.name);
+        mesh.component(part,index<0?undefined:{index,bounds:line.nodes[index].bounds});
     }
     const lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
     for(let i=0;i<vertices.length;i+=stride) for(let j=0;j<3;j++) {
@@ -27,83 +81,112 @@ export function assembly(model,materials) {
     for(const [name,target] of Object.entries(model.targets)) {
         targets[name]={...target,center:target.center.map((v,i)=>(v-center[i])*unit)};
     }
-    return {data:new Float32Array(vertices),solidCount:vertices.length/stride,
-        scale:[1,1,1],size:spans.map(v=>v*unit),parts,targets,azimuth:model.azimuth};
+    // Preserve the shadow map and close-up frame in hardware coordinates.
+    // Add the endpoints only after measuring the hardware itself.
+    const hardwareCount=vertices.length/stride;
+    const scale=[unit,unit,unit],origin=center.map((v,i)=>v-line.source[i]);
+    const labels=line.nodes.map(n=>n.center.map((v,i)=>(v-origin[i])*unit));
+    const {screen,nodes}=line;
+    const first=nodes[0],last=nodes[screen];
+    const factor=unit*last.center[1]/15000;
+    const mark=k=>parts.push({name:nodes[k].name,start:vertices.length/stride});
+    mark(0);
+    source(vertices,labels[0],factor);
+    targets[first.name]={center:labels[0],axes:first.axes,beam:globalAxes[1]};
+    mark(screen);
+    const half=i=>maps[4*screen+i]+Math.abs(maps[4*(maxMaps+screen)+i]);
+    const w=last.width/2||Math.max(half(0),half(1)),h=last.height/2||w;
+    hardware(vertices,materials,scale).detector({...last,center:last.center.map((v,i)=>v-origin[i])},w,h,screen);
+    targets[last.name]={center:labels[screen],axes:last.axes};
+    // The export cannot resolve an auto-positioned screen until the pilot.
+    for(const k of last.inputs) {
+        const upstream=nodes[k];
+        targets[upstream.name].beam=last.center.map((v,i)=>v-upstream.center[i]);
+    }
+    const solidCount=vertices.length/stride;
+    sections(vertices,maps,line,scale,origin);
+    const extents=nodes.map((n,k)=>{
+        if(!k) return [370,520,370].map(v=>v*factor);
+        if(k===screen) return [w,0,h].map(v=>v*unit);
+        const [l,r,b,t]=n.bounds,x=Math.max(-l,r),y=Math.max(-b,t);
+        const axis=n.axes[n.kind==='mirror'?1:2];
+        return n.axes[0].map((v,i)=>unit*(Math.abs(v)*x+Math.abs(axis[i])*y));
+    });
+    const mid=labels[0].map((v,i)=>(v+labels[screen][i])/2);
+    return {data:new Float32Array(vertices),solidCount,hardwareCount,mid,origin,labels,extents,
+        scale,size:spans.map(v=>v*unit),parts,targets,azimuth:model.azimuth};
 }
 
 // Optical faces, footprint UVs and rays share one display transform.
-export function geometry(p,maps,materials) {
-    const m=optics(p);
+export function geometry(p,maps,materials,line) {
     // Keep exaggeration fixed during pitch edits so deflection remains visible.
-    const [sx,sy,sz]=[990/p.halfX,6000/p.mirrorY,(p.slitY?90:3)*6000/p.mirrorY];
-    const end=(m[7]+m[12])*sy, high=m[13]*sz, slit=p.slitY*sy;
-    const labels=[[0,0,0],[0,slit,0],[0,6000,0],[0,end,high]];
+    const sy=6000/line.nodes.find(n=>n.kind==='mirror').center[1];
+    const sx=line.serial?48*sy:990/p.halfX,sz=(line.serial?55:p.slitY?90:3)*sy;
+    const scale=[sx,sy,sz];
+    const labels=line.nodes.map(n=>n.center.map((v,i)=>v*scale[i]));
     const data=[];
-    function quad(a,b,c,d,color,kind=-1,uv=[[0,0],[0,0],[0,0],[0,0]]) {
-        const pts=[a,b,c,d];
-        for (const i of [0,1,2,0,2,3]) data.push(...pts[i],...color,...uv[i],kind,0,0,0,0);
-    }
-    function shade(c,f) { return [c[0]*f,c[1]*f,c[2]*f,c[3]]; }
-    const steel=[.37,.49,.64,1], bright=[.64,.78,.91,1], dark=[.16,.23,.32,1];
-    const gold=[1,.63,.14,1];
     const grid=[[-14,-14],[14,-14],[14,14],[-14,14]];
-    quad(...grid.map(([x,y])=>[x*640,y*640,-950]),[0,0,0,1],-2,grid);
+    quad(data,...grid.map(([x,y])=>[x*640,y*640,-950]),[0,0,0,1],-2,grid);
 
     const parts=[];
     const mark=name=>parts.push({name,start:data.length/stride});
-    mark('Source');
-    // Concentric machined rings around the geometric source.
-    function ring(y0,y1,r0,r1,color) {
-        const pt=(i,r,y)=>[r*Math.cos(i*Math.PI/32),y,r*Math.sin(i*Math.PI/32)];
-        for(let i=0;i<64;i++) {
-            const f=y0===y1 ? 1 : .72+.26*Math.sin(i*Math.PI/32)+.13*Math.cos(i*Math.PI/16);
-            quad(pt(i,r0,y0),pt(i+1,r0,y0),pt(i+1,r1,y1),pt(i,r1,y1),shade(color,f));
-        }
-    }
-    ring(-510,-420,265,360,dark);
-    ring(-420,-70,360,360,steel);
-    ring(-70,0,360,320,bright);
-    ring(0,0,320,252,steel);
-    ring(1,1,252,220,gold);
-    ring(0,0,220,0,dark);
-    ring(2,2,110,0,[1,.92,.58,1]);
-    ring(-510,-510,265,0,dark);
-    ring(-512,-512,224,178,bright);
-    ring(-514,-514,152,120,gold);
-    ring(-516,-516,74,0,[1,.91,.65,1]);
-    for(const y of [-390,-302,-214,-126]) ring(y,y+35,367,367,dark);
-
-    hardware(data,materials,[sx,sy,sz]).beamline(p,m,maps,mark);
+    mark(line.nodes[0].name);
+    const mesh=hardware(data,materials,scale);
+    if(p.magnet) mesh.magnet(p.magnet);
+    else source(data,labels[0],1);
+    line.nodes.forEach((node,k)=>{
+        if(node.kind==='screen') node.half=Math.max(...[0,1].map(i=>
+            maps[4*k+i]+Math.abs(maps[4*(maxMaps+k)+i])));
+    });
+    mesh.beamline(p,line,mark);
     const solidCount=data.length/stride;
-    // Split along the centreline so the crossing transparent sheets can be
-    // drawn back to front. The inspector uses independent transverse scales.
-    for (const inspect of [false,true]) {
-        for (const k of [4,5]) for(const t0 of [0,.5]) {
-            const uv=[[0,t0],[1,t0],[1,t0+.5],[0,t0+.5]];
-            const points=uv.map(([u,t])=>{
-                const a=2*t-1;
-                if(inspect) return [k===4?a*1350:0,8000*u,k===5?a*1350:0];
-                return [k===4?a*maps[17]*sx:0,6000+1.25*u*(end-6000),
-                        1.25*u*high+(k===5?a*maps[21]*sz:0)];
-            });
-            quad(...points,[1,1,1,1],k,uv);
+    sections(data,maps,line,[sx,sy,sz],[0,0,0]);
+    const blade=p.aperture?.apertureBladeWidth??5;
+    const targets={},anchors=labels.slice();
+    const extents=line.nodes.map((n,k)=>{
+        if(n.kind==='skip') return [0,0,0];
+        const target={center:labels[k],axes:n.axes};
+        if(k!==line.screen) {
+            const next=line.nodes.slice(k+1).find(s=>s.kind!=='skip');
+            target.beam=next.center.map((v,j)=>v-n.center[j]);
+            if(next.gap) {
+                // The second crystal origin sits behind the first. Point
+                // the camera along the diffracted beam to its actual hit.
+                const axis=n.axes[1],c=Math.cos(n.bragg),s=Math.sin(n.bragg);
+                target.beam=axis.map((v,j)=>v*c+n.axes[2][j]*s);
+            }
         }
+        targets[n.name]=target;
+        if(!k) return [370,520,370];
+        if(n.kind==='mirror') {
+            const [l,r,b,t]=n.bounds,depth=n.thickness??p.thickness;
+            // Asymmetric crystals have their optical origin near one end.
+            // Anchor the label to the solid without moving the orbit target.
+            anchors[k]=scale.map((v,j)=>labels[k][j]+v*(n.axes[0][j]*(l+r)+
+                n.axes[1][j]*(b+t)-n.axes[2][j]*depth)/2);
+            return scale.map((v,j)=>v*(Math.abs(n.axes[0][j])*(r-l)+
+                Math.abs(n.axes[1][j])*(t-b)+Math.abs(n.axes[2][j])*depth)/2);
+        }
+        if(n.kind==='screen') {
+            const half=limits=>limits?Math.max(...limits.map(Math.abs)):n.half;
+            return [half(p.screenX)*sx,0,half(p.screenZ)*sz];
+        }
+        const margin=n.thickness?0:blade;
+        return [(n.bounds[1]+margin)*sx,sy,(n.bounds[3]+margin)*sz];
+    });
+    const dcm=line.nodes.findIndex(n=>n.bragg);
+    let channel;
+    if(dcm>=0) {
+        const lo=[Infinity,Infinity,Infinity],hi=lo.map(x=>-x);
+        for(let i=parts[dcm].start;i<parts[dcm+2].start;i++) for(let j=0;j<3;j++) {
+            lo[j]=Math.min(lo[j],data[i*stride+j]);
+            hi[j]=Math.max(hi[j],data[i*stride+j]);
+        }
+        channel={center:lo.map((v,j)=>(hi[j]+v)/2),half:lo.map((v,j)=>(hi[j]-v)/2),index:dcm,
+            slope:line.nodes[dcm].axes[1][2]/line.nodes[dcm].axes[1][1]};
     }
-    const screenHalf=limits=>limits?Math.max(...limits.map(Math.abs)):Math.max(maps[12],maps[13]);
-    const blade=p.aperture.apertureBladeWidth??5;
-    const extents=[[370,520,370],[(m[4]+blade)*sx,sy,(m[5]+blade)*sz],
-        [p.halfX*sx,p.halfY*sy,(p.halfY*m[8]+p.thickness)*sz],
-        [screenHalf(p.screenX)*sx,0,screenHalf(p.screenZ)*sz]];
-    // Centers use mesh coordinates. Orientations and beam directions must
-    // remain in physical space until the user-selected scales are applied.
-    const targets={Source:{center:labels[0],axes:globalAxes,beam:globalAxes[1]}};
-    if(p.slitY) targets.Slit={center:labels[1],axes:globalAxes,beam:globalAxes[1]};
-    const f=p.flip,s=m[8],c=m[9];
-    targets['Toroidal mirror']={center:labels[2],beam:[0,m[12],m[13]],
-        axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]]};
-    targets.Screen={center:labels[3],axes:globalAxes};
-    return {data:new Float32Array(data),scale:[sx,sy,sz],labels,solidCount,extents,parts,targets,
-        elevation:p.slitY ? .33 : p.flip*.53};
+    return {data:new Float32Array(data),scale,labels,anchors,solidCount,extents,parts,targets,channel,
+        elevation:p.slitY || line.serial ? .33 : p.flip*.53};
 }
 
 const causticTargets={Mirror:{center:[0,0,0]},Screen:{center:[0,6400,0]}};
@@ -111,10 +194,11 @@ export function targetsFor(scene,inspecting) {
     return inspecting?causticTargets:scene.targets;
 }
 
-function center(scene,inspecting,name) {
+function center(scene,inspecting,name,detail) {
     if(name) return targetsFor(scene,inspecting)[name].center;
     if(inspecting) return [0,4000,0];
-    return scene.size?[0,0,0]:scene.labels[3].map(v=>v/2);
+    if(detail && scene.channel) return scene.channel.center;
+    return scene.size?(detail?[0,0,0]:scene.mid):scene.labels.at(-1).map(v=>v/2);
 }
 
 export function centerView(view,name,mode='center') {
@@ -152,9 +236,9 @@ function corners(origin,half,visit) {
 
 // Store the bounds in the starting camera frame only on scene load or Fit.
 // Rotation never refits the model, including when it turns end-on.
-function frame(scene,factors,inspecting,az,el,width,height) {
-    const pivot=center(scene,inspecting);
-    const gain=inspecting||scene.size?[1,1,1]:factors;
+function frame(scene,factors,inspecting,az,el,width,height,detail=false) {
+    const pivot=center(scene,inspecting,null,detail);
+    const gain=inspecting?[1,1,1]:factors;
     const a=Math.sin(az),b=Math.cos(az),c=Math.sin(el),d=Math.cos(el);
     const bounds=[];
     function include(pt) {
@@ -162,30 +246,39 @@ function frame(scene,factors,inspecting,az,el,width,height) {
         const forward=b*x+a*y;
         bounds.push([Math.abs(b*y-a*x),Math.abs(d*z-c*forward),d*forward+c*z]);
     }
-    if(scene.size) corners(pivot,scene.size.map(v=>v/2),include);
-    else if(inspecting) {
+    if(scene.size && !inspecting) corners([0,0,0],scene.size.map(v=>v/2),include);
+    if(inspecting) {
         corners(pivot,[1350,4000,0],include);
         corners(pivot,[0,4000,1350],include);
-    } else {
+    } else if(detail && scene.channel) {
+        corners(pivot,scene.channel.half,include);
+    } else if(!detail) {
         scene.labels.forEach((pt,i)=>{
-            if(pt && (i!==1 || pt[1])) corners(pt,scene.extents?.[i]||[0,0,0],include);
+            if(pt && (scene.size || i!==1 || pt[1])) corners(scene.anchors?.[i]??pt,scene.extents?.[i]||[0,0,0],include);
         });
     }
-    return {az,el,width,height,bounds,zoom:1,dx:0,dy:0,target:'',reference:'',mode:'global'};
+    return {az,el,width,height,bounds,detail,zoom:1,dx:0,dy:0,target:'',reference:'',mode:'global'};
 }
 
-export function home(scene,factors,inspecting) {
-    if(scene.size) {
+export function home(scene,factors,inspecting,detail=false) {
+    if(scene.channel && !inspecting) {
+        if(!detail) return frame(scene,factors,false,-.48,.29,0,0);
+        // Look along the gap so neither face obscures the short reflected path.
+        const az=.13,el=Math.atan(Math.sin(az)*scene.channel.slope);
+        return frame(scene,factors,false,az,el,0,0,true);
+    }
+    if(scene.size && !inspecting) {
+        if(!detail) return frame(scene,factors,false,.45,.33,0,0);
         const [x,y,z]=scene.size;
         // A low angle exposes the supports under the moving platform.
         const az=y>2*x ? -.61 : -.38,el=y>2*x ? .32 : .17;
         const c=Math.cos(az),s=-Math.sin(az);
         return frame(scene,factors,inspecting,az,el,(x*s+y*c)*1.12,
-            ((x*c+y*s)*Math.sin(el)+z*Math.cos(el))*1.12);
+            ((x*c+y*s)*Math.sin(el)+z*Math.cos(el))*1.12,true);
     }
     const az=inspecting ? -.75 : -.61, el=inspecting ? .49 : (scene.elevation??.33);
     const [kx,ky,kz]=factors;
-    const [,end,z]=scene.labels[3];
+    const [,end,z]=scene.labels.at(-1);
     const a=Math.abs(Math.sin(az)),b=Math.cos(az),c=Math.abs(Math.sin(el)),d=Math.cos(el);
     const width=inspecting ? b*8000+2050 : b*ky*(end+850)+a*kx*2050;
     const height=inspecting ? a*c*8000+2800 :
@@ -205,12 +298,13 @@ export function orbit(view,dx,dy,height) {
 export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
     const {az,el,dx,dy,zoom,width,height}=view;
     const a=Math.sin(az),b=Math.cos(az),c=Math.sin(el),d=Math.cos(el);
-    const pivot=center(scene,inspecting,view.target);
-    const [kx,ky,kz]=inspecting||scene.size?[1,1,1]:factors;
+    const pivot=center(scene,inspecting,view.target,view.detail);
+    const [kx,ky,kz]=inspecting?[1,1,1]:factors;
     // Glow's 60 degree vertical field of view. Fit the nearer corners too,
     // and use the same magnification at the pivot in either projection.
     const focal=.5*h/Math.tan(Math.PI/6);
-    const fitX=focal/Math.max(1,(w-50)/2),fitY=focal/Math.max(1,(h-96)/2);
+    const margin=scene.channel && view.detail ? 152 : 96;
+    const fitX=focal/Math.max(1,(w-50)/2),fitY=focal/Math.max(1,(h-margin)/2);
     let distance=Math.max(width*fitX,height*fitY)/2;
     for(const [x,y,z] of view.bounds)
         distance=Math.max(distance,z+Math.max(x*fitX,y*fitY),1.2*Math.hypot(x,y,z));
@@ -246,7 +340,7 @@ export function camera(scene,view,w,h,inspecting,factors,perspective=true) {
     // WebGPU depth is [0,w]. Perspective uses an infinite far plane.
     const near=.05;
     const depth=perspective?row(b*d,a*d,c,-inv,1-near):
-        row(b*d,a*d,c,-1/(60000*Math.max(kx,ky,kz)),.5);
+        row(b*d,a*d,c,-1/(Math.max(60000*Math.max(kx,ky,kz),4*distance)),.5);
     function project(pt) {
         const q=dot(clipW,pt)+clipW[3];
         if(q<near)return null;

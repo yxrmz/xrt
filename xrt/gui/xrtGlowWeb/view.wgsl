@@ -9,37 +9,57 @@ struct View {
     light: f32,
     whitePlots: f32,
     localToWorld: mat3x3f,
-    gridOrigin: vec3f,
+    gridOrigin: vec3f, elementCount: f32,
+    origin: vec4f,
 }
 struct Material {
     ambient: vec4f, diffuse: vec4f, specular: vec4f, // shininess in specular.w
 }
-struct Path {
-    initial: vec4f, mirror: vec4f, image: vec2f, angles: vec2f,
+// Centers and axes are expressed in the source frame. W components store
+// the kind, two upstream step indices and the round-aperture flag.
+struct Element {
+    center:vec4f, x:vec4f, y:vec4f, z:vec4f,
+    bounds:vec4f, outer:vec4f, curve:vec4f,
+}
+struct Optics {
+    widths:vec4f, profile:vec4f,
+    info:vec4f, // element count, reference mirror, terminal screen, horizontal steering
+    start:vec4f, // caustic origin
+    nodes:array<Element,MAX_ELEMENTS>,
+}
+struct Hit {
+    angles:vec4f, // launch angles and last reflection index
+    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
+    power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
 }
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> stats: array<f32>;
-@group(0) @binding(2) var<uniform> maps: array<vec4f,6>;
+@group(0) @binding(2) var<uniform> maps: array<vec4f,2*MAX_MAPS>;
 @group(0) @binding(3) var<uniform> view: View;
-@group(0) @binding(4) var<storage,read> paths: array<Path>;
-@group(0) @binding(5) var<uniform> model: array<vec4f,4>;
+@group(0) @binding(4) var<storage,read> paths: array<Hit>;
+@group(0) @binding(5) var<uniform> model: Optics;
 @group(0) @binding(6) var<uniform> style: vec2u;
 @group(0) @binding(7) var<storage,read> rayColors: array<vec4f>;
 @group(0) @binding(8) var<storage,read> materials: array<Material>;
 @group(0) @binding(9) var shadowMap: texture_depth_2d;
 @group(0) @binding(10) var shadowSampler: sampler_comparison;
 
+fn texel(i:i32) -> vec4f {
+    return textureLoad(atlas,vec2i(i%512,i/512),0);
+}
+
 fn sampleMap(k: u32, uv: vec2f) -> vec4f {
     if any(uv<vec2f(0)) || any(uv>vec2f(1)) || stats[k]<=0.0 { return vec4f(0); }
     let size = maps[k].zw;
     let pos = clamp(uv*size-0.5,vec2f(0),size-1.001);
-    let a = vec2i(pos)+vec2i(0,512*i32(k));
-    let f = fract(pos);
-    let lo = mix(textureLoad(atlas,a,0),textureLoad(atlas,a+vec2i(1,0),0),f.x);
-    let hi = mix(textureLoad(atlas,a+vec2i(0,1),0),textureLoad(atlas,a+vec2i(1),0),f.x);
+    let width=i32(size.x);
+    let a=i32(k)*65536+i32(pos.y)*width+i32(pos.x);
+    let f=fract(pos);
+    let lo=mix(texel(a),texel(a+1),f.x);
+    let hi=mix(texel(a+width),texel(a+width+1),f.x);
     let sum=mix(lo,hi,f.y);
     let t=clamp(sum.w/stats[k],0.0,1.0);
-    let value=select(sqrt(t),log(1.0+1000.0*t)/log(1001.0),k>=4u);
+    let value=select(sqrt(t),log(1.0+1000.0*t)/log(1001.0),k>=u32(view.elementCount));
     return vec4f(sum.rgb/max(sum.w,1e-12),value);
 }
 
@@ -189,7 +209,7 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let lit=illuminate(v,contour);
     if v.kind>=0 {
         let k = u32(v.kind);
-        if k>=4u {
+        if k>=u32(view.elementCount) {
             let data = sampleMap(k,v.uv);
             let light=view.light!=0;
             let base = select(vec3f(0.12,0.28,0.4),vec3f(.54,.72,.85),light);
@@ -204,33 +224,26 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
             }
             return footprint(data,vec4f(base,.21));
         }
-        let uv = 0.5+0.5*v.uv/maps[k].xy;
+        let uv = 0.5+0.5*(v.uv-maps[MAX_MAPS+k].xy)/maps[k].xy;
         return footprint(sampleMap(k,uv),lit);
     }
     return lit;
 }
 
 @vertex fn rays(@builtin(vertex_index) index: u32, @builtin(instance_index) ray: u32) -> Vertex {
-    let h = paths[ray];
-    let slit = model[1];
-    let m = model[2];
-    let screen = model[3];
-    let flip = sign(screen.y);
-    let v = h.mirror.y;
-    let z = h.mirror.z;
-    let start = vec3f(h.initial.x,0,h.initial.y);
-    let aperture = vec3f(h.initial.z,slit.z,h.initial.w);
-    let mirror = vec3f(flip*h.mirror.x,slit.w+v*m.y-z*m.x,flip*(v*m.x+z*m.y));
-    let end = vec3f(h.image.x,slit.w+screen.x,screen.y+h.image.y);
-    var points = array(start,aperture,aperture,mirror,mirror,end);
-    let blocked = h.mirror.w<2.0;
-    var p = points[index];
-    if blocked && index>=2u { p=aperture; }
+    let k = index/2u+1u;
+    let endpoint = paths[ray].points[k];
+    let parent = u32(max(0.0,abs(endpoint.w)-1.0));
+    let j = select(parent,k,index%2u==1u && endpoint.w!=0.0);
+    let e = model.nodes[j];
+    let p = e.center.xyz+mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz)*paths[ray].points[j].xyz;
+    let blocked = endpoint.w<0.0;
     let amber = select(vec3f(1,.66,.17),vec3f(1,.39,.12),blocked);
     let col = rayColors[ray];
     let c = select(col.rgb,amber,style.x!=0u);
-    let a = select(col.a,1.0,style.y!=0u)*view.scale.w*select(1.0,0.4,blocked);
-    return Vertex(project(p*view.scale.xyz),vec4f(c,a),vec2f(0),-1,vec3f(0),0,p);
+    let incoming=sqrt(paths[ray].power[parent]);
+    let a = incoming*select(col.a,1.0,style.y!=0u)*view.scale.w*select(1.0,0.4,blocked);
+    return Vertex(project((p-view.origin.xyz)*view.scale.xyz),vec4f(c,a),vec2f(0),-1,vec3f(0),0,p);
 }
 @fragment fn glow(v: Vertex) -> @location(0) vec4f {
     return v.color;

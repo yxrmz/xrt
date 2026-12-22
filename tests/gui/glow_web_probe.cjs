@@ -174,7 +174,10 @@ async function run(browser) {
     assert.equal(await page.textContent('#total'),total);
     assert.ok((await page.locator('#plots').screenshot()).equals(plots));
 
-    assert.equal(await page.inputValue('#colorAxis'),'xp');
+    assert.equal(await page.inputValue('#colorAxis'),'energy');
+    await page.selectOption('#colorAxis','xp');
+    await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('mrad'));
+    assert.equal(await page.textContent('#total'),total);
     assert.equal(await page.getAttribute('[data-palette=xrt]','aria-pressed'),'true');
     const histogram=await page.locator('#histogram').boundingBox();
     await page.mouse.move(histogram.x+histogram.width*.5,histogram.y+20);
@@ -361,7 +364,8 @@ async function run(browser) {
     await page.click('#toggle');
 
     const samples=await page.evaluate(async()=>{
-        const {simulation,batch}=await import('./simulation.js');
+        const {simulation,batch,shader,target,bindings}=await import('./simulation.js');
+        const {pathFloats}=await import('./propagation.js');
         const scenes=await (await fetch('./scenes.json')).json();
         const device=await (await navigator.gpu.requestAdapter()).requestDevice();
         const sim=await simulation(device);
@@ -375,13 +379,13 @@ async function run(browser) {
             data.destroy();
             return values;
         }
-        async function screenMap(maps,channel=3) {
-            const [width,height]=maps.slice(14,16);
+        async function screenMap(maps,channel=3,k=sim.line.screen) {
+            const [width,height]=maps.slice(4*k+2,4*k+4);
             const copy=device.createBuffer({size:width*height*16,
                 usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
             const cmd=device.createCommandEncoder();
-            cmd.copyTextureToBuffer({texture:sim.texture,origin:[0,3*512,0]},
-                {buffer:copy,bytesPerRow:16*width},[width,height]);
+            cmd.copyTextureToBuffer({texture:sim.texture,origin:[0,k*128,0]},
+                {buffer:copy,bytesPerRow:16*512},[512,128]);
             device.queue.submit([cmd.finish()]);
             await copy.mapAsync(GPUMapMode.READ);
             const values=new Float32Array(copy.getMappedRange().slice(0));
@@ -394,8 +398,7 @@ async function run(browser) {
         // Exercise the actual scene shader with a known material. The green
         // channel is identical in the material and the beam, so a dark halo
         // from compositing against plot paper would change it.
-        const code=await (await fetch('./view.wgsl')).text();
-        const module=device.createShaderModule({code:code+`
+        const module=await shader(device,'view.wgsl',`
             @group(0) @binding(11) var<storage,read_write> samples: array<vec4f>;
             @compute @workgroup_size(1) fn testFootprint() {
                 let base=vec4f(.75,.5,.25,1);
@@ -404,7 +407,7 @@ async function run(browser) {
                 samples[1]=footprint(dim,base);
                 samples[2]=footprint(dim,vec4f(base.rgb,.2));
                 samples[3]=footprint(vec4f(dim.rgb,1),base);
-            }`});
+            }`);
         const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'testFootprint'}});
         const pixels=device.createBuffer({size:64,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
         const cmd=device.createCommandEncoder();
@@ -420,11 +423,12 @@ async function run(browser) {
         pixels.destroy();
         async function recolor(axis,selection) {
             sim.recolor(axis,selection);
+            if(!selection) check(!sim.remaining,'Full axis replayed rays for '+axis);
             while(sim.remaining)await sim.advance(2*batch);
             return sim.resolve('raw');
         }
-        for(const config of scenes) {
-            const maps=await sim.reset(config);
+        for(const config of scenes.filter(s=>!s.steps)) {
+            const maps=await sim.reset(config,'xp');
             const a=await sim.resolve('adaptive');
             const initial=await read(sim.paths);
             await sim.advance(batch*3);
@@ -435,7 +439,7 @@ async function run(browser) {
             check(sum(raw.histogram)===raw.rays && raw.selected===raw.rays,'Missing angular samples');
             const pilotColors=await read(sim.rayColors);
             for(let i=0;i<1024;i++) {
-                const t=Math.min(1,Math.max(0,.5+initial[12*i+10]*1000/(6*config.divergence)));
+                const t=Math.min(1,Math.max(0,.5+initial[pathFloats*i]*1000/(2*sim.limits[1])));
                 for(let j=0;j<3;j++) {
                     const k=([5,3,1][j]+5.1*t)%6;
                     const expected=1-.85*Math.max(0,Math.min(k,4-k,1));
@@ -463,7 +467,7 @@ async function run(browser) {
             check(positive.accepted.every((n,k)=>n===0 && !raw.accepted[k] ||
                 n>0 && n<raw.accepted[k]),'Range did not reach all maps');
             const selectedColors=await read(sim.rayColors);
-            for(let i=0;i<1024;i++) check(selectedColors[4*i+3]===Number(initial[12*i+10]>=0),
+            for(let i=0;i<1024;i++) check(selectedColors[4*i+3]===Number(initial[pathFloats*i]>=0),
                 'Selected display paths disagree with histogram');
             // Pilot bounds can exclude later outliers in a footprint. The
             // axis histogram includes those rays in its outermost bins.
@@ -499,8 +503,178 @@ async function run(browser) {
                !b.accepted.every((n,k)=>n===raw.accepted[k]) || b.sigmas[3]>=a.sigmas[3] ||
                !(raw.peaks[3]>=b.peaks[3]) || !(b.peaks[4]>0 && b.peaks[5]>0))
                 throw Error('Unexpected histogram statistics for '+config.name);
-            rows.push([config.name,Array.from(maps),Array.from(initial.slice(0,12*256))]);
+            rows.push([config.name,Array.from(maps.slice(0,24)),pathFloats,Array.from(initial.slice(0,pathFloats*256))]);
         }
+        const bio=scenes.find(s=>s.name==='BioXAS_Main.xml');
+        const ranges=await sim.reset(bio);
+        check(sim.limits[0]===7998 && sim.limits[1]===8002,'Default color axis is not energy');
+        // Compare identical inputs against desktop xrt, independent of the
+        // Monte Carlo emission and alignment. Scan both mirror critical edges
+        // and the narrow energy passband of the symmetric crystal.
+        async function scanOptics() {
+            const radiation=await (await fetch('./radiation.wgsl')).text();
+            const module=await shader(device,'trace.wgsl',radiation+`
+                @group(0) @binding(13) var<storage,read_write> scan:array<vec4f>;
+                @compute @workgroup_size(128)
+                fn checkOptics(@builtin(global_invocation_id) id:vec3u) {
+                    let e=7998.+f32(id.x)/32.;
+                    let sine=array<f32,4>(1.,.0001*f32(id.x+1u),sin(.41544722),.00005*f32(id.x+1u));
+                    let step=array<u32,4>(2,4,6,11);
+                    for(var j=0u;j<4u;j++) {
+                        let f=amplitudes(model.nodes[step[j]],e-model.start.w,sine[j]);
+                        scan[128u*j+id.x]=vec4f(e,sine[j],dot(f.xy,f.xy),dot(f.zw,f.zw));
+                    }
+                }`);
+            const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'checkOptics'}});
+            const out=device.createBuffer({size:4*128*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+            const cmd=device.createCommandEncoder();
+            const pass=cmd.beginComputePass();
+            pass.setPipeline(pipe);
+            pass.setBindGroup(0,bindings(device,pipe,[sim.model,...Array(12),out,null,sim.optical]));
+            pass.dispatchWorkgroups(1);
+            pass.end();
+            device.queue.submit([cmd.finish()]);
+            const data=Array.from(await read(out));
+            out.destroy();
+            return data;
+        }
+        const coefficients=await scanOptics();
+        const source=await read(sim.paths);
+        const front=await sim.resolve('raw');
+        const close=(x,y,tolerance)=>Math.abs(x-y)<tolerance;
+        check(front.accepted[0]===batch && close(front.accepted[1]/batch,.675,.02) &&
+            close(front.accepted[2]/batch,.25,.015) && close(front.accepted[3]/batch,.13,.015) &&
+            close(front.accepted[6]/batch,.123,.015),'BioXAS front end transmission');
+        for(const [k,sigma] of [[0,.000605],[1,.000129],[3,1.155],[4,.406],[5,475],[6,.0107]]) {
+            const a=source.filter((_,i)=>i%pathFloats===k);
+            const mean=sum(a)/batch;
+            const rms=Math.sqrt(sum(a.map(x=>(x-mean)**2))/batch);
+            check(close(rms/sigma,1,.05),'Wiggler RMS '+k+' = '+rms);
+        }
+        const {nodes,screen}=sim.line;
+        check(screen===14 && nodes[screen].name==='Sample','Incomplete beamline');
+        const c1=nodes[6],c2=nodes[7];
+        const gap=c1.axes[2].reduce((sum,v,j)=>sum+v*(c2.center[j]-c1.center[j]),0);
+        check(close(gap,6.5023,1e-6) && close(Math.asin(c1.axes[1][2]),.420685,.00001),
+            'Wrong Bragg alignment or channel offset');
+        for(const [i,z] of [[6,56.167],[8,71.733],[9,76.446],[12,77.61],[14,77.636]])
+            check(close(nodes[i].center[2],z,.05),'Incorrect automatic height at '+nodes[i].name);
+        for(let k=6;k<=screen+2;k++) {
+            const hits=front.accepted[k];
+            check(hits>0 && close(sum(await screenMap(ranges,3,k)),front.quality[k].power,.02),
+                'Wrong weighted map at '+k);
+        }
+        check(close(front.accepted[screen]/batch,.118,.012),'Sample transmission');
+        const power=front.quality.map(m=>m.power);
+        check(close(power[2]/front.accepted[2],.92598,.0001),'Diamond absorption');
+        check(close(power[4]/power[3],.9315,.001),'Rh coating');
+        check(close(power[6]/power[5],.143,.03) && close(power[7]/power[5],.105,.02),
+            'Si(220) two-bounce reflectivity');
+        check(power[12]<power[11] && power[11]<power[10],'Carbon reflectivity');
+        check(front.quality[screen].effective<.2*front.accepted[screen] &&
+            close(sum(front.transmitted),power[screen],.01),'Sample effective count or spectrum');
+        const sampleX=[],sampleZ=[];
+        for(let i=0;i<batch;i++) {
+            const offset=k=>pathFloats*i+4*(k+1);
+            if(source[offset(screen)+3]===0) continue;
+            for(let k=6;k<=screen;k++)
+                check(source[offset(k)+3]===k,'Broken path to '+nodes[k].name);
+            sampleX.push(source[offset(screen)]);
+            sampleZ.push(source[offset(screen)+2]);
+        }
+        const rms=a=>Math.sqrt(sum(a.map(x=>x*x))/a.length-(sum(a)/a.length)**2);
+        check(close(rms(sampleX),1.134,.05) && close(rms(sampleZ),.138,.008),'Sample size');
+        await sim.advance(batch);
+        const band=await recolor('energy',[7998,8000]);
+        check(close(band.selected/band.samples,.5,.02),'Wiggler energy selection');
+        check((await read(sim.paths)).every((v,i)=>v===source[i]),'Wiggler replay changed pilot');
+        check(band.quality[screen].visiblePower>0 &&
+            band.quality[screen].visiblePower<band.quality[screen].power &&
+            close(sum(band.transmitted),band.quality[screen].power,.01),'Weighted band replay');
+        await sim.reset({...bio,materials:false});
+        const ideal=await sim.resolve('raw');
+        check(ideal.accepted[screen]===front.accepted[screen] &&
+            ideal.quality[screen].power===ideal.accepted[screen] && !sum(ideal.transmitted),
+            'Material switch changed the beam path or retained old weights');
+        await sim.reset({...bio,strength:20});
+        const weaker=await read(sim.paths);
+        check(weaker.some((v,i)=>i%pathFloats===1 && v!==source[i]),'Stale K distribution');
+        await sim.reset(bio);
+        check((await read(sim.paths)).every((v,i)=>v===source[i]),'Non-reproducible wiggler');
+        // The narrow aperture may have zero hits in the retained pilot.
+        // Extra range probes must never enter intensity or display statistics.
+        const tight=await sim.reset({...bio,materials:false,jj:[5,5]});
+        const firstPass=await sim.resolve('adaptive');
+        const jj=screen-1;
+        check(firstPass.accepted[0]===batch && firstPass.accepted[jj]===firstPass.accepted[screen] &&
+            firstPass.accepted[jj]<3 && tight[screen*4]>.001,'Sparse aperture range survey');
+        const retained=await read(sim.paths);
+        let frozen=firstPass;
+        for(let i=0;i<12 && !frozen.quality[0].stop;i++) {
+            await sim.advance(4*batch);
+            frozen=await sim.resolve('adaptive');
+        }
+        const cutoff=frozen.quality[0].stop;
+        check(cutoff && cutoff===frozen.rays && frozen.quality[0].stable>=2 &&
+            !frozen.quality[jj].stop && !frozen.quality[screen].stop,'Premature or missing freeze');
+        const sourcePixels=await screenMap(tight,3,0);
+        const sourceCounts=(await read(sim.counts)).slice(0,65536);
+        for(let i=0;i<16;i++) {
+            await sim.advance(16*batch);
+            await sim.resolve('adaptive');
+        }
+        const later=await sim.resolve('adaptive');
+        check(later.changed.length===0 && later.launches[0]===cutoff &&
+            later.accepted[0]===frozen.accepted[0] && later.peaks[0]===frozen.peaks[0] &&
+            later.sigmas[0]===frozen.sigmas[0] && later.launches[screen]===sim.rays &&
+            later.accepted[jj]>firstPass.accepted[jj] && later.accepted[screen]>0 &&
+            later.quality.slice(0,jj).every(m=>m.stop) && !sim.done,'Independent map refinement');
+        check((await screenMap(tight,3,0)).every((v,i)=>v===sourcePixels[i]) &&
+            (await read(sim.counts)).slice(0,65536).every((v,i)=>v===sourceCounts[i]),
+            'Frozen texture or original counts changed');
+        check((await read(sim.paths)).every((v,i)=>v===retained[i]),'Refinement changed display rays');
+        const frozenRed=await screenMap(tight,0,0);
+        sim.recolor('sx');
+        check(!sim.remaining,'Screen reference required propagation');
+        const rare=await sim.resolve('adaptive');
+        check(rare.accepted[0]<later.accepted[0] && rare.sigmas[0]===4,
+            'Adaptive width used a stale axis population');
+        sim.recolor('energy');
+        const restored=await sim.resolve('adaptive');
+        check(restored.sigmas[0]===frozen.sigmas[0] &&
+            (await screenMap(tight,0,0)).every((v,i)=>v===frozenRed[i]),
+            'Round trip changed frozen pixels');
+        sim.recolor('xp');
+        check(!sim.remaining,'Switching a frozen map required propagation');
+        const cached=await sim.resolve('raw');
+        check(cached.accepted.every((v,i)=>v===later.accepted[i]),'Cached angular counts');
+        // A selected interval still needs replay. Dispatches cross the frozen prefix.
+        sim.recolor('energy',[7998,8000]);
+        check(sim.remaining>0,'Band skipped the ray filter');
+        while(sim.remaining) await sim.advance(16*batch);
+        const bandResult=await sim.resolve('raw');
+        check(close(bandResult.accepted[0]/cutoff,.5,.01) &&
+            close(bandResult.selected/sim.rays,.5,.01),'Band ignored frozen map cutoff');
+        sim.recolor('energy');
+        check(!sim.remaining,'Clearing selection retraced the beamline');
+        const replay=await sim.resolve('raw');
+        check(sum(replay.histogram)===sim.rays && replay.accepted.every((n,i)=>n===later.accepted[i]) &&
+            replay.quality[0].stop===cutoff,'Recoloring exceeded the map cutoff');
+        const unfiltered=await sim.resolve('raw',0,true);
+        check(unfiltered.accepted.every((v,i)=>v===replay.accepted[i]),'Frozen intensity changed');
+        // Reaching a launch limit alone cannot certify a sparse map.
+        for(let i=0;i<16 && !sim.done;i++) {
+            await sim.advance(64*batch);
+            await sim.resolve('adaptive');
+        }
+        check(!sim.converged && sim.canExtend && sim.rays===target,'Sparse run marked converged');
+        sim.extend();
+        await sim.advance(4*batch);
+        const extra=await sim.resolve('adaptive');
+        check(extra.rays===target+4*batch && extra.launches[screen]===extra.rays &&
+            extra.launches[0]===cutoff && extra.accepted[0]===frozen.accepted[0],
+            'Extending a sparse run restarted frozen maps');
+
         const lines={...scenes[0],energies:[9000,9000.0001,9000.0002],energyWeights:[1,2,1]};
         await sim.reset(lines,'energy');
         const discrete=await sim.resolve('raw');
@@ -511,20 +685,72 @@ async function run(browser) {
         await sim.reset({...scenes[0],distE:'normal',energies:[9000,2]},'energy');
         const gaussian=await recolor('energy',[8998,9002]);
         check(Math.abs(gaussian.selected/batch-.6827)<.02,'Incorrect Gaussian energy spread');
+        // Reference geometric acceptance and spot widths from desktop raycing.
+        // Compare RMS about the centroid because the viewer uses pilot auto-Z.
+        const reference={
+            '06_kb_platform.xml':[1,.0112,.0335],
+            '07_round_tripod.xml':[.348,1.067,.276],
+            'dcm_stages.xml':[.109,.62,.574],
+            'tripod_mirror.xml':[.413]
+        };
+        const {models}=await (await fetch('./assemblies.json')).json();
+        for(const m of models) {
+            const maps=await sim.reset(m);
+            const {count,screen}=sim.line;
+            const paths=await read(sim.paths);
+            const pilot=await sim.resolve('raw');
+            const hits=[];
+            for(let i=0;i<batch;i++) {
+                const offset=i*pathFloats+4*(screen+1);
+                if(paths[offset+3]>0) hits.push(offset);
+            }
+            const [rate,x,z]=reference[m.name];
+            check(paths.every(Number.isFinite) && maps.every(Number.isFinite),m.name+' invalid coordinates');
+            check(pilot.accepted[0]===batch && hits.length===pilot.accepted[screen] &&
+                Math.abs(hits.length/batch-rate)<.02,m.name+' transmission');
+            for(const [axis,sigma] of [[0,x],[2,z]]) if(sigma) {
+                const mean=sum(hits.map(i=>paths[i+axis]))/hits.length;
+                const rms=Math.sqrt(sum(hits.map(i=>(paths[i+axis]-mean)**2))/hits.length);
+                check(Math.abs(rms/sigma-1)<.10,m.name+' axis '+axis+' RMS '+rms);
+            }
+            check(close(sum(await screenMap(maps)),pilot.quality[screen].power,.02),m.name+' detector texture');
+            check(pilot.peaks[count]>0 && pilot.peaks[count+1]>0,m.name+' empty section');
+            await sim.advance(batch);
+            const refined=await sim.resolve('adaptive');
+            check(refined.accepted[screen]>pilot.accepted[screen],m.name+' did not refine');
+            const detected=await recolor('sx');
+            check(detected.accepted[screen]===refined.accepted[screen] &&
+                detected.selected>=detected.accepted[screen],m.name+' detector replay');
+            check((await read(sim.paths)).every((v,i)=>v===paths[i]),m.name+' changed pilot paths');
+        }
+        const twin=models.find(m=>m.name==='tripod_mirror.xml');
+        twin.widths[2]=.004;
+        await sim.reset({...twin,angleX:4});
+        const {accepted}=await sim.resolve('raw');
+        check(accepted[4]>1000 && accepted[6]>1000 && accepted[7]===accepted[4]+accepted[6],
+            'Two disjoint inputs must both reach the screen exactly once');
+        const joined=await read(sim.paths);
+        for(let i=0;i<batch;i++) {
+            const w=k=>joined[pathFloats*i+4*(k+1)+3];
+            check(w(7)===(w(6)>0?7:w(4)>0?5:0),'Invalid detector ray segment');
+        }
         device.destroy();
-        return rows;
+        return {rows,coefficients};
     });
-    // Static mounts must be inspectable from every side, independent of the
+    // Mounted beamlines must be inspectable from every side, independent of the
     // previous beamline's caustic view, anisotropic scale and pause state.
     await page.click('#inspect');
     await page.waitForSelector('#sectionLabels .label');
     const names=await page.evaluate(async()=>{
         const {assembly,camera,centerView,home}=await import('./scene.js');
         const {stride}=await import('./optics.js');
+        const {compileLine,maxMaps}=await import('./propagation.js');
         const {models,materials}=await (await fetch('./assemblies.json')).json();
         const ids=Object.fromEntries(Object.keys(materials).map((name,i)=>[name,i+1]));
         for(const model of models) {
-            const scene=assembly(model,ids),{data,solidCount}=scene;
+            const line=compileLine(model);
+            const scene=assembly(model,ids,line,new Float32Array(8*maxMaps).fill(1));
+            const {data,solidCount,hardwareCount}=scene;
             const view=home(scene,[1,1,1],false);
             for(const [name,item] of Object.entries(scene.targets)) {
                 centerView(view,name,item.axes?'local':'center');
@@ -534,38 +760,108 @@ async function run(browser) {
             }
             if(!data.every(Number.isFinite) || solidCount%3 || !solidCount)
                 throw Error('Invalid assembly mesh '+model.name);
-            for(let i=0;i<data.length;i+=stride) {
+            for(const [k,n] of line.nodes.entries()) if(n.kind==='mirror'||n.kind==='screen')
+                if(!data.some((v,i)=>i%stride===9 && v===k)) throw Error('Missing footprint '+n.name);
+            for(let i=0;i<hardwareCount*stride;i+=stride) {
                 if(Math.abs(Math.hypot(data[i+10],data[i+11],data[i+12])-1)>1e-5 ||
                     data[i+13]<1 || data[i+13]>Object.keys(ids).length)
                     throw Error('Invalid surface normal or material '+model.name);
             }
         }
-        return models.map(m=>[m.name,m.stages]);
+        return models.map(m=>[m.name,m.steps.length]);
     });
-    for(const [name,stages] of names) {
+    // Exclude the native scale sliders. Their focus effects can animate
+    // across frames after the inspector has just hidden and restored them.
+    async function scenePixels() {
+        const clip=await page.locator('#world').boundingBox();
+        clip.height-=55;
+        return page.screenshot({clip});
+    }
+    for(const [name,count] of names) {
         await page.selectOption('#scene',name);
-        await page.waitForFunction(n=>document.querySelector('#total').textContent===n+' stages',stages);
-        assert.equal(await page.textContent('#status'),'Static model');
+        await page.waitForFunction(n=>document.querySelectorAll('article:not([hidden])').length===n &&
+            document.querySelector('#status').textContent==='Refining',count);
+        await page.click('#toggle');
+        await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
+        const total=await page.textContent('#total');
         assert.equal(await page.inputValue('#projection'),'perspective');
-        assert.ok(!await page.isVisible('#footprints') && !await page.isVisible('#inspect'));
+        assert.ok(await page.isVisible('#footprints') && await page.isVisible('#inspect'));
+        if(name==='tripod_mirror.xml') {
+            const detector=page.locator('.detector .plot');
+            const position=await detector.boundingBox();
+            await page.click('#nextPlot');
+            await page.waitForFunction(()=>{
+                const bar=document.querySelector('#plots');
+                return Math.abs(bar.scrollLeft-parseFloat(bar.style.getPropertyValue('--step')))<=.5;
+            });
+            assert.equal((await detector.boundingBox()).x,position.x);
+            // Click at the pinned location. Locator.click scrolls even a
+            // fully visible sticky element to its unpinned layout position.
+            await page.mouse.click(position.x+position.width/2,position.y+position.height/2);
+            assert.ok((await detector.boundingBox()).width>2*position.width);
+            await page.keyboard.press('Escape');
+            await page.click('#prevPlot');
+            await page.waitForFunction(()=>document.querySelector('#plots').scrollLeft<1);
+        }
+        await page.click('#hardware');
+        await page.click('#inspect');
+        await page.waitForSelector('#sectionLabels .label');
+        await page.click('#inspect');
+        assert.equal(await page.textContent('#total'),total);
         await page.mouse.move(400,360);
         await frame();
-        const original=await page.locator('#world').screenshot();
+        const original=await scenePixels();
         await page.selectOption('#projection','orthographic');
         await frame();
-        assert.ok(!(await page.locator('#world').screenshot()).equals(original));
+        assert.ok(!(await scenePixels()).equals(original));
         await page.selectOption('#projection','perspective');
         await page.mouse.move(400,360);
         await page.mouse.down();
         await page.mouse.move(525,320);
         await page.mouse.up();
         await frame();
-        assert.ok(!(await page.locator('#world').screenshot()).equals(original),name+' did not rotate');
+        assert.ok(!(await scenePixels()).equals(original),name+' did not rotate');
         await page.click('#fit');
         await page.mouse.move(400,360);
         await frame();
-        assert.ok((await page.locator('#world').screenshot()).equals(original),name+' did not reset');
+        assert.ok((await scenePixels()).equals(original),name+' did not reset');
     }
+    await page.selectOption('#colorAxis','energy');
+    await page.selectOption('#scene','BioXAS_Main.xml');
+    await page.waitForFunction(()=>document.querySelector('.detector strong')?.textContent==='Sample' &&
+        document.querySelector('#status').textContent==='Refining');
+    await page.click('#toggle');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
+    const countAtSample=await page.textContent('#total');
+    assert.equal(await page.locator('article:not([hidden])').count(),15);
+    assert.equal(await page.textContent('#hardware'),'View DCM');
+    await page.click('#hardware');
+    assert.equal(await page.inputValue('#scaleXValue'),await page.inputValue('#scaleYValue'));
+    assert.equal(await page.inputValue('#scaleYValue'),await page.inputValue('#scaleZValue'));
+    assert.ok(await page.locator('#plots').evaluate(bar=>bar.scrollLeft>0));
+    await page.waitForFunction(()=>{
+        const [first,second]=Array.from(document.querySelectorAll('#labels .label'))
+            .slice(6,8).map(el=>el.getBoundingClientRect());
+        return first.left>0 && second.left>first.right && second.bottom<first.top;
+    });
+    await page.click('#hardware');
+    assert.equal(await page.inputValue('#scaleYValue'),'1');
+    assert.equal(await page.textContent('#total'),countAtSample);
+    assert.ok(await page.isChecked('#materialMode') && await page.isVisible('#spectrumKey'));
+    assert.match(await page.textContent('#transmission'),/screen flux/);
+    await page.uncheck('#materialMode');
+    await page.waitForFunction(()=>document.querySelector('#transmission').textContent.includes('screen map'));
+    assert.ok(!await page.isVisible('#spectrumKey'));
+    await page.selectOption('#jjPreset','20');
+    await page.waitForFunction(()=>document.querySelector('article:nth-child(14) .meta span')
+        .textContent.includes('22 µm') && document.querySelector('#total').textContent==='16,384 rays');
+    assert.equal(await page.inputValue('#jjHeight'),'20');
+    await page.click('#toggle');
+    await page.waitForFunction(()=>document.querySelector('article:first-child').dataset.frozen==='true');
+    assert.equal(await page.getAttribute('.detector','data-frozen'),'false');
+    await page.selectOption('#jjPreset','');
+    assert.equal(await page.inputValue('#jjWidth'),'10000');
+    assert.equal(await page.inputValue('#jjHeight'),'400');
     await page.selectOption('#scene','glow_toroid.xml');
     await page.waitForFunction(()=>document.querySelector('#status').textContent==='Refining');
     assert.ok(await page.isVisible('#footprints') && await page.isVisible('#scales'));

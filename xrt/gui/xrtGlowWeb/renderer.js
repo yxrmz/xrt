@@ -68,13 +68,13 @@ function scaleControls(redraw) {
         defaults=[Math.round(x/y),1,Math.round(z/y)];
         reset.onclick();
     }
-    return {factors,initialize};
+    return {factors,initialize,setProportions,get values(){return values.slice();}};
 }
 
 export async function renderer(device,sim,presets) {
     const module=await shader(device,'view.wgsl');
     const format=navigator.gpu.getPreferredCanvasFormat();
-    const uniform=device.createBuffer({size:192,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    const uniform=device.createBuffer({size:208,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     const materials={},values=[];
     for(const [key,[ambient,diffuse,specular,shininess]] of Object.entries(presets)) {
         materials[key]=1+values.length/12;
@@ -138,10 +138,11 @@ export async function renderer(device,sim,presets) {
     const drawRays=document.querySelector('#rays');
     const caustic=document.querySelector('#caustic');
     const projection=document.querySelector('#projection');
+    const hardware=document.querySelector('#hardware');
     const inspect=document.querySelector('#inspect');
     const controls=document.querySelector('#viewport');
     const sectionLabels=document.querySelector('#sectionLabels');
-    let inspecting=false,sectionScale='',needsFit=true;
+    let inspecting=false,detail=false,sectionScale='',needsFit=true;
     const scales=scaleControls(redraw);
     const nav=navigation(canvas,()=>({scene,view,cam,inspecting}),redraw);
     function draw(includeMaps=false) {
@@ -159,11 +160,13 @@ export async function renderer(device,sim,presets) {
             projection.value==='perspective');
         const {theme,histograms}=document.documentElement.dataset;
         const light=theme==='light';
-        const opacity=caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
+        // At physical scale a whole mounted beam can land on one pixel.
+        const opacity=scene.size && !detail ? (light ? .005 : .004) :
+            caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
         device.queue.writeBuffer(uniform,0,new Float32Array([
             ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : opacity,
             ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white'),
-            0,0,...cam.axes.flatMap(axis=>[...axis,0]),...cam.gridOrigin,0
+            0,0,...cam.axes.flatMap(axis=>[...axis,0]),...cam.gridOrigin,scene.labels.length,...(scene.origin||[0,0,0]),0
         ]));
         const pass=cmd.beginRenderPass({
             colorAttachments:[{view:color.createView(),resolveTarget:contexts[0].getCurrentTexture().createView(),
@@ -173,7 +176,7 @@ export async function renderer(device,sim,presets) {
         mesh(pass);
         pass.setVertexBuffer(0,vertices);
         if(!inspecting) pass.draw(scene.solidCount);
-        if(!scene.size && (inspecting||caustic.checked)) {
+        if(inspecting||caustic.checked) {
             sections(pass);
             const start=scene.solidCount+(inspecting?24:0);
             const farX=cam.depth[0]<0 ? 0 : 1;
@@ -181,15 +184,11 @@ export async function renderer(device,sim,presets) {
             pass.draw(12,1,start+12);
             pass.draw(6,1,start+(1-farX)*6);
         }
-        if(!scene.size && drawRays.checked&&!inspecting) {
+        if(drawRays.checked&&!inspecting) {
             (light?lightRays:rays)(pass);
-            pass.draw(6,1024);
+            pass.draw(2*(scene.labels.length-1),1024);
         }
         pass.end();
-        if(scene.size) {
-            device.queue.submit([cmd.finish()]);
-            return;
-        }
         sectionLabels.hidden=!inspecting;
         document.querySelector('#labels').hidden=inspecting;
         document.querySelector('#scale').hidden=!inspecting;
@@ -205,19 +204,32 @@ export async function renderer(device,sim,presets) {
                 label.style.top=(y+(k===2?14:-14))+'px';
             });
         }
-        labels.forEach((label,i)=>{
-            const pos=cam.project(scene.labels[i]);
+        const placed=[];
+        if(!inspecting) scene.labelOrder.forEach(i=>{
+            const label=labels[i];
+            if(label.hidden) return;
+            const point=(scene.anchors??scene.labels)[i];
+            const pos=cam.project(point);
             label.style.visibility=pos?'':'hidden';
             if(!pos) return;
             const [x,y]=pos;
             label.style.left=x+'px';
-            const lift=cam.verticalExtent(scene.labels[i],scene.extents[i],y);
-            const below=i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
+            const lift=cam.verticalExtent(point,scene.extents[i],y);
+            const below=scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
+                i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
             label.classList.toggle('below',below);
-            label.style.top=(y+(below?1:-1)*(lift+22))+'px';
+            const top=y+(below?1:-1)*(lift+22);
+            label.style.top=top+'px';
+            if(scene.size || scene.labels.length>4) {
+                const half=label.offsetWidth/2,cy=top+(below?8:-8);
+                const clearance=scene.channel?42:24;
+                if(placed.some(([px,py,w])=>Math.abs(x-px)<half+w+12 && Math.abs(cy-py)<clearance))
+                    label.style.visibility='hidden';
+                else placed.push([x,cy,half]);
+            }
         });
         if(includeMaps) plots.forEach((el,k)=>{
-            if(!el.clientWidth) return;
+            if(!el.clientWidth || (includeMaps!==true && !includeMaps.includes(k))) return;
             resize(el);
             const pass=cmd.beginRenderPass({colorAttachments:[{
                 view:contexts[k+1].getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'
@@ -237,7 +249,7 @@ export async function renderer(device,sim,presets) {
     [canvas,...plots].forEach(el=>observer.observe(el));
     function fit() {
         if (!scene) return;
-        view=home(scene,scales.factors,inspecting);
+        view=home(scene,scales.factors,inspecting,detail);
         redraw();
     }
     let drag;
@@ -273,16 +285,63 @@ export async function renderer(device,sim,presets) {
         redraw();
     };
     drawRays.onchange=caustic.onchange=projection.onchange=redraw;
-    function update(p,maps) {
-        scene=p.parts?assembly(p,materials):geometry(p,maps,materials);
-        if(!p.parts) scales.initialize(p.name,scene.scale);
-        else if(inspecting) inspect.click();
+    let overview;
+    function detailLabel() {
+        hardware.textContent=detail?'Full beamline':scene.channel?'View DCM':'View assembly';
+    }
+    hardware.onclick=()=>{
+        detail=!detail;
+        detailLabel();
+        if(!scene.channel) return fit();
+        const strip=document.querySelector('#plots');
+        if(detail) {
+            overview={view,values:scales.values,scroll:strip.scrollLeft};
+            scales.setProportions(Array(3).fill(Math.max(...overview.values)));
+            const index=scene.channel.index;
+            const pitch=parseFloat(strip.style.getPropertyValue('--step'));
+            strip.scrollLeft=index*pitch;
+            fit();
+        } else {
+            scales.setProportions(overview.values);
+            view=overview.view;
+            strip.scrollLeft=overview.scroll;
+            overview=null;
+            redraw();
+        }
+    };
+    function update(p,maps,line) {
+        scene=p.parts?assembly(p,materials,line,maps):geometry(p,maps,materials,line);
+        if(needsFit && overview) {
+            scales.setProportions(overview.values);
+            overview=null;
+        }
+        scales.initialize(p.name,scene.scale);
+        hardware.hidden=!p.parts && !scene.channel;
         if(needsFit) {
+            if(inspecting) inspect.click();
+            detail=false;
+            detailLabel();
             view=home(scene,scales.factors,inspecting);
             otherView=home(scene,scales.factors,!inspecting);
             needsFit=false;
         }
-        if(!p.parts) sectionScale='X ±'+maps[17].toFixed(2)+' mm   ·   Z ±'+maps[21].toFixed(2)+' mm   ·   Screen '+p.distance+' m';
+        const {nodes,count,screen,start}=line;
+        scene.labelOrder=nodes.map((_,i)=>i);
+        // Give the sample and reflectors first choice of space on long lines.
+        if(line.serial) {
+            const priority=i=>i===screen?0:nodes[i].kind==='mirror'?1:2;
+            scene.labelOrder.sort((a,b)=>priority(a)-priority(b));
+        }
+        const span=i=>+maps[4*(count+i)+1].toPrecision(3);
+        const length=(nodes[screen].center[1]-start[1])/1000;
+        sectionScale='X ±'+span(0)+' mm   ·   Z ±'+span(1)+' mm   ·   Screen '+(+length.toPrecision(4))+' m';
+        labels.forEach((label,k)=>{
+            label.hidden=!nodes[k] || nodes[k].kind==='skip';
+            if(!label.hidden) {
+                label.dataset.name=nodes[k].name;
+                label.textContent=nodes[k].name.replaceAll('_',' ');
+            }
+        });
         if(!vertices || scene.data.byteLength>vertices.size) {
             vertices?.destroy();
             vertices=device.createBuffer({size:scene.data.byteLength,
@@ -295,13 +354,10 @@ export async function renderer(device,sim,presets) {
                 view:shadowMap,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}});
             pass.setPipeline(shadow);
             pass.setVertexBuffer(0,vertices);
-            pass.draw(scene.solidCount);
+            pass.draw(scene.hardwareCount);
             pass.end();
             device.queue.submit([cmd.finish()]);
-            return;
         }
-        labels[1].hidden=!p.slitY;
-        plots[1].closest('article').hidden=!p.slitY;
     }
     return {update,draw,resetView() { nav.close();needsFit=true; }};
 }

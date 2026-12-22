@@ -1,55 +1,27 @@
-import {axes,domain,spectrum} from './color.js';
+import {convergence,summaryWords} from './convergence.js';
+import {axes,domain,spectrum,defaultAxis} from './color.js';
+import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
 
 // One queue owns both propagation and drawing. The pilot and all later
 // batches sample disjoint ranges of the same reproducible ray sequence.
 export const batch = 16384;
-export const target = 4*1024*1024;
+// The first run is safe even with every ray in one bin. Sparse maps can
+// extend it until the 16-seeds-per-ray synchrotron sequence would repeat.
+export const target = 2**24;
+const maxLaunches=2**28;
 
-export function optics(p) {
-    const angle = p.pitch/1000;
-    return new Float32Array([
-        p.size/1000, p.size*p.zRatio/1000, p.divergence/1000, p.divergence*p.dzRatio/1000,
-        p.width/2, p.height/2, p.slitY, p.mirrorY,
-        Math.sin(angle), Math.cos(angle), p.sagittal, p.meridional*1000,
-        p.distance*1000, p.distance*1000*Math.tan(2*angle)*p.flip, p.halfX, p.halfY
-    ]);
-}
-
-function mapLimits(maxima, model) {
-    const maps = new Float32Array(24);
-    for (let k=0;k<4;k++) {
-        let x = Math.max(maxima[2*k]*1.12,0.001);
-        let y = Math.max(maxima[2*k+1]*1.12,0.001);
-        if (k===1 && model[6]) { x = model[4]*1.1; y = model[5]*1.1; }
-        // For the mirror, compare the length projected across the incident
-        // beam to the sagittal width. Keep at least 128 bins on either axis.
-        const aspect = x*(k===2 ? model[8] : 1)/y;
-        const nx = aspect>2 ? 512 : aspect<0.5 ? 128 : 256;
-        maps.set([x,y,nx,65536/nx],4*k);
-    }
-    maps.set([1,Math.max(maps[9],maps[12])*1.15,512,128,
-              1,Math.max(maps[8]*model[8],maps[13])*1.15,512,128],16);
-    return maps;
-}
-
-function kernel(sigma) {
-    const w = new Float32Array(16);
-    const radius = Math.ceil(3*sigma);
-    w[0] = 1;
-    let total = 1;
-    for (let i=1;i<=radius;i++) {
-        w[i] = Math.exp(-0.5*(i/sigma)**2);
-        total += 2*w[i];
-    }
-    for (let i=0;i<=radius;i++) w[i] /= total;
-    w[15] = radius;
-    return w;
-}
-
-export async function shader(device, name) {
+export async function shader(device, name, extra='') {
     const file = await fetch(new URL(name,import.meta.url));
     if (!file.ok) throw Error('Could not load '+name);
-    const module = device.createShaderModule({code:await file.text(),label:name});
+    const limits='const MAX_ELEMENTS='+maxElements+'u; const MAX_MAPS='+maxMaps+'u; const AXES='+axes.length+'u;\n';
+    if(name==='trace.wgsl') {
+        for(const part of ['interfaces.wgsl','response.wgsl']) {
+            const source=await fetch(new URL(part,import.meta.url));
+            if(!source.ok) throw Error('Could not load '+part);
+            extra+='\n'+await source.text();
+        }
+    }
+    const module = device.createShaderModule({code:limits+await file.text()+'\n'+extra,label:name});
     const report = await module.getCompilationInfo();
     const errors = report.messages.filter(m=>m.type==='error');
     if (errors.length) throw Error(errors.map(m=>name+' '+m.lineNum+' '+m.message).join('\n'));
@@ -65,26 +37,43 @@ export function bindings(device,pipe,resources) {
 export async function simulation(device) {
     const {UNIFORM,STORAGE,COPY_DST,COPY_SRC,MAP_READ} = GPUBufferUsage;
     const buffer = (size,usage=UNIFORM|COPY_DST)=>device.createBuffer({size,usage});
-    const model=buffer(64), maps=buffer(96), color=buffer(32), kernels=buffer(384);
-    const style=buffer(8);
-    const paths=buffer(batch*48,STORAGE|COPY_SRC); // Hit has 16-byte alignment.
+    const domains=8+4*Math.ceil(maxMaps/4);
+    const words=new Uint32Array(domains+4*axes.length),floats=new Float32Array(words.buffer);
+    const model=buffer((16+28*maxElements)*4), maps=buffer(32*maxMaps), color=buffer(words.byteLength);
+    const jobs=buffer(16*maxMaps),kernels=buffer(64*maxMaps,STORAGE);
+    const style=buffer(16);
+    const paths=buffer(batch*pathFloats*4,STORAGE|COPY_SRC); // Hit has 16-byte alignment.
     const rayColors=buffer(1024*16,STORAGE|COPY_SRC);
-    const extent=buffer(32,STORAGE|COPY_SRC|COPY_DST);
-    const stats=buffer(48,STORAGE|COPY_SRC|COPY_DST);
-    const histogram=buffer(257*4,STORAGE|COPY_SRC|COPY_DST);
-    const read=buffer(stats.size+histogram.size,MAP_READ|COPY_DST);
-    const counts=buffer(6*4*65536,STORAGE|COPY_DST|COPY_SRC);
-    const bins=buffer(4*counts.size,STORAGE|COPY_DST);
-    const tmp=buffer(bins.size,STORAGE);
-    const texture=device.createTexture({size:[512,3072],format:'rgba32float',
+    const extent=buffer(16*(maxMaps+1+maxElements),STORAGE|COPY_SRC|COPY_DST);
+    const stats=buffer(4*(3+summaryWords)*maxMaps,STORAGE|COPY_SRC|COPY_DST);
+    const histogram=buffer((axes.length*256+256+1)*4,STORAGE|COPY_SRC|COPY_DST);
+    const read=buffer(stats.size+513*4,MAP_READ|COPY_DST);
+    const mapBytes=maxMaps*4*65536;
+    const counts=buffer(3*mapBytes,STORAGE|COPY_DST|COPY_SRC);
+    const bins=buffer(12*mapBytes,STORAGE|COPY_DST); // Selection and four pairs of weight moments.
+    const partials=buffer(256*16*maxMaps,STORAGE);
+    const tmp=buffer(4*mapBytes,STORAGE);
+    const texture=device.createTexture({size:[512,128*maxMaps],format:'rgba32float',
         usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
-    const [trace,filter] = await Promise.all(['trace.wgsl','filter.wgsl'].map(n=>shader(device,n)));
-    let energyTable;
+    const [source,table,coefficients]=await Promise.all(['radiation.wgsl','bessel.bin','optics.bin'].map(async name=>{
+        const file=await fetch(new URL(name,import.meta.url));
+        if(!file.ok) throw Error('Could not load '+name);
+        return name.endsWith('.bin')?file.arrayBuffer():file.text();
+    }));
+    const [trace,filter]=await Promise.all([shader(device,'trace.wgsl',source),shader(device,'filter.wgsl')]);
+    const magnet=buffer(48),bessel=buffer(table.byteLength,STORAGE|COPY_DST);
+    device.queue.writeBuffer(bessel,0,table);
+    const optical=buffer(coefficients.byteLength,STORAGE|COPY_DST);
+    device.queue.writeBuffer(optical,0,coefficients);
+    const cdf=buffer(1024*(2*256+1)*4,STORAGE|COPY_SRC);
+    let previousMagnet;
+    let energyTable,sums;
     async function command(module,entryPoint,resources) {
         const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
-        let group,table;
+        let group,table,cache;
         return (cmd,x,y=1)=>{
-            if(!group || (module===trace && table!==energyTable)) {
+            if(!group || cache!==sums || (module===trace && table!==energyTable)) {
+                cache=sums;
                 table=energyTable;
                 group=bindings(device,pipe,resources());
             }
@@ -95,68 +84,162 @@ export async function simulation(device) {
             pass.end();
         };
     }
-    const [pilot,binPilot,refine,blurX,blurY]=await Promise.all([
-        command(trace,'pilot',()=>[model,paths,extent]),
-        command(trace,'binPilot',()=>[model,paths,null,counts,maps,color,bins,histogram,energyTable,rayColors]),
-        command(trace,'refine',()=>[model,null,null,counts,maps,color,bins,histogram,energyTable]),
-        command(filter,'horizontal',()=>[maps,kernels,counts,tmp,null,null,bins,style]),
-        command(filter,'vertical',()=>[maps,kernels,counts,tmp,texture.createView(),stats,bins,style])
+    const [integrate,marginal,pilot,surveyExit,binPilot,refine,tally,gaussian,blurX,blurY]=await Promise.all([
+        command(trace,'integrate',()=>[...Array(10),magnet,bessel,cdf]),
+        command(trace,'integrateRows',()=>[...Array(12),cdf]),
+        command(trace,'pilot',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
+        command(trace,'surveyExit',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
+        command(trace,'binPilot',()=>[model,paths,null,counts,maps,color,bins,histogram,null,rayColors,...Array(4),sums]),
+        command(trace,'refine',()=>[model,null,extent,counts,maps,color,bins,histogram,energyTable,null,magnet,null,cdf,null,sums,optical]),
+        command(filter,'tally',()=>[maps,null,counts,null,null,stats,bins,style,null,jobs,partials]),
+        command(filter,'gaussian',()=>[null,kernels,null,null,null,stats,null,null,null,jobs,partials]),
+        command(filter,'horizontal',()=>[maps,kernels,counts,tmp,null,null,bins,style,sums,jobs]),
+        command(filter,'vertical',()=>[maps,kernels,null,tmp,texture.createView(),stats,null,null,null,jobs])
     ]);
     async function submit(cmd,buffer) {
         cmd.copyBufferToBuffer(buffer,0,read,0,buffer.size);
-        if(buffer===stats) cmd.copyBufferToBuffer(histogram,0,read,stats.size,histogram.size);
+        if(buffer===stats) {
+            cmd.copyBufferToBuffer(histogram,words[4]*1024,read,stats.size,1024);
+            cmd.copyBufferToBuffer(histogram,histogram.size-1028,read,stats.size+1024,1028);
+        }
         device.queue.submit([cmd.finish()]);
         await read.mapAsync(GPUMapMode.READ);
         const data = read.getMappedRange().slice(0);
         read.unmap();
         return data;
     }
-    let rays=0, colored=0, accepted=new Uint32Array(6), last=0;
-    let config,ranges,limits,selection;
-    const words=new Uint32Array(8), floats=new Float32Array(words.buffer);
-    async function reset(p,axis='xp',band=null) {
+    let rays=0, colored=0, launches, quality, lastStyle;
+    let config,ranges,limits,selection,line,budget,safeUntil;
+    async function reset(p,axis=defaultAxis,band=null) {
         config={...p};
-        const parameters=optics(config);
+        line=compileLine(config);
+        // One RGB triplet per bin per reference axis. Only allocate the
+        // current layout, including its two longitudinal sections.
+        const bytes=(line.count+2)*65536*axes.length*3*4;
+        if(sums?.size!==bytes) {
+            sums?.destroy();
+            sums=buffer(bytes,STORAGE|COPY_DST);
+        }
         const {data}=spectrum(config);
         if(energyTable?.size!==data.byteLength) {
             energyTable?.destroy();
             energyTable=buffer(data.byteLength,STORAGE|COPY_DST);
         }
         device.queue.writeBuffer(energyTable,0,data);
-        device.queue.writeBuffer(model,0,parameters);
-        const cmd=device.createCommandEncoder();
-        cmd.clearBuffer(counts);
-        cmd.clearBuffer(extent);
-        pilot(cmd,batch/128);
-        ranges=mapLimits(new Float32Array(await submit(cmd,extent)),parameters);
+        const params=packMagnet(config);
+        if(!previousMagnet || params.some((v,i)=>v!==previousMagnet[i])) {
+            device.queue.writeBuffer(magnet,0,params);
+            if(config.magnet) {
+                const cmd=device.createCommandEncoder();
+                integrate(cmd,16);
+                marginal(cmd,1);
+                device.queue.submit([cmd.finish()]);
+            }
+            previousMagnet=params;
+        }
+        const screen=line.nodes[line.screen];
+        let initial=true;
+        async function survey() {
+            device.queue.writeBuffer(model,0,packLine(line));
+            const cmd=device.createCommandEncoder();
+            if(initial) {cmd.clearBuffer(counts);cmd.clearBuffer(stats);}
+            initial=false;
+            cmd.clearBuffer(extent);
+            pilot(cmd,batch/128);
+            return submit(cmd,extent);
+        }
+        if(line.serial) {
+            // Each automatically centered aperture or reflector changes the
+            // input to the next one. Monitors share the following survey.
+            let data;
+            for(const [k,node] of line.nodes.entries()) {
+                if(!node.autoZ) continue;
+                data??=await survey();
+                alignNode(line,k,data);
+                if(node.kind!=='screen') data=null;
+            }
+            line.start=line.nodes[line.mirror].center.slice();
+        }
+        let dataBounds=await survey();
+        if(screen.autoZ && !line.serial) {
+            const [sum,n]=new Int32Array(dataBounds,16*maxMaps,2);
+            if(n && Math.abs(screen.axes[2][2])>1e-6) {
+                screen.center[2]+=sum/(1000*n*screen.axes[2][2]);
+                dataBounds=await survey();
+            }
+        }
+        // Keep the XML survey for alignment. A very narrow final aperture
+        // can leave the pilot without enough hits to size the downstream maps.
+        let sparse=false;
+        if(config.jj) {
+            const slit=line.nodes[line.screen-1];
+            const [x,z]=config.jj.map(v=>v/2000); // full µm to half mm
+            slit.bounds=[-x,x,-z,z];
+            let narrow=await survey();
+            const initialHits=new Uint32Array(narrow)[4*maxMaps+1];
+            sparse=initialHits<128;
+            if(sparse) {
+                // Use a small neighborhood for the range estimate if even a
+                // million launches would give only a handful of samples.
+                const opening=slit.bounds;
+                const dx=Math.max(.01,x),dz=Math.max(.01,z);
+                slit.bounds=[-dx,dx,-dz,dz];
+                device.queue.writeBuffer(model,0,packLine(line));
+                const cmd=device.createCommandEncoder();
+                surveyExit(cmd,Math.ceil(batch/Math.max(1,initialHits)));
+                narrow=await submit(cmd,extent);
+                slit.bounds=opening;
+                device.queue.writeBuffer(model,0,packLine(line));
+            }
+            if(new Uint32Array(narrow)[4*maxMaps+1]>=32) dataBounds=narrow;
+        }
+        ranges=mapLimits(config,line,new Uint32Array(dataBounds),sparse);
+        quality=convergence(line);
+        budget=safeUntil=target;
+        words.fill(maxLaunches,8,domains);
+        axes.forEach(([key],i)=>{
+            const offset=key==='energy'?config.energies[0]:0;
+            floats.set(domain(config,ranges,key,line).map(v=>v-offset),domains+4*i);
+            // A monochromatic beam has no bandwidth to compare. Avoid
+            // serializing every screen ray on one FP32 atomic in that case.
+            if(key==='energy') floats[domains+4*i+2]=Number(line.weightFrom<line.count &&
+                (config.distE==='lines'?data.length>4:data[3]>0));
+        });
+        launches=new Uint32Array(line.count+2);
         device.queue.writeBuffer(maps,0,ranges);
         rays=batch;
         recolor(axis,band,false);
         return ranges;
     }
-    // Reuse the pilot for immediate feedback, then replay only the missing
-    // color statistics. Never add a replayed ray to the full intensity.
+    // Full axes are already accumulated. Only an exact subrange needs
+    // the original deterministic ray sequence, clipped per frozen map.
     function recolor(axis,band=null,replay=true) {
-        limits=domain(config,ranges,axis);
+        limits=domain(config,ranges,axis,line);
         // Keep absolute physical bounds across optics edits when they still fit.
         selection=band && band[0]>=limits[0] && band[1]<=limits[1] ? band : null;
         const origin=axis==='energy'?config.energies[0]:0;
         floats.set(limits.map(v=>v-origin));
         floats[2]=!selection || selection[0]<=limits[0] ? -3e38 : selection[0]-origin;
         floats[3]=!selection || selection[1]>=limits[1] ? 3e38 : selection[1]-origin;
-        words.set([axes.findIndex(([key])=>key===axis),0,Number(replay)],4);
+        words.set([axes.findIndex(([key])=>key===axis),0,Number(replay),Number(!!selection)],4);
         device.queue.writeBuffer(color,0,words);
         const next=device.createCommandEncoder();
-        next.clearBuffer(bins);
-        next.clearBuffer(histogram);
-        binPilot(next,batch/128);
+        if(!replay) {
+            next.clearBuffer(sums);
+            next.clearBuffer(bins);
+            next.clearBuffer(histogram);
+        } else next.clearBuffer(histogram,histogram.size-4,4);
+        if(selection && replay) next.clearBuffer(bins,0,6*mapBytes);
+        const cached=replay && !selection;
+        binPilot(next,(cached?1024:batch)/128);
         device.queue.submit([next.finish()]);
-        colored=batch;
-        last=0;
+        colored=cached?rays:batch;
+        lastStyle=null;
     }
     async function advance(n) {
         const replay=colored<rays;
-        if(replay) n=Math.min(n,rays-colored);
+        n=Math.min(n,(replay?rays:Math.min(budget,safeUntil))-colored);
+        if(n<=0 || (!replay && quality.done)) return;
         words.set([colored,Number(replay)],5);
         device.queue.writeBuffer(color,0,words);
         const cmd=device.createCommandEncoder();
@@ -169,27 +252,56 @@ export async function simulation(device) {
     async function resolve(mode,sigma,intensity=false) {
         const all=intensity && !selection;
         const samples=all ? rays : colored;
-        device.queue.writeBuffer(style,0,new Uint32Array([intensity,all]));
-        const sigmas=Array.from(accepted,count=>{
-            if (mode==='raw') return 0;
-            if (mode==='fixed') return sigma;
-            const estimate = last ? samples*count/last : batch;
-            return Math.min(4,0.45+1.6*(65536/Math.max(1,estimate))**0.4);
-        });
-        const weights=new Float32Array(96);
-        sigmas.forEach((s,k)=>weights.set(kernel(s),k*16));
-        device.queue.writeBuffer(kernels,0,weights);
+        device.queue.writeBuffer(style,0,new Uint32Array([intensity,all,words[4],words[7]]));
+        const key=[mode,mode==='fixed'?sigma:0,all,intensity].join('/');
+        const schedule=new Float32Array(4*maxMaps);
+        const width=mode==='raw'?0:mode==='fixed'?sigma:-1;
         const cmd=device.createCommandEncoder();
-        cmd.clearBuffer(stats);
-        blurX(cmd,512,6);
-        blurY(cmd,512,6);
+        const changed=[];
+        for(const [k,m] of quality.maps.entries()) {
+            if(m.skip) continue;
+            const end=Math.min(samples,m.stop||maxLaunches);
+            if(key===lastStyle && end===launches[k]) continue;
+            schedule.set([k,width,Number(k>=line.weightFrom)],4*changed.length);
+            changed.push(k);
+            launches[k]=end;
+            // Frozen maps keep their peak, total and atlas pixels.
+            cmd.clearBuffer(stats,4*k,4);
+            cmd.clearBuffer(stats,4*(maxMaps+k),4);
+            cmd.clearBuffer(stats,4*(3*maxMaps+k*summaryWords),4*summaryWords);
+        }
+        lastStyle=key;
+        if(changed.length) {
+            device.queue.writeBuffer(jobs,0,schedule);
+            tally(cmd,256,changed.length);
+            gaussian(cmd,changed.length);
+            blurX(cmd,512,changed.length);
+            blurY(cmd,512,changed.length);
+        }
         const data=await submit(cmd,stats);
-        accepted=new Uint32Array(data,24,6);
-        last=samples;
-        return {rays,colored,samples,accepted,sigmas,peaks:new Float32Array(data,0,6),
-            histogram:new Uint32Array(data,48,256),selected:new Uint32Array(data,48+1024,1)[0]};
+        const accepted=new Uint32Array(data,4*maxMaps,line.count+2);
+        const sigmas=new Float32Array(data,8*maxMaps,line.count+2);
+        for(const k of changed) {
+            const summary=new Uint32Array(data,4*(3*maxMaps+k*summaryWords),summaryWords);
+            quality.observe(k,summary,rays);
+            words[8+k]=quality.maps[k].stop||maxLaunches;
+        }
+        // A bin cannot receive more than one hit per new ray. Bound its
+        // existing count by its entire tile to protect 8-bit RGB sums.
+        const peak=Math.max(...quality.maps.map(m=>m.stop?0:m.largestTile));
+        safeUntil=rays+Math.max(0,Math.floor((target-peak)/128))*128;
+        const distribution=new Uint32Array(data,stats.size,256);
+        const selected=selection?new Uint32Array(data,stats.size+2048,1)[0]:
+            distribution.reduce((total,n)=>total+n,0);
+        return {rays,colored,samples,accepted,sigmas,launches:launches.slice(),
+            quality:quality.maps,changed,peaks:new Float32Array(data,0,accepted.length),
+            histogram:distribution,selected,transmitted:new Float32Array(data,stats.size+1024,256)};
     }
-    return {reset,recolor,advance,resolve,paths,counts,texture,stats,maps,model,style,rayColors,
-        get rays(){return rays;},get remaining(){return rays-colored;},
+    return {reset,recolor,advance,resolve,paths,magnet,bessel,cdf,optical,counts,texture,stats,maps,model,style,rayColors,
+        get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
+        get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},
+        extend(){if(this.canExtend) budget*=4;},
+        get converged(){return quality?.done;},
+        get line(){return line;},get rays(){return rays;},get remaining(){return rays-colored;},
         get limits(){return limits;},get selection(){return selection;}};
 }
