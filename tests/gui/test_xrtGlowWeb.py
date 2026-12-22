@@ -1,0 +1,73 @@
+"""Static Qook export and optional browser GPU checks against xrt's toroid."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import numpy as np
+
+from xrt.gui.xrtGlowWeb.__main__ import build, QOOK
+
+
+class TestGlowWeb(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.site = Path(folder.name)
+        build(cls.site)
+        scenes = json.loads((cls.site / 'scenes.json').read_text())
+        cls.scenes = {s['name']: s for s in scenes}
+
+    def test_export(self):
+        for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
+                     'trace.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
+            self.assertTrue((self.site / name).is_file())
+        from xrt.backends import raycing
+        line = raycing.BeamLine()
+        line.load_from_xml(str(QOOK / 'glow_toroid.xml'))
+        self.assertEqual(len(line.flowU), 4)
+        self.assertEqual(self.scenes['glow_toroid.xml']['mirrorY'], 6000)
+        self.assertEqual(self.scenes['toroid_focus_lips.xml']['flip'], -1)
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
+    def test_webgpu(self):
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        from xrt.backends.raycing.oes import ToroidMirror
+        probe = Path(__file__).with_name('glow_web_probe.cjs')
+        result = subprocess.check_output(['node', str(probe), str(self.site)],
+                                         text=True, timeout=100)
+        if json.loads(result) == 'no WebGPU':
+            self.skipTest('No browser WebGPU adapter')
+        for name, maps, values in json.loads(result):
+            with self.subTest(name=name):
+                p = self.scenes[name]
+                for _, _, nx, ny in np.reshape(maps, (-1, 4)):
+                    self.assertEqual(nx * ny, 65536)
+                rays = np.reshape(values, (-1, 12))
+                self.assertTrue(np.isfinite(rays).all())
+                good = rays[:, 7] == 2
+                self.assertGreater(good.sum(), 60)
+                x, y, z = rays[good, 4:7].T
+                mirror = ToroidMirror(r=p['sagittal'], R=p['meridional']*1000)
+                np.testing.assert_allclose(z, mirror.local_z(x, y), atol=2e-6)
+                a = p['pitch'] / 1000
+                s, c, f = np.sin(a), np.cos(a), p['flip']
+                pos = np.array([x*f, p['mirrorY']+y*c-z*s, (y*s+z*c)*f])
+                incoming = pos.copy()
+                incoming[[0, 2]] -= rays[good, :2].T
+                if p['slitY']:
+                    slopes = (rays[good, 2:4]-rays[good, :2]).T / p['slitY']
+                    np.testing.assert_allclose(incoming[[0, 2]]/incoming[1], slopes, atol=4e-10)
+                nx, ny, nz = mirror.local_n(x, y)
+                normal = np.array([nx*f, ny*c-nz*s, (ny*s+nz*c)*f])
+                reflected = incoming-2.*(incoming*normal).sum(axis=0)*normal
+                distance = p['distance']*1000
+                screen = pos + reflected*((distance+p['mirrorY']-pos[1])/reflected[1])
+                screen[2] -= distance*np.tan(2*a)*f
+                np.testing.assert_allclose(screen[[0, 2]].T, rays[good, 8:10],
+                                           atol=0.001 if f < 0 or not p['slitY'] else 2e-5)

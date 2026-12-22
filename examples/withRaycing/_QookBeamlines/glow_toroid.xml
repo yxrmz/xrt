@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+    <Beams type="prop">
+        <None type="flat"/>
+        <sourceBeam type="flat"/>
+        <slitFootprint type="flat"/>
+        <reflectedBeam type="flat"/>
+        <mirrorFootprint type="flat"/>
+        <image type="flat"/>
+    </Beams>
+    <beamLine type="value">
+        <properties type="prop">
+            <name type="param">beamLine</name>
+            <alignE type="param">9000</alignE>
+        </properties>
+        <_object type="object">xrt.backends.raycing.BeamLine</_object>
+        <source type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">source</name>
+                <center type="param">[0, 0, 0]</center>
+                <distx type="param">normal</distx>
+                <distz type="param">normal</distz>
+                <dx type="param">0.12</dx>
+                <dz type="param">0.06</dz>
+                <distxprime type="param">normal</distxprime>
+                <distzprime type="param">normal</distzprime>
+                <dxprime type="param">0.00024</dxprime>
+                <dzprime type="param">0.00016</dzprime>
+                <distE type="param">lines</distE>
+                <energies type="param">(9000,)</energies>
+            </properties>
+            <_object type="object">xrt.backends.raycing.sources.GeometricSource</_object>
+            <shine type="prop">
+                <parameters type="prop"><withAmplitudes type="param">False</withAmplitudes></parameters>
+                <_object type="object">xrt.backends.raycing.sources.GeometricSource.shine</_object>
+                <output type="prop"><beamGlobal type="param">sourceBeam</beamGlobal></output>
+            </shine>
+        </source>
+        <slit type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">slit</name>
+                <center type="param">[0, 2500, 0]</center>
+                <kind type="param">['left', 'right', 'bottom', 'top']</kind>
+                <opening type="param">[-0.75, 0.75, -0.5, 0.5]</opening>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop"><beam type="param">sourceBeam</beam></parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop"><beamLocal type="param">slitFootprint</beamLocal></output>
+            </propagate>
+        </slit>
+        <mirror type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">mirror</name>
+                <center type="param">[0, 6000, 0]</center>
+                <pitch type="param">0.003</pitch>
+                <limPhysX type="param">[-3, 3]</limPhysX>
+                <limPhysY type="param">[-900, 900]</limPhysY>
+                <R type="param">1473690</R>
+                <r type="param">13.263</r>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.ToroidMirror</_object>
+            <reflect type="prop">
+                <parameters type="prop"><beam type="param">sourceBeam</beam></parameters>
+                <_object type="object">xrt.backends.raycing.oes.ToroidMirror.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">reflectedBeam</beamGlobal>
+                    <beamLocal type="param">mirrorFootprint</beamLocal>
+                </output>
+            </reflect>
+        </mirror>
+        <screen type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">screen</name>
+                <center type="param">[0, 9500, 'auto']</center>
+                <x type="param">[1, 0, 0]</x>
+                <z type="param">[0, 0, 1]</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop"><beam type="param">reflectedBeam</beam></parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop"><beamLocal type="param">image</beamLocal></output>
+            </expose>
+        </screen>
+    </beamLine>
+</Project>
