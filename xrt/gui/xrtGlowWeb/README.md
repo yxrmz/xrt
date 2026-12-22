@@ -15,12 +15,21 @@ uses relative URLs and has no external runtime dependencies.
 
 ## Try it
 
-* Select a Qook scene from the header. Drag to orbit, Shift-drag to pan
-  and scroll to zoom. Both views use desktop Glow's rotation sensitivity
-  and allow elevation up to either pole. Orbiting keeps the magnification
-  fixed. If the beamline extends beyond the viewport, double-click or
-  choose **Fit** to reframe it at the starting angle. The housings are
-  schematic.
+* Select a Qook scene from the header. Beamlines, caustics and static
+  assemblies open in **Perspective** with a 60° vertical field of view.
+  Choose **Orthographic** for a view with no foreshortening from distance.
+  Switching projection keeps your camera position, scale at the rotation
+  center and accumulated histograms.
+* Use the sun or moon in the header to switch between light and dark
+  themes. Under **Color**, set **Histogram background** to **Dark** or
+  **White** independently for the color histogram and all footprint plots.
+  Both settings default to dark and are saved in this browser when local
+  storage is available. Switching either one preserves the current view,
+  ray selection and accumulated statistics.
+* Drag to orbit, Shift-drag to pan and scroll to zoom. Orbiting uses
+  desktop Glow's rotation sensitivity and keeps the camera at a fixed
+  distance all the way to either pole. Double-click or choose **Fit**
+  to reframe the scene at the starting angle.
 * Adjust X, Y and Z independently under the beamline. Each logarithmic
   slider runs from 1× to 10,000,000×. Type a multiplier and press Enter for
   an exact value. The arrow beside Z restores the scene's default scales.
@@ -29,7 +38,7 @@ uses relative URLs and has no external runtime dependencies.
 * Drag a slit, mirror or screen parameter. The first 16,384 rays establish
   the plot ranges and the first 1,024 supply the visible lines. A fixed
   source sequence makes successive settings comparable. Edits reset the
-  statistics. Changing the camera or smoothing preserves them.
+  statistics. Changing the camera, smoothing or display palette preserves them.
 * Pause near the beginning of a run. Compare **Raw**, **Adaptive** and
   **Fixed** on the same counts. Click a footprint to enlarge it. Click
   again or press Escape to return. The labels show the plotted spans and
@@ -46,15 +55,76 @@ uses relative URLs and has no external runtime dependencies.
   centre to 1.25 times the screen distance, excluding points before
   reflection. Each plane uses a logarithmic display scale.
 
+## Optical elements and static assemblies
+
+The traced layouts use Glow's copper aperture, silicon mirror and screen
+materials. The toroid has a flat back and walls that follow the optical
+face. Its mesh uses the same pitch, roll and radii as the tracing kernel.
+The aperture and screen use the XML dimensions. Without screen limits
+the pilot footprint determines the size. The source housing is schematic.
+
+Choose **Kinematics · static models** in the scene menu to inspect the
+KB platform, round tripod, DCM stages or twin toroids. These views show
+mounted hardware at the stored stage positions, with equal scale along
+all axes. Orbit, pan, zoom and Fit work as in the beamline. No propagation,
+actuator controls or remote unmounted components are included in these
+views. Switching to a beamline resumes the normal tracing interface.
+
+`assemblies.json` holds the material presets, local optical parameters
+and assembly transforms exported from the four XML examples in
+`examples/withRaycing/21_Kinematics` at xrt revision `f0c054db`.
+To refresh it, run `export_assemblies.py` as a script with that desktop
+checkout on `PYTHONPATH` and its GUI dependencies installed. The exporter
+uses Glow's own surface bounds, stage evaluation and `stage_plates`.
+The web build copies the resulting file. No desktop checkout is needed
+to serve the snapshots.
+
+## Color and selection
+
+**xrt** starts on source X′ in mrad. One reference value colors the whole
+ray, including its footprints and both caustic slices. Choose source X′,
+Z′, X, Z or energy to include all launched rays. Choose local mirror X or
+Y, or screen X or Z, to follow reflected rays back through the system.
+**Intensity** shows the original density palette and amber rays. With no
+selection it shows the full beam regardless of the reference surface.
+
+On white plots, **xrt** uses the equivalent of the plotter's
+`negative=True` and `invertColorMap=True` together. Weak signals fade to
+white while the hue for a given axis value stays the same. **Intensity**
+uses white at zero and keeps its blue-to-red scale. The histogram
+background setting leaves the 3D rays, optical surfaces and caustics alone.
+
+Drag over the colored histogram to isolate a band. Drag either edge or
+edit the numeric bounds for precise selection. The limits are inclusive.
+Use **All** or double-click the histogram to clear the band. The histogram
+always describes the unfiltered population for that axis. The percentage
+below it uses that population as its denominator. The screen percentage
+uses all launched rays. Changing the axis or scene clears the band.
+Optics edits retain physical bounds that still fit in the new range.
+
+Source position, divergence and normal energy use ±3σ. Geometric distances
+on the mirror and screen use the pilot limits. Outliers take the endpoint
+hue and enter the outermost histogram bins. A selection extending to the
+edge includes that tail. The same hue scale is used for all plots.
+
+Choosing **Energy** opens the geometric source spectrum editor. Use
+comma-separated lines in eV with optional relative weights, a flat band
+with lower and upper limits, or a normal distribution with center and
+RMS width. The example starts with one 9000 eV line. To try three lines,
+enter `8995, 9000, 9005` and weights `1, 2, 1`, then **Apply spectrum**.
+The editor changes the in-memory source only. The ideal mirror is
+achromatic. Energy labels the rays without changing their trajectories.
+
 ## Scope
 
-The export reads three named layouts from
+The tracer reads three named layouts from
 [the Qook examples](../../../examples/withRaycing/_QookBeamlines/).
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
 preserve the XML's vertical-to-horizontal ratios. The screen follows the
 chief ray. In `toroid_focus.xml` and `toroid_focus_lips.xml`, the bending
-magnet is approximated by a Gaussian and figure errors are omitted. These
+magnet is approximated by a Gaussian with a flat energy band between
+the XML energy limits. Figure errors are omitted. These
 scenes have no slit. The second mirror orientation is rolled 180 degrees.
 The exporter handles this specific family of layouts. Arbitrary Qook
 flows, material response, absolute flux and coherent phase are outside
@@ -68,11 +138,18 @@ rays in the screen map. Refinement processes groups of 65,536 additional
 rays up to a fixed budget of 4,194,304. Completion indicates the sampling
 budget was reached. It does not measure statistical convergence.
 
-A two-pass Gaussian reads the integer histograms into a separate display
-texture. Adaptive width uses the previous in-range fraction to estimate
+Each selected ray contributes a count and its RGB components to each
+bin, using xrt's HSV hue span and saturation of 0.85. The two-pass Gaussian
+smooths the sums and count together before display normalization.
+The GPU keeps the original counts separately. Changing the axis or band
+reuses the pilot and replays the existing deterministic ray indices in
+batches, even while paused. This never increments the launch counter or
+changes the stored display paths. Switching palettes only resolves the
+existing maps. A 256-bin color histogram is read back with the map stats.
+
+Adaptive width uses the previous in-range fraction to estimate
 the current count N for each map, starting with the pilot size. Its width
-in bins is `min(4, 0.45 + 1.6 * (65536 / max(1, N))^0.4)`. Only bounds,
-totals and peaks are read back during normal operation.
+in bins is `min(4, 0.45 + 1.6 * (65536 / max(1, N))^0.4)`.
 
 ## Checks
 
@@ -81,7 +158,8 @@ python -m unittest discover -s tests/gui -p test_xrtGlowWeb.py -v
 ```
 
 The optional browser check uses Node, Playwright and Chrome. It loads a
-nested static site, exercises the viewer controls, verifies stable display
-rays and raw counts, compares the smoothed screen with a direct Gaussian
+nested static site, exercises the viewer controls and spectra, verifies
+stable display rays and raw counts across selection and recoloring,
+compares the smoothed screen with a direct Gaussian
 convolution, and checks sample coordinates against the NumPy toroid
 height, normal and specular reflection.

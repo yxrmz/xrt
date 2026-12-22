@@ -1,0 +1,93 @@
+"""Refresh the static examples with a desktop xrt checkout supporting stages.
+
+Run this file as a script with the desktop checkout on PYTHONPATH. Neither
+the regular web build nor the browser needs Qt or the kinematics backend.
+"""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+import xrt
+from xrt.backends import raycing
+from xrt.backends.raycing.oes import ToroidMirror
+from xrt.gui.commons.render_materials import get_render_material
+from xrt.gui.xrtGlow._utils import is_aperture, is_oe
+from xrt.gui.xrtGlow.ogl.objects import OEMesh3D
+from xrt.gui.xrtGlow.ogl.stage_meshes import stage_plates
+from xrt.gui.xrtGlow.widgets.opengl import _aperture_surfaces
+
+
+def matrix(pose):
+    return np.round(pose[:3].ravel(), 9).tolist()
+
+
+def appearance(materials, obj, fallback):
+    name = obj.renderOptions.get('color', 'auto')
+    optical = getattr(obj, 'material', None)
+    if isinstance(optical, (list, tuple)):
+        optical = optical[0] if optical else None
+    material = get_render_material(name, fallback, optical)
+    if name == 'auto':
+        name = fallback if material == get_render_material('auto', fallback) else optical.name
+    materials[name] = material
+    return name
+
+
+def assembly(path, materials):
+    line = raycing.BeamLine()
+    line.load_from_xml(str(path))
+    settings = path.with_suffix('.scene_properties.json')
+    parent = SimpleNamespace(**json.loads(settings.read_text(encoding='utf-8')))
+    parts = []
+    meshes = {}
+    # Restrict the snapshot to mounted hardware. Remote sources and
+    # auto-positioned image planes require the propagated beam.
+    for key, (oe, *_) in line.oesDict.items():
+        if not (is_oe(oe) or is_aperture(oe)) or getattr(oe, 'mount', None) is None:
+            continue
+        mesh = meshes[key] = OEMesh3D(oe, parent)
+        mesh.isEnabled = True
+        mesh.transMatrix[0] = mesh.get_loc2glo_transformation_matrix(oe)
+        aperture = is_aperture(oe)
+        material = appearance(materials, oe, 'Cu' if aperture else 'Si')
+        for face in _aperture_surfaces(oe) if aperture else [0]:
+            limits = mesh.get_limits(face)
+            points, *_ = mesh.generate_surface_local_f(face, False, *limits)
+            bounds = np.array((points.min(axis=0), points.max(axis=0)))
+            mesh.surfaceBounds[face] = bounds
+            pose = np.array(mesh.surface_orientation(face).data()).reshape(4, 4, order='F')
+            part = dict(name=oe.name, material=material)
+            if isinstance(oe, ToroidMirror):
+                part.update(shape='toroid', model=matrix(pose), r=oe.r, R=oe.R,
+                            x=limits[0], y=limits[1], back=float(bounds[0, 2]))
+            else:
+                # Bake flat surfaces as scaled unit primitives. Preserve the
+                # exact diameter rather than the bounds of a sampled circle.
+                disk = not aperture and oe.shape == 'round'
+                if disk:
+                    bounds[:, :2] = np.array(limits).T
+                pose[:3, 3] += pose[:3, :3] @ bounds.mean(axis=0)
+                pose[:3, :3] *= bounds[1] - bounds[0]
+                part.update(shape='disk' if disk else 'box', model=matrix(pose))
+            parts.append(part)
+    for stage, kind, pose in stage_plates(line, meshes):
+        part = dict(name=stage.name, material=appearance(materials, stage, 'Steel'),
+                    model=matrix(pose))
+        if isinstance(kind, tuple):
+            part.update(shape='cradle', chord=kind[1])
+        else:
+            part.update(shape='disk' if kind else 'box')
+        parts.append(part)
+    return dict(name=path.name, stages=len(line.stagesDict), parts=parts)
+
+
+if __name__ == '__main__':
+    folder = Path(xrt.__file__).resolve().parents[1] / 'examples' / 'withRaycing' / '21_Kinematics'
+    materials = {k: get_render_material('auto', k) for k in ('Cu', 'Si', 'Screen', 'Steel')}
+    models = [assembly(folder / name, materials) for name in (
+        '06_kb_platform.xml', '07_round_tripod.xml', 'dcm_stages.xml', 'tripod_mirror.xml')]
+    output = Path(__file__).with_name('assemblies.json')
+    output.write_text(json.dumps(dict(materials=materials, models=models),
+                                 allow_nan=False, indent=2) + '\n', encoding='utf-8')

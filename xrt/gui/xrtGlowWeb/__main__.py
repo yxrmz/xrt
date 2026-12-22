@@ -15,6 +15,28 @@ SOURCE = Path(__file__).resolve().parent
 QOOK = SOURCE.parents[2] / 'examples' / 'withRaycing' / '_QookBeamlines'
 
 
+def spectrum(source):
+    """Preserve GeometricSource's eV parameters, including weighted lines."""
+    if 'eMin' in source:
+        # The bending magnet layouts only use a geometric approximation.
+        return dict(distE='flat', energies=[float(source['eMin']), float(source['eMax'])])
+
+    def values(name):
+        value = ast.literal_eval(source.get(name, 'None'))
+        if value is None:
+            return None
+        return list(map(float, value if isinstance(value, (list, tuple)) else [value]))
+
+    dist = source.get('distE', 'lines')
+    if dist == 'None':
+        return dict(distE='lines', energies=[9000.])
+    if dist not in ('lines', 'flat', 'normal'):
+        raise ValueError(f'Unsupported energy distribution {dist!r}')
+    return dict(distE=dist, energies=values('energies') or [9000.],
+                energyWeights=values('energyWeights') if dist == 'lines' else None,
+                filamentBeam=source.get('filamentBeam') == 'True')
+
+
 def scene(path):
     """Read the known, centred toroid layouts without evaluating Qook code."""
     project = ElementTree.parse(path).getroot()
@@ -32,8 +54,15 @@ def scene(path):
 
     pitch = mirror['pitch']
     angle = math.radians(float(pitch[:-3])) if pitch.endswith('deg') else float(pitch)
+    aperture = {}
     if slits:
         slit = slits[0]
+        aperture.update(ast.literal_eval(slit.get('renderSize', '{}')) or {})
+        aperture['style'] = slit.get('renderStyle', 'mask')
+        aperture.update(ast.literal_eval(slit.get('renderOptions', '{}')) or {})
+        if 'apertureThickness' in aperture:
+            aperture.setdefault('thickness', aperture.pop('apertureThickness'))
+        aperture = {k: v for k, v in aperture.items() if v is not None}
         left, right, bottom, top = ast.literal_eval(slit['opening'])
         size = 1000 * float(source['dx'])
         divergence = 1000 * float(source['dxprime'])
@@ -46,7 +75,14 @@ def scene(path):
         divergence = float(source['xPrimeMax']) / 3
         z_ratio = float(source['eSigmaZ']) / size
         dz_ratio = float(source['zPrimeMax']) / (3 * divergence)
-    return dict(name=path.name, size=size, divergence=divergence,
+    def limits(key):
+        physical = ast.literal_eval(screen.get(key, 'None'))
+        return physical if physical and any(physical) else None
+
+    return dict(name=path.name, size=size, divergence=divergence, **spectrum(source),
+                screenX=limits('limPhysX'), screenZ=limits('limPhysY'),
+                thickness=(ast.literal_eval(mirror.get('renderOptions', '{}')) or {}).get('thickness') or 5.,
+                aperture=aperture,
                 zRatio=z_ratio, dzRatio=dz_ratio,
                 width=right-left if slits else 0, height=top-bottom if slits else 0,
                 slitY=y(slit) if slits else 0, mirrorY=y(mirror),
@@ -63,6 +99,7 @@ def build(target):
     scenes = [scene(QOOK / name) for name in
               ('glow_toroid.xml', 'toroid_focus.xml', 'toroid_focus_lips.xml')]
     (target / 'scenes.json').write_text(json.dumps(scenes, indent=2), encoding='utf-8')
+    shutil.copyfile(SOURCE / 'assemblies.json', target / 'assemblies.json')
     for asset in SOURCE.iterdir():
         if asset.suffix in ('.js', '.css', '.html', '.wgsl'):
             shutil.copyfile(asset, target / asset.name)

@@ -1,11 +1,19 @@
-// The scalar atlas is shared by the optical surfaces and the four monitors.
+// The RGB sums and counts are shared by the optical surfaces and all monitors.
 // Per-map normalization is display-only. Statistics use the unfiltered counts.
 struct View {
     right: vec4f, up: vec4f, depth: vec4f,
     scale: vec4f, // physical to displayed coordinates and ray opacity
+    gain: vec4f, // additional display scaling since tessellation
+    clipW: vec4f,
+    eye: vec4f, // scaled eye position and reciprocal camera distance
+    light: f32,
+    whitePlots: f32,
+}
+struct Material {
+    ambient: vec4f, diffuse: vec4f, specular: vec4f, // shininess in specular.w
 }
 struct Path {
-    initial: vec4f, mirror: vec4f, image: vec2f,
+    initial: vec4f, mirror: vec4f, image: vec2f, angles: vec2f,
 }
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> stats: array<f32>;
@@ -13,23 +21,43 @@ struct Path {
 @group(0) @binding(3) var<uniform> view: View;
 @group(0) @binding(4) var<storage,read> paths: array<Path>;
 @group(0) @binding(5) var<uniform> model: array<vec4f,4>;
+@group(0) @binding(6) var<uniform> style: vec2u;
+@group(0) @binding(7) var<storage,read> rayColors: array<vec4f>;
+@group(0) @binding(8) var<storage,read> materials: array<Material>;
+@group(0) @binding(9) var shadowMap: texture_depth_2d;
+@group(0) @binding(10) var shadowSampler: sampler_comparison;
 
-fn sampleMap(k: u32, uv: vec2f) -> f32 {
-    if any(uv<vec2f(0)) || any(uv>vec2f(1)) || stats[k]<=0.0 { return 0; }
+fn sampleMap(k: u32, uv: vec2f) -> vec4f {
+    if any(uv<vec2f(0)) || any(uv>vec2f(1)) || stats[k]<=0.0 { return vec4f(0); }
     let size = maps[k].zw;
     let pos = clamp(uv*size-0.5,vec2f(0),size-1.001);
     let a = vec2i(pos)+vec2i(0,512*i32(k));
     let f = fract(pos);
-    let lo = mix(textureLoad(atlas,a,0).x,textureLoad(atlas,a+vec2i(1,0),0).x,f.x);
-    let hi = mix(textureLoad(atlas,a+vec2i(0,1),0).x,textureLoad(atlas,a+vec2i(1),0).x,f.x);
-    return clamp(mix(lo,hi,f.y)/stats[k],0,1);
+    let lo = mix(textureLoad(atlas,a,0),textureLoad(atlas,a+vec2i(1,0),0),f.x);
+    let hi = mix(textureLoad(atlas,a+vec2i(0,1),0),textureLoad(atlas,a+vec2i(1),0),f.x);
+    let sum=mix(lo,hi,f.y);
+    let t=clamp(sum.w/stats[k],0.0,1.0);
+    let value=select(sqrt(t),log(1.0+1000.0*t)/log(1001.0),k>=4u);
+    return vec4f(sum.rgb/max(sum.w,1e-12),value);
 }
 
-fn palette(intensity: f32) -> vec3f {
-    let colors = array(vec3f(.025,.045,.093),vec3f(.15,.18,.51),vec3f(.08,.45,.88),
+fn palette(data: vec4f, white: bool) -> vec3f {
+    let paper=select(vec3f(.025,.045,.093),vec3f(1),white);
+    if style.x==0u {
+        var rgb=data.rgb;
+        if white {
+            // xrt.plotter's negative plus a half-turn of HSV hue. The
+            // combined transform preserves hue even in mixed-color bins.
+            let lo=min(rgb.r,min(rgb.g,rgb.b));
+            let hi=max(rgb.r,max(rgb.g,rgb.b));
+            rgb=rgb+(1.0-lo-hi);
+        }
+        return mix(paper,rgb,data.w);
+    }
+    let colors = array(paper,vec3f(.15,.18,.51),vec3f(.08,.45,.88),
         vec3f(.04,.81,.88),vec3f(.38,.94,.53),vec3f(.99,.91,.24),
         vec3f(1,.49,.11),vec3f(.98,.13,.09));
-    let t = min(6.999,sqrt(intensity)*7);
+    let t = min(6.999,data.w*7);
     return mix(colors[u32(t)],colors[u32(t)+1u],fract(t));
 }
 
@@ -38,51 +66,125 @@ struct Vertex {
     @location(0) color: vec4f,
     @location(1) uv: vec2f,
     @location(2) @interpolate(flat) kind: i32,
+    @location(3) normal: vec3f,
+    @location(4) @interpolate(flat) material: u32,
+    @location(5) world: vec3f,
 }
 
 @vertex fn monitor(@builtin(vertex_index) index: u32, @builtin(instance_index) k: u32) -> Vertex {
     let xy = array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
-    return Vertex(vec4f(xy[index],0,1),vec4f(1),0.5+0.5*xy[index],i32(k));
+    return Vertex(vec4f(xy[index],0,1),vec4f(1),0.5+0.5*xy[index],i32(k),vec3f(0),0,vec3f(0));
 }
 @fragment fn heatmap(v: Vertex) -> @location(0) vec4f {
-    return vec4f(palette(sampleMap(u32(v.kind),v.uv)),1);
+    return vec4f(palette(sampleMap(u32(v.kind),v.uv),view.whitePlots!=0),1);
 }
 
 fn project(p: vec3f) -> vec4f {
     let a = vec4f(p,1);
-    return vec4f(dot(view.right,a),dot(view.up,a),dot(view.depth,a),1);
+    return vec4f(dot(view.right,a),dot(view.up,a),dot(view.depth,a),dot(view.clipW,a));
 }
 @vertex fn mesh(@location(0) p: vec3f, @location(1) color: vec4f,
-                @location(2) uv: vec2f, @location(3) kind: f32) -> Vertex {
-    return Vertex(project(p),color,uv,i32(kind));
+                @location(2) uv: vec2f, @location(3) kind: f32,
+                @location(4) surfaceData: vec4f) -> Vertex {
+    var position=project(p);
+    // The reference grid is drawn first. It must not occlude hardware
+    // when inspecting a rolled mirror from underneath.
+    if kind==-2.0 { position.z=position.w; }
+    return Vertex(position,color,uv,i32(kind),surfaceData.xyz/view.gain.xyz,u32(surfaceData.w),p);
+}
+
+// Static hardware uses a single shadow map in assembly space. Orbiting
+// never invalidates it. The centered model spans at most 6000 in each axis.
+const keyLight=vec3f(.36,-.48,.8);
+fn lightSpace(p: vec3f) -> vec3f {
+    return vec3f(dot(p,vec3f(.8,.6,0))/5300.0,
+                 dot(p,vec3f(-.48,.64,.6))/5300.0,
+                 .5-dot(p,keyLight)/10600.0);
+}
+@vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return vec4f(lightSpace(p),1);
+}
+fn visibility(p: vec3f) -> f32 {
+    if view.gain.w==0 { return 1; }
+    let point=lightSpace(p);
+    let uv=point.xy*vec2f(.5,-.5)+.5;
+    let pixel=1.0/vec2f(textureDimensions(shadowMap));
+    var lit=0.0;
+    for(var y=-1;y<=1;y++) {
+        for(var x=-1;x<=1;x++) {
+            lit+=textureSampleCompareLevel(shadowMap,shadowSampler,uv+vec2f(f32(x),f32(y))*pixel,point.z);
+        }
+    }
+    return lit/9.0;
+}
+
+// Glow's eight directional lights, Phong highlights and grazing reflection.
+fn illuminate(v: Vertex, contour: f32) -> vec4f {
+    if v.material==0u { return v.color; }
+    let mat=materials[v.material-1u];
+    let eye=normalize(view.eye.xyz-v.world*view.gain.xyz*view.eye.w);
+    let n=faceForward(normalize(v.normal),-eye,v.normal);
+    var diffuse=0.0;
+    var specular=0.0;
+    for(var i=0u;i<8u;i++) {
+        let light=(2.0*vec3f(vec3u(i,i>>1u,i>>2u)&vec3u(1))-1.0)*0.577350269;
+        let ndl=dot(n,light);
+        diffuse+=max(0.0,ndl);
+        if ndl>0 {
+            specular+=pow(max(0.0,dot(reflect(-light,n),eye)),max(1.0,mat.specular.w*1.6));
+        }
+    }
+    let rim=pow(clamp(1.0-dot(n,eye),0.0,1.0),5.0);
+    let base=.28*mat.ambient.rgb+.22*.45*diffuse*mat.diffuse.rgb;
+    // A key and a broad overhead reflection separate parallel metal plates
+    // that have nearly identical shading under the symmetric fill lights.
+    let direct=max(0.0,dot(n,keyLight));
+    let sky=reflect(-eye,n);
+    let panel=smoothstep(.1,.9,sky.z)+.45*pow(max(0.0,sky.x),12.0);
+    let shine=(.75*specular+.25*rim+.23*panel)*mat.specular.rgb;
+    let light=visibility(v.world+n*2.0);
+    let metal=base*(.60+.32*n.z)+shine+mat.ambient.rgb*(.12+.36*direct);
+    let shaded=metal*(.64+.36*light)*vec3f(.97,1,1.07);
+    let edge=select(vec3f(.56,.62,.69)+.25*mat.specular.rgb,vec3f(.07,.10,.14),view.light!=0);
+    return vec4f(mix(shaded,edge,.48*contour),1);
 }
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
     let spacing = max(fwidth(v.uv),vec2f(0.001));
+    let dEdge=v.color/max(fwidth(v.color),vec4f(.000001));
+    let contour=1.0-smoothstep(.15,1.05,min(min(dEdge.x,dEdge.y),min(dEdge.z,dEdge.w)));
     if v.kind==-2 {
         let q = v.uv;
         let d = abs(fract(q-0.5)-0.5)/spacing;
         let line = 1.0-smoothstep(0.0,1.0,min(d.x,d.y));
         let a = 1.0-smoothstep(3.0,12.0,length(q*vec2f(1.15,0.83)));
+        if view.light!=0 { return vec4f(.20,.33,.47,a*(line*.24+.012)); }
         return vec4f(.34,.51,.68,a*(line*0.32+0.018));
     }
+    let lit=illuminate(v,contour);
     if v.kind>=0 {
         let k = u32(v.kind);
         if k>=4u {
-            let t = log(1.0+1000.0*sampleMap(k,v.uv))/log(1001.0);
-            let base = vec3f(0.12,0.28,0.4);
-            let col = mix(base,palette(t*t),smoothstep(0.0,0.25,t));
+            let data = sampleMap(k,v.uv);
+            let t = data.w;
+            let light=view.light!=0;
+            let base = select(vec3f(0.12,0.28,0.4),vec3f(.54,.72,.85),light);
+            let col = mix(base,palette(data,false),smoothstep(0.0,0.25,t));
             let edge = min(v.uv,1.0-v.uv);
             if view.scale.w<0.0 {
-                if abs(v.uv.x-0.8)<spacing.x*0.75 { return vec4f(1,.95,.8,.8); }
-                if any(edge<spacing*1.25) { return vec4f(.45,.86,1,.64); }
+                if abs(v.uv.x-0.8)<spacing.x*0.75 {
+                    return select(vec4f(1,.95,.8,.8),vec4f(.10,.21,.34,.85),light);
+                }
+                if any(edge<spacing*1.25) {
+                    return select(vec4f(.45,.86,1,.64),vec4f(.07,.30,.48,.72),light);
+                }
             }
             return vec4f(col,0.21+0.75*smoothstep(0.0,0.45,t));
         }
         let uv = 0.5+0.5*v.uv/maps[k].xy;
-        let t = sampleMap(k,uv);
-        return mix(v.color,vec4f(palette(t),1),smoothstep(0.0,0.08,t));
+        let data = sampleMap(k,uv);
+        return mix(lit,vec4f(palette(data,false),1),smoothstep(0.0,0.08,data.w*data.w));
     }
-    return v.color;
+    return lit;
 }
 
 @vertex fn rays(@builtin(vertex_index) index: u32, @builtin(instance_index) ray: u32) -> Vertex {
@@ -101,8 +203,11 @@ fn project(p: vec3f) -> vec4f {
     let blocked = h.mirror.w<2.0;
     var p = points[index];
     if blocked && index>=2u { p=aperture; }
-    let c = select(vec3f(1,.66,.17),vec3f(1,.39,.12),blocked);
-    return Vertex(project(p*view.scale.xyz),vec4f(c,view.scale.w*select(1.0,0.4,blocked)),vec2f(0),-1);
+    let amber = select(vec3f(1,.66,.17),vec3f(1,.39,.12),blocked);
+    let col = rayColors[ray];
+    let c = select(col.rgb,amber,style.x!=0u);
+    let a = select(col.a,1.0,style.y!=0u)*view.scale.w*select(1.0,0.4,blocked);
+    return Vertex(project(p*view.scale.xyz),vec4f(c,a),vec2f(0),-1,vec3f(0),0,p);
 }
 @fragment fn glow(v: Vertex) -> @location(0) vec4f {
     return v.color;

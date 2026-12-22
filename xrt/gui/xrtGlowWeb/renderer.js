@@ -1,5 +1,6 @@
 import {bindings,shader} from './simulation.js';
-import {camera,geometry,home,orbit} from './scene.js';
+import {assembly,camera,geometry,home,orbit} from './scene.js';
+import {stride} from './optics.js';
 
 // Only the display transform sees these multipliers. Keep typed values exact
 // even when their logarithms fall between adjacent slider ticks.
@@ -41,17 +42,24 @@ function scaleControls(redraw) {
     return {factors,initialize};
 }
 
-export async function renderer(device,sim) {
+export async function renderer(device,sim,presets) {
     const module=await shader(device,'view.wgsl');
     const format=navigator.gpu.getPreferredCanvasFormat();
-    const uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    const uniform=device.createBuffer({size:128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    const materials={},values=[];
+    for(const [key,[ambient,diffuse,specular,shininess]] of Object.entries(presets)) {
+        materials[key]=1+values.length/12;
+        values.push(...ambient,0,...diffuse,0,...specular,shininess);
+    }
+    const table=device.createBuffer({size:values.length*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    device.queue.writeBuffer(table,0,new Float32Array(values));
     const atlas=sim.texture.createView();
     const alpha={srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'};
-    const meshLayout={arrayStride:40,attributes:['float32x3','float32x4','float32x2','float32']
-        .map((format,shaderLocation)=>({shaderLocation,format,offset:[0,12,28,36][shaderLocation]}))};
-    async function pipeline(vertex,fragment,resources,transparent=false) {
+    const meshLayout={arrayStride:4*stride,attributes:['float32x3','float32x4','float32x2','float32','float32x4']
+        .map((format,shaderLocation)=>({shaderLocation,format,offset:[0,12,28,36,40][shaderLocation]}))};
+    async function pipeline(vertex,fragment,resources,{transparent=false,additive=false}={}) {
         const scene=vertex!=='monitor',ray=vertex==='rays';
-        const blend=scene ? {color:ray ? {...alpha,dstFactor:'one'} : alpha,
+        const blend=scene ? {color:additive ? {...alpha,dstFactor:'one'} : alpha,
             alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}} : undefined;
         const pipeline=await device.createRenderPipelineAsync({
             layout:'auto',vertex:{module,entryPoint:vertex,buffers:vertex==='mesh'?[meshLayout]:[]},
@@ -64,11 +72,24 @@ export async function renderer(device,sim) {
         const group=bindings(device,pipeline,resources);
         return pass=>{ pass.setPipeline(pipeline); pass.setBindGroup(0,group); };
     }
-    const [mesh,rays,monitor,sections]=await Promise.all([
-        pipeline('mesh','surface',[atlas,sim.stats,sim.maps,uniform]),
-        pipeline('rays','glow',[null,null,null,uniform,sim.paths,sim.model]),
-        pipeline('monitor','heatmap',[atlas,sim.stats,sim.maps]),
-        pipeline('mesh','surface',[atlas,sim.stats,sim.maps,uniform],true)
+    const shadowMap=device.createTexture({size:[2048,2048],format:'depth24plus',
+        usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}).createView();
+    const shadowSampler=device.createSampler({compare:'less-equal',minFilter:'linear',magFilter:'linear'});
+    const shadow=await device.createRenderPipelineAsync({
+        layout:'auto',vertex:{module,entryPoint:'shadow',buffers:[meshLayout]},
+        depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less',
+            depthBias:4,depthBiasSlopeScale:2}
+    });
+    const solids=[atlas,sim.stats,sim.maps,uniform,null,null,sim.style,null,table,shadowMap,shadowSampler];
+    const paths=[null,null,null,uniform,sim.paths,sim.model,sim.style,sim.rayColors];
+    // Additive rays saturate on a white background. Both pipelines share
+    // the same paths and color buffer so a theme change is just a redraw.
+    const [mesh,rays,lightRays,monitor,sections]=await Promise.all([
+        pipeline('mesh','surface',solids),
+        pipeline('rays','glow',paths,{additive:true}),
+        pipeline('rays','glow',paths),
+        pipeline('monitor','heatmap',[atlas,sim.stats,sim.maps,uniform,null,null,sim.style]),
+        pipeline('mesh','surface',solids,{transparent:true})
     ]);
     const canvas=document.querySelector('#world');
     const plots=[...document.querySelectorAll('.plot canvas')];
@@ -87,6 +108,7 @@ export async function renderer(device,sim) {
     let depth,color,scene,vertices,view,otherView,queued=false;
     const drawRays=document.querySelector('#rays');
     const caustic=document.querySelector('#caustic');
+    const projection=document.querySelector('#projection');
     const inspect=document.querySelector('#inspect');
     const controls=document.querySelector('#viewport');
     const sectionLabels=document.querySelector('#sectionLabels');
@@ -103,19 +125,24 @@ export async function renderer(device,sim) {
             depth=attachment('depth24plus');
             color=attachment(format);
         }
-        const cam=camera(scene,view,canvas.clientWidth,canvas.clientHeight,inspecting,scales.factors);
+        const cam=camera(scene,view,canvas.clientWidth,canvas.clientHeight,inspecting,scales.factors,
+            projection.value==='perspective');
+        const {theme,histograms}=document.documentElement.dataset;
+        const light=theme==='light';
+        const opacity=caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
         device.queue.writeBuffer(uniform,0,new Float32Array([
-            ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : caustic.checked ? .008 : .023
+            ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : opacity,
+            ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white')
         ]));
         const pass=cmd.beginRenderPass({
             colorAttachments:[{view:color.createView(),resolveTarget:contexts[0].getCurrentTexture().createView(),
-                clearValue:[.038,.064,.105,1],loadOp:'clear',storeOp:'discard'}],
+                clearValue:light?[1,1,1,1]:[.038,.064,.105,1],loadOp:'clear',storeOp:'discard'}],
             depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'}
         });
         mesh(pass);
         pass.setVertexBuffer(0,vertices);
         if(!inspecting) pass.draw(scene.solidCount);
-        if(inspecting||caustic.checked) {
+        if(!scene.size && (inspecting||caustic.checked)) {
             sections(pass);
             const start=scene.solidCount+(inspecting?24:0);
             const farX=cam.depth[0]<0 ? 0 : 1;
@@ -123,11 +150,15 @@ export async function renderer(device,sim) {
             pass.draw(12,1,start+12);
             pass.draw(6,1,start+(1-farX)*6);
         }
-        if(drawRays.checked&&!inspecting) {
-            rays(pass);
+        if(!scene.size && drawRays.checked&&!inspecting) {
+            (light?lightRays:rays)(pass);
             pass.draw(6,1024);
         }
         pass.end();
+        if(scene.size) {
+            device.queue.submit([cmd.finish()]);
+            return;
+        }
         sectionLabels.hidden=!inspecting;
         document.querySelector('#labels').hidden=inspecting;
         document.querySelector('#scale').hidden=!inspecting;
@@ -135,17 +166,24 @@ export async function renderer(device,sim) {
         if (inspecting) {
             const anchors=[[0,0,0],[0,6400,1350],[1350,4000,0],[0,4000,1350]];
             Array.from(sectionLabels.children).forEach((label,k)=>{
-                const [x,y]=cam.project(anchors[k]);
+                const pos=cam.project(anchors[k]);
+                label.hidden=!pos;
+                if(!pos) return;
+                const [x,y]=pos;
                 label.style.left=x+'px';
                 label.style.top=(y+(k===2?14:-14))+'px';
             });
         }
         labels.forEach((label,i)=>{
-            const [x,y]=cam.project(scene.labels[i]);
+            const pos=cam.project(scene.labels[i]);
+            label.style.visibility=pos?'':'hidden';
+            if(!pos) return;
+            const [x,y]=pos;
             label.style.left=x+'px';
-            const lift=cam.verticalExtent(...[[370,520,370],[880,110,564],
-                [990,900,380],[900,45,660]][i]);
-            label.style.top=(y+([1,2].includes(i)?1:-1)*(lift+16))+'px';
+            const lift=cam.verticalExtent(scene.labels[i],scene.extents[i],y);
+            const below=i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
+            label.classList.toggle('below',below);
+            label.style.top=(y+(below?1:-1)*(lift+22))+'px';
         });
         if(includeMaps) plots.forEach((el,k)=>{
             if(!el.clientWidth) return;
@@ -202,22 +240,34 @@ export async function renderer(device,sim) {
         inspect.firstChild.textContent=inspecting?'Beamline ':'View caustic ';
         redraw();
     };
-    drawRays.onchange=caustic.onchange=redraw;
+    drawRays.onchange=caustic.onchange=projection.onchange=redraw;
     function update(p,maps) {
-        scene=geometry(p,maps);
-        scales.initialize(p.name,scene.scale);
+        scene=p.parts?assembly(p,materials):geometry(p,maps,materials);
+        if(!p.parts) scales.initialize(p.name,scene.scale);
+        else if(inspecting) inspect.click();
         if(needsFit) {
             view=home(scene,scales.factors,inspecting);
             otherView=home(scene,scales.factors,!inspecting);
             needsFit=false;
         }
-        sectionScale='X ±'+maps[17].toFixed(2)+' mm   ·   Z ±'+maps[21].toFixed(2)+' mm   ·   Screen '+p.distance+' m';
+        if(!p.parts) sectionScale='X ±'+maps[17].toFixed(2)+' mm   ·   Z ±'+maps[21].toFixed(2)+' mm   ·   Screen '+p.distance+' m';
         if(!vertices || scene.data.byteLength>vertices.size) {
             vertices?.destroy();
             vertices=device.createBuffer({size:scene.data.byteLength,
                 usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
         }
         device.queue.writeBuffer(vertices,0,scene.data);
+        if(p.parts) {
+            const cmd=device.createCommandEncoder();
+            const pass=cmd.beginRenderPass({colorAttachments:[],depthStencilAttachment:{
+                view:shadowMap,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}});
+            pass.setPipeline(shadow);
+            pass.setVertexBuffer(0,vertices);
+            pass.draw(scene.solidCount);
+            pass.end();
+            device.queue.submit([cmd.finish()]);
+            return;
+        }
         labels[1].hidden=!p.slitY;
         plots[1].closest('article').hidden=!p.slitY;
     }
