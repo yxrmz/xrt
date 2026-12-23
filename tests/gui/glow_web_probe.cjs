@@ -411,12 +411,15 @@ async function run(browser) {
         const {simulation,batch,shader,target,bindings}=await import('./simulation.js');
         const {pathFloats}=await import('./propagation.js');
         const {readQook}=await import('./qook.js');
-        const {scanURL}=await import('./library.js');
+        const {scanURL,compatibility}=await import('./library.js');
         const catalog=await scanURL('./templates/catalog.json');
         const projects=await Promise.all(catalog.files.map(async item=>readQook(await item.read(),item.path)));
         const scenes=['glow_toroid.xml','toroid_focus.xml','toroid_focus_lips.xml','BioXAS_Main.xml']
             .map(name=>projects.find(s=>s.name===name));
-        for(const project of projects) {
+        for(const [i,project] of projects.entries()) {
+            const actual=compatibility(project);
+            if(catalog.files[i].hint!==actual)
+                throw Error('Update compatibility.json for '+project.name+' to '+actual);
             if(!project.xml.length) throw Error('Empty '+project.name);
             if(project.layout && project.layout.length!==project.xml.length) throw Error('Incomplete layout');
         }
@@ -960,7 +963,8 @@ async function run(browser) {
             {type:'blob',path:'optics/other.xml'},{type:'blob',path:'optics/sub/more.xml'},
             {type:'blob',path:'optics/readme.md'},{type:'blob',path:'outside.xml'}]}});
         if(u===base+'catalog.json') return route.fulfill({headers,json:{
-            name:'Test library',templates:['a/beam.xml',{path:'b/beam.xml'}]}});
+            name:'Test library',templates:['a/beam.xml',{path:'b/beam.xml'},'bad.xml'],
+            compatibility:{'b/beam.xml':'layout'}}});
         const body=u.endsWith('bad.xml')?'<Project/>':source.replace('[0, 6000, 0]','[0, 6250, 0]');
         return route.fulfill({headers,body,contentType:'application/xml'});
     });
@@ -971,23 +975,42 @@ async function run(browser) {
         await page.waitForFunction(()=>!document.querySelector('#libraries').hasAttribute('aria-busy'));
     };
     const choices=()=>page.locator('#scene optgroup:first-child option').allTextContents();
+    const compatibilityOf=name=>page.getAttribute('#scene option[value="'+name+'"]','data-compatibility');
     const builtins=await choices();
     assert.ok(builtins.includes('lens1.xml') && builtins.includes('BioXAS_Main_figerr.xml'));
+    assert.equal(await compatibilityOf('BioXAS_Main.xml'),'trace');
+    assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'idealized');
+    assert.equal(await compatibilityOf('Balder.xml'),'layout');
+    assert.equal(await compatibilityOf('tripod_mirror.xml'),'mounted');
+    assert.match(await page.getAttribute('#scene option[value="Balder.xml"]','aria-label'),/Layout only/);
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     await page.selectOption('#scene','Balder.xml');
     await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');
+    assert.match(await page.getAttribute('#scene','title'),/BentFlatMirror/);
     assert.equal(await page.locator('#elements details').count(),17);
     assert.ok(!await page.isVisible('#footprints'));
     await loadURL(base+'new.xml');
     assert.equal(await page.inputValue('#scene'),'new.xml');
     assert.equal(await page.inputValue('#distance'),'3.25');
     await loadURL(base+'catalog.json');
-    assert.deepEqual(await choices(),['a/beam.xml','b/beam.xml']);
+    assert.deepEqual(await choices(),['a/beam.xml','b/beam.xml','bad.xml']);
+    assert.equal(await compatibilityOf('bad.xml'),'unknown');
+    assert.equal(await compatibilityOf('b/beam.xml'),'layout');
     assert.ok(requests.includes(base+'a/beam.xml') && !requests.includes(base+'b/beam.xml'));
     await page.selectOption('#scene','b/beam.xml');
     await page.waitForFunction(()=>!document.querySelector('#libraries').hasAttribute('aria-busy'));
     assert.ok(requests.includes(base+'b/beam.xml'));
+    assert.equal(await compatibilityOf('b/beam.xml'),'trace');
+    await page.selectOption('#scene','bad.xml');
+    await page.waitForSelector('#library:popover-open');
+    assert.equal(await compatibilityOf('bad.xml'),'error');
+    assert.equal(await page.inputValue('#scene'),'b/beam.xml');
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     await loadURL('https://github.com/user/templates/tree/stable/optics');
     assert.deepEqual(await choices(),['other.xml','sub/more.xml']);
+    assert.equal(await compatibilityOf('other.xml'),'trace');
+    assert.equal(await compatibilityOf('sub/more.xml'),'unknown');
     assert.ok(requests.includes(raw+'other.xml'));
     await loadURL(base+'bad.xml');
     assert.match(await page.locator('#libraryMessage').innerText(),/Qook/);

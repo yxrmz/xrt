@@ -5,6 +5,35 @@ const configURL=new URL('./webglow.json',import.meta.url);
 const xml=name=>/\.xml$/i.test(name);
 const encodePath=path=>path.split('/').map(encodeURIComponent).join('/');
 
+// A catalog can describe unopened projects. Once a file is read, the
+// browser's actual result takes precedence, even for a stale catalog.
+export function compatibility(scene) {
+    if(scene.layout) return 'layout';
+    if(scene.parts) return 'mounted';
+    return scene.figureErrors?'idealized':'trace';
+}
+
+const statuses=new Map([
+    ['trace',['🟢','Ray tracing']],
+    ['idealized',['🟡','Figure errors omitted']],
+    ['mounted',['🟢','Fixed stages']],
+    ['layout',['🔵','Layout only']],
+    ['unknown',['⚪','Unchecked']],
+    ['error',['🔴','Load failed']]
+]);
+const customPicker=CSS.supports('appearance','base-select');
+
+function mark(option,status,reason) {
+    if(!statuses.has(status)) status='unknown';
+    const [dot,label]=statuses.get(status);
+    option.dataset.compatibility=status;
+    option.dataset.status=label;
+    option.title=option.value+' · '+label+(reason?' · '+reason:'');
+    option.setAttribute('aria-label',option.title);
+    // Native platform menus cannot style an individual glyph in an option.
+    if(!customPicker) option.label=dot+' '+option.value+' · '+label;
+}
+
 async function request(url,signal) {
     const result=await fetch(url,{signal,credentials:'omit',cache:'no-cache'});
     if(!result.ok) throw Error('HTTP '+result.status+' loading '+url);
@@ -31,7 +60,7 @@ function catalog(data,url) {
         const path=typeof item==='string'?item:item?.path;
         if(typeof path!=='string' || !xml(path) || path.startsWith('/') || path.includes('\\') ||
             path.split('/').includes('..')) throw Error('Expected relative XML paths in the catalog.');
-        return remote(path,new URL(encodePath(path),url));
+        return {...remote(path,new URL(encodePath(path),url)),hint:data.compatibility?.[path]};
     });
     return entries(data.name||url.hostname,files);
 }
@@ -131,7 +160,11 @@ export async function library(models,activate,preference) {
         const group=(label,files)=>{
             const node=document.createElement('optgroup');
             node.label=label;
-            files.forEach(file=>node.append(new Option(file.path,file.path)));
+            for(const file of files) {
+                const option=new Option(file.path,file.path);
+                mark(option,file.model?compatibility(file.model):file.hint);
+                node.append(option);
+            }
             return node;
         };
         items=[...next.files,...mounted];
@@ -160,12 +193,19 @@ export async function library(models,activate,preference) {
                 if(remember) preference('library',url!==bundled?url:'');
             }
             current=select.selectedIndex=items.indexOf(item);
+            const option=select.options[current];
+            mark(option,compatibility(scene),scene.reason);
+            select.dataset.compatibility=option.dataset.compatibility;
+            select.title=option.title;
             message.textContent='';
             panel.hidePopover();
             activate(scene,opening);
         } catch(e) {
             if(signal.aborted) return;
-            if(active && !scan) select.selectedIndex=current;
+            if(active && !scan) {
+                mark(select.options[requested],'error',e.message);
+                select.selectedIndex=current;
+            }
             message.textContent=e.message==='Failed to fetch'?
                 'Could not reach the server. Check the URL and cross-origin access.':e.message;
             message.classList.add('invalid');

@@ -1,0 +1,18 @@
+{
+  "1crystal.xml": "trace",
+  "1crystal_sc.xml": "trace",
+  "1crystal_tst.xml": "trace",
+  "4crystals.xml": "layout",
+  "Balder.xml": "layout",
+  "BioXAS_Main.xml": "trace",
+  "BioXAS_Main_figerr.xml": "idealized",
+  "canted_undulators.xml": "layout",
+  "glow_toroid.xml": "trace",
+  "lens1.xml": "layout",
+  "lens3.xml": "layout",
+  "mask_tests.xml": "layout",
+  "testAlignment.xml": "layout",
+  "testGrating.xml": "layout",
+  "toroid_focus.xml": "idealized",
+  "toroid_focus_lips.xml": "idealized"
+}

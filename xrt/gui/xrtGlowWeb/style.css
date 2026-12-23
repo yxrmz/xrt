@@ -262,6 +262,34 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 }
 @media(max-width:740px){#frozen{display:none}}
 #scene{width:clamp(195px,19vw,330px);min-width:0;text-overflow:ellipsis}
+@supports (appearance:base-select){
+    #scene,#scene::picker(select){appearance:base-select}
+    #scene{display:flex;align-items:center;gap:9px;padding:6px 10px;white-space:nowrap;overflow:hidden}
+    #scene::picker-icon{margin-left:auto;color:var(--muted)}
+    #scene::picker(select){background:var(--overlay);color:var(--ink);border:1px solid var(--outline);
+        width:max-content;min-width:anchor-size(width);max-width:calc(100vw - 24px);max-height:70dvh;
+        padding:4px;border-radius:8px;box-shadow:0 8px 24px #0003;scrollbar-width:thin;font-size:13px}
+    #scene optgroup{color:var(--muted);font-size:12px;padding:4px 0}
+    #scene option{color:var(--secondary);font:400 13px/1.4 "Segoe UI",system-ui,sans-serif;
+        display:flex;gap:9px;align-items:center;cursor:pointer;padding:5px 9px;border-radius:4px;
+        overflow-wrap:anywhere;white-space:normal}
+    #scene option:checked{background:var(--rule);color:var(--ink);font-weight:600}
+    #scene option:is(:hover,:focus-visible){background:var(--track);color:var(--ink)}
+    #scene option::checkmark{display:none}
+    #scene option::after{content:attr(data-status);margin-left:auto;padding-left:12px;
+        font-size:11px;font-weight:400;color:var(--caption);text-align:right;flex-shrink:0}
+    #scene[data-compatibility]::before,#scene option::before{content:"";width:8px;height:8px;
+        border-radius:50%;flex:none;background:var(--dot,var(--muted))}
+    [data-compatibility=trace],[data-compatibility=mounted]{--dot:#41ce95}
+    [data-compatibility=idealized]{--dot:#ffbd51}
+    [data-compatibility=layout]{--dot:#73adff}
+    [data-compatibility=error]{--dot:#ff7676}
+    [data-theme=light] :is([data-compatibility=trace],[data-compatibility=mounted]){--dot:#008559}
+    [data-theme=light] [data-compatibility=idealized]{--dot:#b66a00}
+    [data-theme=light] [data-compatibility=layout]{--dot:#3876c8}
+    [data-theme=light] [data-compatibility=error]{--dot:#bc3041}
+    [data-compatibility=unknown]{--dot:var(--muted)}
+}
 #libraries[aria-busy=true]{border-color:var(--accent)}
 #library{position:fixed;inset:auto;margin:0;width:min(465px,calc(100vw - 20px));padding:17px;
     background:var(--bg);border:1px solid var(--outline);color:var(--ink);border-radius:10px;box-shadow:0 14px 34px #0005}

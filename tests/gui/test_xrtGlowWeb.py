@@ -37,7 +37,12 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(len(line.flowU), 4)
         settings = json.loads((self.site / 'webglow.json').read_text())
         catalog = self.site / settings['catalog']
-        files = json.loads(catalog.read_text())['templates']
+        manifest = json.loads(catalog.read_text())
+        files = manifest['templates']
+        self.assertEqual(set(manifest['compatibility']), set(files))
+        self.assertEqual(manifest['compatibility']['BioXAS_Main.xml'], 'trace')
+        self.assertEqual(manifest['compatibility']['BioXAS_Main_figerr.xml'], 'idealized')
+        self.assertEqual(manifest['compatibility']['Balder.xml'], 'layout')
         self.assertIn(settings['defaultTemplate'], files)
         self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
         for name in files:
