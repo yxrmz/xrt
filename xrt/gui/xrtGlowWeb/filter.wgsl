@@ -38,8 +38,11 @@ fn sampleBin(index:u32, weighted:bool) -> vec4f {
         if group==0u {
             let b=4u*index;
             rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
+        } else if style.z>=AXES-2u {
+            let b=12u*MAP_BINS+3u*(2u*index+style.z-(AXES-2u));
+            rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
         } else {
-            let b=3u*(index*AXES+style.z);
+            let b=3u*(index*(AXES-2u)+style.z);
             rgb=vec3u(sums[b],sums[b+1u],sums[b+2u]);
         }
     }

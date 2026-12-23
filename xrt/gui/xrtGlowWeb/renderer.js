@@ -203,7 +203,7 @@ export async function renderer(device,sim,presets,reveal) {
         const {theme,histograms}=document.documentElement.dataset;
         const light=theme==='light';
         // At physical scale a whole mounted beam can land on one pixel.
-        const opacity=scene.size && !detail ? (light ? .005 : .004) :
+        const opacity=scene.lenses && detail ? (light ? .009 : .012) : scene.size && !detail ? (light ? .005 : .004) :
             caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
         const frame=new Float32Array([
             ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : opacity,
@@ -284,11 +284,12 @@ export async function renderer(device,sim,presets,reveal) {
             label.style.left=x+'px';
             const lift=cam.verticalExtent(point,scene.extents[i],y);
             const below=scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
+                scene.straight ? i%2===1 && i<scene.labels.length-1 :
                 i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
             label.classList.toggle('below',below);
             const top=y+(below?1:-1)*(lift+22);
             label.style.top=top+'px';
-            if(scene.size || scene.labels.length>4) {
+            if(scene.size || scene.lenses || scene.straight || scene.labels.length>4) {
                 const half=label.offsetWidth/2,cy=top+(below?8:-8);
                 const clearance=scene.channel?42:24;
                 if(placed.some(([px,py,w])=>Math.abs(x-px)<half+w+12 && Math.abs(cy-py)<clearance))
@@ -366,19 +367,20 @@ export async function renderer(device,sim,presets,reveal) {
         if(matchMedia('(max-width:920px)').matches) canvas.scrollIntoView({block:'nearest'});
     }
     drawRays.onchange=caustic.onchange=projection.onchange=redraw;
-    let overview;
+    let overview,rebuildLens;
     function detailLabel() {
-        hardware.textContent=detail?'Full beamline':scene.channel?'View DCM':'View assembly';
+        hardware.textContent=detail?'Full beamline':scene.channel?'View DCM':scene.lenses?'Lens section':'View assembly';
     }
     hardware.onclick=()=>{
         detail=!detail;
         detailLabel();
-        if(!scene.channel) return fit();
+        if(!scene.channel && !scene.lenses) return fit();
+        rebuildLens?.();
         const strip=document.querySelector('#plots');
         if(detail) {
             overview={view,values:scales.values,scroll:strip.scrollLeft};
             scales.setProportions(Array(3).fill(Math.max(...overview.values)));
-            const index=scene.channel.index;
+            const index=(scene.channel||scene.lenses).index;
             const pitch=parseFloat(strip.style.getPropertyValue('--step'));
             strip.scrollLeft=index*pitch;
             fit();
@@ -391,7 +393,9 @@ export async function renderer(device,sim,presets,reveal) {
         }
     };
     function update(p,maps,line) {
-        scene=p.parts?assembly(p,materials,line,maps):geometry(p,maps,materials,line);
+        scene=p.parts?assembly(p,materials,line,maps):geometry(p,maps,materials,line,detail&&!needsFit);
+        rebuildLens=scene.lenses?()=>update(p,maps,line):null;
+        sectionLabels.firstElementChild.textContent=scene.referenceName||'Mirror';
         scene.options=p.viewOptions||[];
         scene.nodes=line.nodes;
         scene.parts.forEach((part,i)=>{
@@ -408,7 +412,7 @@ export async function renderer(device,sim,presets,reveal) {
             overview=null;
         }
         scales.initialize(p.name,scene.scale);
-        hardware.hidden=!p.parts && !scene.channel;
+        hardware.hidden=!p.parts && !scene.channel && !scene.lenses;
         if(needsFit) {
             if(inspecting) inspect.click();
             detail=false;
@@ -423,7 +427,7 @@ export async function renderer(device,sim,presets,reveal) {
         scene.labelOrder=nodes.map((_,i)=>i);
         // Give the sample and reflectors first choice of space on long lines.
         if(line.serial) {
-            const priority=i=>i===screen?0:nodes[i].kind==='mirror'?1:2;
+            const priority=i=>i===screen?0:nodes[i].kind==='mirror'||nodes[i].lens?1:2;
             scene.labelOrder.sort((a,b)=>priority(a)-priority(b));
         }
         const span=i=>+maps[4*(count+i)+1].toPrecision(3);

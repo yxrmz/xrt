@@ -428,7 +428,7 @@ async function run(browser) {
 
     const samples=await page.evaluate(async()=>{
         const {simulation,batch,shader,target,bindings}=await import('./simulation.js');
-        const {pathFloats}=await import('./propagation.js');
+        const {pathFloats,maxElements}=await import('./propagation.js');
         const {readQook}=await import('./qook.js');
         const {scanURL,compatibility}=await import('./library.js');
         const catalog=await scanURL('./templates/catalog.json');
@@ -593,15 +593,16 @@ async function run(browser) {
         // Compare identical inputs against desktop xrt, independent of the
         // Monte Carlo emission and alignment. Scan both mirror critical edges
         // and the narrow energy passband of the symmetric crystal.
-        async function scanOptics() {
+        async function scanOptics(balder=false) {
             const radiation=await (await fetch('./radiation.wgsl')).text();
             const module=await shader(device,'trace.wgsl',radiation+`
                 @group(0) @binding(13) var<storage,read_write> scan:array<vec4f>;
                 @compute @workgroup_size(128)
                 fn checkOptics(@builtin(global_invocation_id) id:vec3u) {
-                    let e=7998.+f32(id.x)/32.;
-                    let sine=array<f32,4>(1.,.0001*f32(id.x+1u),sin(.41544722),.00005*f32(id.x+1u));
-                    let step=array<u32,4>(2,4,6,11);
+                    let e=${balder?'9999.':'7998.'}+f32(id.x)/32.;
+                    let s=.00005*f32(id.x+1u);
+                    let sine=array<f32,4>(${balder?'s,sin(.19910055),sin(.19910055),s':'1.,2.*s,sin(.41544722),s'});
+                    let step=array<u32,4>(${balder?'5,7,8,12':'2,4,6,11'});
                     for(var j=0u;j<4u;j++) {
                         let f=amplitudes(model.nodes[step[j]],e-model.start.w,sine[j]);
                         scan[128u*j+id.x]=vec4f(e,sine[j],dot(f.xy,f.xy),dot(f.zw,f.zw));
@@ -816,8 +817,130 @@ async function run(browser) {
             const w=k=>joined[pathFloats*i+4*(k+1)+3];
             check(w(7)===(w(6)>0?7:w(4)>0?5:0),'Invalid detector ray segment');
         }
+        const lensRays=[];
+        const prescription=await catalog.files.find(f=>f.path==='lens1.xml').read();
+        for(const kind of ['lens1.xml','lens3.xml','ParaboloidFlatLens',
+                           'DoubleParabolicCylinderLens','ParabolicCylinderFlatLens']) {
+            const p=projects.find(s=>s.name===kind)||
+                await readQook(prescription.replaceAll('DoubleParaboloidLens',kind),kind);
+            check(!p.layout,kind+' fell back to layout');
+            await sim.reset(p,'mx');
+            const {screen,nodes}=sim.line;
+            const r=await sim.resolve('raw');
+            check(screen===(kind==='lens3.xml'?7:3) && r.accepted[screen]>16000,kind+' exit footprints');
+            check(nodes[1].lens.count===(kind==='lens3.xml'?1:kind.includes('Flat')?24:12),kind+' lens count');
+            const rays=await read(sim.paths);
+            const samples=[];
+            for(let i=0;i<128;i++) {
+                const j=i*pathFloats,end=j+4+4*screen;
+                check(rays[end+3]===screen && rays[end-1]===screen-1,kind+' ray links');
+                samples.push([rays[j+4],rays[j+6],rays[end],rays[end+2],rays[j+4+4*maxElements+screen]]);
+            }
+            lensRays.push([kind,samples]);
+        }
+        const oversized=await readQook(prescription.replace('(2000, 9000)','1000000'),'too-many.xml');
+        check(oversized.layout && oversized.reason.includes('64 lenslets'),'Unbounded lens stack');
+        const autoFocus=await readQook(prescription.replace('(2000, 9000)','12')
+            .replace('0.1</focus>','(2000, 9000)</focus>'),'focus.xml');
+        check(Math.abs(autoFocus.steps[1].lens.focus-.1011003)<1e-6,'Automatic lens focus');
+        // Broaden the input to illuminate both the plane rim and the aperture edge.
+        const wide=await readQook(prescription.replace('rect</shape>','round</shape>'),'round.xml');
+        wide.widths=[.35,.35,0,0];
+        await sim.reset(wide);
+        const wideRays=await read(sim.paths);
+        let rim=0,blocked=0;
+        for(let j=0;j<wideRays.length;j+=pathFloats) {
+            const radius=Math.hypot(wideRays[j+4],wideRays[j+6]);
+            if(radius>.651) {
+                check(!wideRays[j+19],'Ray outside circular aperture');
+                blocked++;
+            } else if(radius>.45 && radius<.649) {
+                check(wideRays[j+19]>0 && Math.abs(wideRays[j+16]-wideRays[j+4])<1e-6 &&
+                    Math.abs(wideRays[j+4+4*maxElements+3]-.1473138)<1e-5,'Flat lens rim');
+                rim++;
+            }
+        }
+        check(rim>1000 && blocked>1000,'Insufficient edge samples');
+        await sim.reset({...autoFocus,materials:false});
+        const clear=await read(sim.paths);
+        check(clear[19]>0 && Math.abs(clear[16]-clear[4])<1e-6 &&
+            clear[4+4*maxElements+3]===1,'Geometric lens mode');
+        const masks=projects.find(s=>s.name==='mask_tests.xml');
+        await sim.reset(masks,'my');
+        const hit=await sim.resolve('raw');
+        check(sim.line.reference===2 && hit.accepted[3]>0 &&
+            hit.accepted[4]>0 && hit.accepted[5]>0,'Grid detector and sections');
+        const gridRays=[],paths=await read(sim.paths);
+        for(let j=0;j<paths.length;j+=pathFloats) {
+            gridRays.push([paths[j+4],paths[j+6],paths[j],paths[j+1],
+                paths[j+11],paths[j+15],paths[j+19]]);
+        }
+        const xml=await catalog.files.find(f=>f.path==='mask_tests.xml').read();
+        const oneColumn=await readQook(xml.replace(/<gridAperture01 type="value">[\s\S]*?<\/gridAperture01>/,'')
+            .replace('<nx type="param">1</nx>','<nx>0</nx>')
+            .replace('<pz type="param">1.0</pz>','<pz>1.5</pz>'),'stop.xml');
+        await sim.reset(oneColumn);
+        const inverse=await read(sim.paths);
+        let blockedStops=0;
+        for(let j=0;j<inverse.length;j+=pathFloats) {
+            const x=inverse[j+8],z=inverse[j+10];
+            const blocked=Math.abs(x)<=.25 && [-1.5,0,1.5].some(c=>Math.abs(z-c)<=.25);
+            check(inverse[j+11]===(blocked?-1:1) && inverse[j+15]===(blocked?0:2),
+                'Finite beam stop with a single column');
+            if(blocked) blockedStops++;
+        }
+        check(blockedStops>0,'Beam stop did not intercept any rays');
+        const blades=await readQook(xml.replaceAll('GridAperture','RectangularAperture')
+            .replaceAll('GridBeamStop','RectangularAperture')
+            .replace('<nx type="param">1</nx>',"<blades>{'bottom':0.4,'left':None}</blades>")
+            .replace('<nx type="param">1</nx>',"<kind>['top','right']</kind><opening>[2.5,0.4]</opening>"),
+            'blades.xml');
+        check(blades.steps[1].bounds.join()===',,0.4,' && blades.steps[2].bounds.join()===',0.4,,2.5',
+            'Partial blades and legacy opening order');
+        const bladeMaps=await sim.reset(blades,'my');
+        check(bladeMaps.every(Number.isFinite),'Partial aperture histogram ranges');
+        const cropped=await read(sim.paths);
+        let outside=0;
+        for(let j=0;j<cropped.length;j+=pathFloats) {
+            const first=cropped[j+10]>=.4;
+            const passed=first && cropped[j+12]<=.4 && cropped[j+14]<=2.5;
+            check(cropped[j+11]===(first?1:-1) && cropped[j+15]===(first?(passed?2:-2):0) &&
+                cropped[j+19]===(passed?3:0),'One-sided blade clipping');
+            if(passed && cropped[j+12]<-10) outside++;
+        }
+        check(outside>0,'Missing blade clipped rays outside the drawn aperture');
+        const direct=await readQook(xml.replace(/<gridAperture01 type="value">[\s\S]*?<\/gridBeamStop01>/,''),
+            'direct.xml');
+        await sim.reset(direct);
+        const free=await sim.resolve('raw');
+        check(sim.line.reference===0 && sim.line.screen===1 && free.accepted.slice(1,4).every(v=>v>0),
+            'Source-to-screen propagation and sections');
+        const balder=projects.find(s=>s.name==='Balder.xml');
+        const limitsB=await sim.reset(balder);
+        const rawB=await sim.resolve('raw');
+        const b=sim.line.nodes;
+        check(b.length===18 && b[9].bounds.join()===',,22,','Balder beam stop blade');
+        check(b[5].physical[2]===-680 && b[5].bounds[2]===-670,'VCM physical and optical lengths');
+        check(b[7].optical.tK===102.15 && b[8].optical.tK===133.15 &&
+            close(Math.asin(b[7].axes[1][2]),.20350055,1e-9),'Fixed Balder DCM');
+        check(rawB.accepted.length===20 && rawB.accepted.every(h=>h>0) &&
+            close(rawB.quality[17].power/batch,.233,.015),'Balder sample and caustics');
+        const balderCoefficients=await scanOptics(true);
+        const raysB=await read(sim.paths),balderRays=[];
+        for(let i=0;i<batch && balderRays.length<512;i++) {
+            const j=pathFloats*i,pos=k=>j+4*(k+1);
+            if(!raysB[pos(17)+3]) continue;
+            balderRays.push([raysB[j],raysB[j+1],balder.energies[0]+raysB[j+3],
+                ...[0,5,7,8,12,17].flatMap(k=>Array.from(raysB.subarray(pos(k),pos(k)+3)))]);
+        }
+        for(const axis of ['sx','sz']) {
+            sim.recolor(axis);
+            await sim.resolve('raw');
+            check(sum(await screenMap(limitsB,0))>0 && sim.rays===batch,'Missing Balder '+axis+' RGB');
+        }
         device.destroy();
-        return {rows,coefficients,scenes:scenes.map(({xml,coefficients,...config})=>config)};
+        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,
+            scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the
     // previous beamline's caustic view, anisotropic scale and pause state.
@@ -1003,16 +1126,67 @@ async function run(browser) {
     assert.ok(builtins.includes('lens1.xml') && builtins.includes('BioXAS_Main_figerr.xml'));
     assert.equal(await compatibilityOf('BioXAS_Main.xml'),'trace');
     assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'idealized');
-    assert.equal(await compatibilityOf('Balder.xml'),'layout');
+    assert.equal(await compatibilityOf('Balder.xml'),'trace');
     assert.equal(await compatibilityOf('tripod_mirror.xml'),'mounted');
-    assert.match(await page.getAttribute('#scene option[value="Balder.xml"]','aria-label'),/Layout only/);
+    assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Layout only/);
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
+    for(const name of ['lens1.xml','lens3.xml']) {
+        assert.equal(await compatibilityOf(name),'trace');
+        await page.selectOption('#scene',name);
+        await page.waitForFunction(n=>window.webGlow.beamline().scene===n &&
+            document.querySelector('#hardware').textContent==='Lens section' &&
+            document.querySelector('#status').textContent==='Converged',name);
+        const single=name==='lens1.xml';
+        assert.equal(await page.locator('#elements details').count(),single?3:5);
+        assert.equal(await page.locator('article:not([hidden])').count(),single?4:8);
+        const original=await scales(),total=await page.textContent('#total');
+        await page.click('#hardware');
+        const [a,b,c]=await scales();
+        assert.ok(a===b && b===c);
+        await page.click('#hardware');
+        assert.deepEqual(await scales(),original);
+        assert.equal(await page.textContent('#total'),total);
+    }
+    assert.equal(await compatibilityOf('mask_tests.xml'),'trace');
+    await page.selectOption('#scene','mask_tests.xml');
+    await page.waitForFunction(()=>window.webGlow.beamline().scene==='mask_tests.xml' &&
+        document.querySelector('#status').textContent==='Refining');
+    assert.equal(await page.locator('article:not([hidden])').count(),4);
+    assert.match(await page.textContent('#colorAxis option[value=my]'),/Aperture Z/);
+    const grid=page.locator('[data-element="gridAperture01"]');
+    await grid.locator('summary').click();
+    assert.equal(await grid.locator('[data-path=dx]').inputValue(),'0.5');
+    assert.equal(await grid.locator('[data-path=nx]').getAttribute('step'),'1');
+    await grid.locator('[data-path=nx]').fill('0');
+    await grid.locator('[data-path=nx]').press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Refining');
+    assert.equal(await grid.locator('[data-path=nx]').inputValue(),'0');
+    const modifyGrid=kwargs=>page.evaluate(kwargs=>window.webGlow.command({
+        command:'modify',object_type:'oe',uuid:'gridAperture01',kwargs}),kwargs);
+    await assert.rejects(modifyGrid({nx:1.5}),/integer/);
+    await assert.rejects(modifyGrid({dx:.9,px:.8}),/between/);
+    await modifyGrid({dx:1.5,px:1.5,dz:1});
+    assert.equal(await grid.locator('[data-path=dx]').inputValue(),'1.5');
+    assert.equal(await grid.locator('[data-path=px]').inputValue(),'1.5');
     await page.selectOption('#scene','Balder.xml');
-    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
-    assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');
-    assert.match(await page.getAttribute('#scene','title'),/BentFlatMirror/);
+    await page.waitForFunction(()=>document.querySelector('.detector strong')?.textContent==='FSM Sample' &&
+        document.querySelector('#status').textContent==='Converged');
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
+    assert.equal(await page.locator('article:not([hidden])').count(),18);
     assert.equal(await page.locator('#elements details').count(),17);
     assert.equal(await page.locator('#elements [data-center]').count(),17);
+    const vcm=page.locator('[data-element="VCM"]');
+    await vcm.locator('summary').click();
+    assert.equal(await vcm.locator('[data-path="R"]').inputValue(),'22990.928');
+    assert.equal(await vcm.locator('[data-path="r"]').count(),0);
+    const fixedAngle=page.locator('[data-element="DCM"] [data-path="bragg"]');
+    assert.equal(await fixedAngle.inputValue(),'203.50055');
+    assert.equal(await page.locator('[data-element="BSBlock"] [data-path^="blades."]').count(),1);
+    await page.selectOption('#scene','4crystals.xml');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');
+    assert.match(await page.getAttribute('#scene','title'),/Undulator/);
+    assert.equal(await page.locator('#elements [data-center]').count(),8);
     await page.locator('#elements [data-center]').last().click();
     await openView();
     assert.equal(await page.inputValue('#viewTarget'),await page.locator('#elements summary span').last().textContent());

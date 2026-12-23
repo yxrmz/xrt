@@ -1,19 +1,19 @@
 // Millimetres, radians, +Y along the incident beam, Z up.
 // Each ray is a pure function of its index. Only the first batch is retained.
 // Centers and axes are expressed in the source frame. W components store
-// the kind, two upstream step indices and the round-aperture flag.
+// the kind, two upstream step indices and face flags (1 round, 2 DCM exit).
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f,
 }
 struct Optics {
     widths:vec4f, profile:vec4f,
-    info:vec4f, // element count, reference mirror, terminal screen, horizontal steering
+    info:vec4f, // element count, reference plane, terminal screen, horizontal steering
     start:vec4f, // caustic origin
     nodes:array<Element,MAX_ELEMENTS>,
 }
 struct Hit {
-    angles:vec4f, // slopes, last reflection index, energy offset (eV)
+    angles:vec4f, // slopes, reference hit index, energy offset (eV)
     points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
     power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
 }
@@ -25,7 +25,7 @@ struct Color {
     domains: array<vec4f,AXES>,
 }
 // Each axis has its own RGB sums. Axes defined at the same reference
-// surface share a count (source, last reflection, or screen).
+// surface share a count (source, reference plane, or screen).
 struct Paint {
     rgb: array<vec3u,AXES>,
     eligible: u32,
@@ -82,7 +82,11 @@ fn colorValue(h: Hit, axis:u32) -> f32 {
         case 3u: { return h.points[0].z*1000.0; }
         case 4u: { return h.angles.w; }
         case 5u: { return h.points[u32(h.angles.z)].x; }
-        case 6u: { return h.points[u32(h.angles.z)].y; }
+        case 6u: {
+            let k=u32(h.angles.z);
+            let kind=model.nodes[k].center.w;
+            return select(h.points[k].z,h.points[k].y,kind==2 || kind==4);
+        }
         case 7u: { return h.points[u32(model.info.z)].x; }
         default: { return h.points[u32(model.info.z)].z; }
     }
@@ -113,6 +117,16 @@ fn outside(p:vec2f,box:vec4f) -> bool {
     return any(p<box.xz) || any(p>box.yw);
 }
 
+// Test only the closest rectangle in the finite grid. A beam stop
+// inverts the whole result, including points beyond the outer cells.
+fn passesGrid(e:Element, p:vec2f) -> bool {
+    let pitch=e.outer.xy;
+    let count=e.bounds.zw;
+    let cell=clamp(round(p/pitch),-count,count);
+    let inside=all(abs(p-cell*pitch)<=e.bounds.xy);
+    return inside!=(e.center.w==6.);
+}
+
 // Intersect in physical local coordinates. Start at the global Y of this
 // element so the small grazing-incidence correction isn't added to metres.
 fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
@@ -134,15 +148,23 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     var q=p+d*t;
     var normal=vec3f(0,0,1);
     q.z=0;
-    if e.curve.x!=0 {
+    if e.curve.y!=0 {
         let r=e.curve.x;
         let R=e.curve.y;
         for(var it=0;it<8;it++) {
             q=p+d*t;
-            if abs(q.x)>=r {return missed;}
-            let root=sqrt(r*r-q.x*q.x);
-            let sag=.5*q.y*q.y/R+q.x*q.x/(r+root);
-            normal=vec3f(-q.x/root,-q.y/R,1);
+            // BentFlatMirror is flat across X and pinned at the physical
+            // ends. Toroids add sagittal curvature and pass through z=0.
+            var sag=.5*q.y*q.y/R;
+            normal=vec3f(0,-q.y/R,1);
+            if r!=0 {
+                if abs(q.x)>=r {return missed;}
+                let root=sqrt(r*r-q.x*q.x);
+                sag+=q.x*q.x/(r+root);
+                normal.x=-q.x/root;
+            } else {
+                sag=.5*(q.y*q.y-e.outer.z)/R;
+            }
             let slope=dot(d,normal);
             if slope>=-1e-8 {return missed;}
             if abs(q.z-sag)<1e-6 {q.z=sag; break;}
@@ -199,8 +221,44 @@ fn trace(i:u32,survey:bool) -> Hit {
         if !ray.valid && e.y.w>=0 {ray=beams[u32(e.y.w)];}
         if !ray.valid {continue;}
         if survey && e.curve.z!=0 {alignment(k,ray,e);}
+        if e.center.w==4 {
+            // Like multiple_refract, retain the first and last footprints
+            // regardless of the number of intermediate lenslets.
+            let lens=throughLens(e,ray,h.angles.w,polarization[ray.previous]);
+            if lens.front.w>0 {
+                h.points[k]=vec4f(lens.front.xyz,f32(ray.previous+1u));
+                h.power[k]=lens.front.w;
+            }
+            k+=1u;
+            if !lens.valid {continue;}
+            h.angles.z=f32(k);
+            h.points[k]=vec4f(lens.back,f32(k));
+            h.power[k]=clamp(lens.state.j.x+lens.state.j.y,0.,1.);
+            polarization[k]=lens.state;
+            beams[k]=Ray(model.nodes[k].center.xyz+axes(e)*lens.back,k,lens.direction,true);
+            continue;
+        }
         var surface=vec3f(0,1,0);
-        let hit=intercept(e,ray,&surface);
+        var hit:Ray;
+        var origin=ray.origin;
+        if e.z.w==2 {
+            // For parallel DCM faces, trace the short flight in the first
+            // crystal's frame. The output is exactly parallel to its input,
+            // displaced by twice the normal gap. This avoids subtracting
+            // two large reflected slopes to recover a milliradian angle.
+            let first=model.nodes[ray.previous];
+            let input=beams[u32(first.x.w)];
+            let d=transpose(axes(first))*input.direction;
+            let q=h.points[ray.previous].xy-d.xy*(e.outer.w/d.z);
+            let xy=vec2f(-q.x,q.y-e.outer.z);
+            if outside(xy,e.bounds) {continue;}
+            surface=e.z.xyz;
+            hit=Ray(vec3f(xy,0),ray.previous,input.direction,true);
+            origin=input.origin+2.*e.outer.w*first.z.xyz;
+        } else {
+            hit=intercept(e,ray,&surface);
+            if e.center.w==2 {origin=e.center.xyz+axes(e)*hit.origin;}
+        }
         if !hit.valid {continue;}
         let parent=f32(ray.previous+1u);
         if e.center.w==1 {
@@ -209,8 +267,11 @@ fn trace(i:u32,survey:bool) -> Hit {
                 h.points[k]=vec4f(hit.origin,-parent);
                 continue;
             }
+        } else if (e.center.w==5 || e.center.w==6) && !passesGrid(e,hit.origin.xz) {
+            h.points[k]=vec4f(hit.origin,-parent);
+            continue;
         }
-        if e.center.w==2 {h.angles.z=f32(k);}
+        if e.center.w==2 || k==u32(model.info.y) {h.angles.z=f32(k);}
         h.points[k]=vec4f(hit.origin,parent);
         var state=polarization[ray.previous];
         if e.curve.w>0. {
@@ -220,7 +281,6 @@ fn trace(i:u32,survey:bool) -> Hit {
         h.power[k]=clamp(state.j.x+state.j.y,0.,1.);
         // Screens and slits sample the beam without moving its optical
         // origin. Keep the segment link for rendering through each plane.
-        let origin=select(ray.origin,e.center.xyz+axes(e)*hit.origin,e.center.w==2);
         beams[k]=Ray(origin,k,hit.direction,true);
     }
     return h;
@@ -228,6 +288,7 @@ fn trace(i:u32,survey:bool) -> Hit {
 
 fn coordinates(h:Hit,k:u32) -> vec2f {
     let p=h.points[k];
+    if model.nodes[k].center.w==4 {return p.xy;}
     return select(p.xz,p.yx,model.nodes[k].center.w==2);
 }
 
@@ -276,6 +337,10 @@ fn surveyExit(@builtin(global_invocation_id) id:vec3u) {
     let h=trace(id.x+arrayLength(&paths),false);
     let end=u32(model.info.z);
     if h.points[end].w>0 {
+        let plane=u32(model.info.y);
+        if model.nodes[plane].center.w!=2 && model.nodes[plane].center.w!=4 {
+            measure(plane,coordinates(h,plane));
+        }
         measure(end,coordinates(h,end));
         measureExit(h);
     }
@@ -327,9 +392,9 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
                 if (*paint).eligible>=7u {moments(2u,index,w);}
                 if (*paint).eligible>=9u {moments(3u,index,w);}
             }
-            for(var a=0u;a<(*paint).eligible;a++) {
+            for(var a=0u;a<min((*paint).eligible,AXES-2u);a++) {
                 let rgb=(*paint).rgb[a];
-                let base=3u*(index*AXES+a);
+                let base=3u*(index*(AXES-2u)+a);
                 if weighted {
                     addRGB(base,f32(rgb.r)*w);
                     addRGB(base+1u,f32(rgb.g)*w);
@@ -338,6 +403,20 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
                     atomicAdd(&sums[base],rgb.r);
                     atomicAdd(&sums[base+1u],rgb.g);
                     atomicAdd(&sums[base+2u],rgb.b);
+                }
+            }
+            // The last two axes live after the moment arrays in bins.
+            for(var a=AXES-2u;a<(*paint).eligible;a++) {
+                let rgb=(*paint).rgb[a];
+                let base=12u*MAP_BINS+3u*(2u*index+a-(AXES-2u));
+                if weighted {
+                    addMoment(base,f32(rgb.r)*w);
+                    addMoment(base+1u,f32(rgb.g)*w);
+                    addMoment(base+2u,f32(rgb.b)*w);
+                } else {
+                    atomicAdd(&bins[base],rgb.r);
+                    atomicAdd(&bins[base+1u],rgb.g);
+                    atomicAdd(&bins[base+2u],rgb.b);
                 }
             }
         }
@@ -437,7 +516,7 @@ fn bin(h: Hit, i: u32) -> vec4f {
         if h.points[k].w<=0 || !accumulating(k,i) { continue; }
         deposit(k,0.5+0.5*(coordinates(h,k)-maps[MAX_MAPS+k].xy)/maps[k].xy,&paint,h.power[k]);
     }
-    if reached && h.angles.z>0 { caustic(h,i,&paint); }
+    if reached { caustic(h,i,&paint); }
     return rgba;
 }
 

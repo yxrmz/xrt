@@ -1,5 +1,5 @@
 import {braggAngle} from './qook.js';
-import {compileLine} from './propagation.js';
+import {compileLine,maxGridIndex} from './propagation.js';
 import {scanPanel} from './scan.js';
 import {editCommand,elementCommands} from './commands.js';
 
@@ -14,8 +14,8 @@ function properties(p,element,rows) {
     const {index:k,node,xml}=element,step=p.steps?.[k];
     const serial=!!step && !p.parts, simple=!p.steps && !p.layout;
     const fields=[];
-    function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span) {
-        fields.push({path,label,unit,get,set,limits,span});
+    function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span,integer=false) {
+        fields.push({path,label,unit,get,set,limits,span,integer});
     }
     const origin=p.xml?.[0].center||p.steps?.[0].center||[0,0,0];
     xyz.forEach((axis,j)=>{
@@ -26,8 +26,12 @@ function properties(p,element,rows) {
             set=v=>{step.center[j]=v;};
             if(j===1) limits=()=>{
                 const prev=p.steps[k-1].gap!==undefined?k-2:k-1;
-                const next=p.steps[k+(node.bragg?2:1)];
-                return [p.steps[prev].center[1]+.001,next?next.center[1]-.001:1e6];
+                const next=p.steps[k+(node.bragg||node.lens?2:1)];
+                const before=p.steps[prev].exit?p.steps[prev-1]:p.steps[prev];
+                const upstream=n=>n.lens?.zmax||0;
+                const downstream=n=>n.lens?n.lens.length+(n.lens.double?n.lens.zmax:0):0;
+                return [before.center[1]+downstream(before)+upstream(node)+.001,
+                    next?next.center[1]-upstream(next)-downstream(step)-.001:1e6];
             };
         } else if(simple && k && j===1) {
             if(node.kind==='screen') {
@@ -46,6 +50,20 @@ function properties(p,element,rows) {
         }
         add('center.'+axis,'Center '+axis.toUpperCase()+(auto?' · auto':''),'mm',get,set,limits,j===1?100:.1);
     });
+    if(node.grid && serial) {
+        const grid=step.grid;
+        for(const axis of ['x','z']) {
+            const suffix=' '+axis.toUpperCase();
+            const d='d'+axis,period='p'+axis,n='n'+axis;
+            // A single modify command can change width and pitch together.
+            add(d,(grid.stop?'Stop width':'Opening')+suffix,'mm',()=>grid[d],
+                v=>{grid[d]=v;},changes=>[1e-6,changes?.[period]??grid[period]]);
+            add(period,'Pitch'+suffix,'mm',()=>grid[period],
+                v=>{grid[period]=v;},changes=>[changes?.[d]??grid[d],1e4]);
+            add(n,'Cells per side'+suffix,'',()=>grid[n],
+                v=>{grid[n]=v;},()=>[0,maxGridIndex],undefined,true);
+        }
+    }
     if(node.kind==='slit' && !node.thickness && !node.grid && (simple || serial)) {
         const jj=p.hasJJ && k===p.steps.length-2;
         const opening=()=>{
@@ -55,8 +73,10 @@ function properties(p,element,rows) {
             return [x-w,x+w,z-h,z+h];
         };
         blades.forEach((blade,i)=>{
+            if(opening()[i]==null) return;
             const limits=()=>{
                 const other=opening()[i^1];
+                if(other==null) return [-1e4,1e4];
                 return i%2?[other+.000001,1e4]:[-1e4,other-.000001];
             };
             const set=v=>{
@@ -75,7 +95,10 @@ function properties(p,element,rows) {
             add('blades.'+blade,'Blade '+blade,'mm',()=>opening()[i],set,limits);
         });
     }
-    if(node.bragg && serial) {
+    if(node.bragg && serial && step.absolute) {
+        add('bragg','Bragg angle','mrad',()=>step.bragg*1000,v=>{step.bragg=v/1000;},
+            ()=>[.001,Math.PI*500],.01);
+    } else if(node.bragg && serial) {
         const base=4*step.response,low=rows[base+4],high=rows[base+4+8*(rows[base+1]-1)];
         add('bragg.energy','Energy','eV',()=>step.energy,v=>{
             step.bragg=braggAngle(rows,step,v);
@@ -90,8 +113,10 @@ function properties(p,element,rows) {
             const radius=Math.max(...node.bounds.slice(0,2).map(Math.abs));
             add('r','Sagittal r','mm',()=>simple?p.sagittal:step.r,
                 v=>{if(simple) p.sagittal=v;else step.r=v;},()=>[radius+.0001,1e7]);
+        }
+        if(node.R) {
             add('R','Meridional R','m',()=>simple?p.meridional:step.R/1000,
-                v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>[.01,1e7]);
+                v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>node.R<0?[-1e7,-.01]:[.01,1e7]);
         }
     }
     return fields;
@@ -172,7 +197,7 @@ function sceneControls(root,p,element,line,dispatch) {
     }
 }
 
-// One XML element can have two optical faces (DCM). Conversely a missing
+// A DCM or CRL has two stored optical faces per XML element. A missing
 // slit in the compact toroid model occupies an unused GPU slot.
 export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
     const line=p.layout?{nodes:p.layout}:compileLine(p);
@@ -184,11 +209,11 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
     const elements=[],byStep=[];
     p.viewOptions=line.nodes.map(node=>({
         surface:true,label:true,axes:false,hiddenTargets:new Set(),
-        footprint:!p.layout && (['mirror','screen'].includes(node.kind) || !!node.thickness)
+        footprint:!p.layout && (['mirror','screen'].includes(node.kind) || !!node.thickness || !!node.lens)
     }));
     for(const [index,node] of line.nodes.entries()) {
         if(node.kind==='skip') continue;
-        if(node.gap!==undefined && line.nodes[index-1]?.bragg) {
+        if(node.exit || node.gap!==undefined && line.nodes[index-1]?.bragg) {
             byStep[index]=elements.at(-1);
             elements.at(-1).indices.push(index);
             continue;
@@ -220,6 +245,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
         const details=element.details=create('details',row);
         details.dataset.element=element.id;
         const summary=create('summary',details);
+        if(node.lens) summary.className='lensRow';
         create('span',summary,name);
         create('small',summary,xml?.type||node.kind);
         sceneControls(details,p,element,line,dispatch);
@@ -231,7 +257,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             const control=create(field.set?'input':'output',row);
             control.dataset.path=field.path;
             if(field.set) {
-                Object.assign(control,{type:'number',step:'any',required:true});
+                Object.assign(control,{type:'number',step:field.integer?'1':'any',required:true});
                 control.onchange=()=>{
                     const v=control.valueAsNumber;
                     if(!control.checkValidity()) {control.reportValidity();control.value=fmt(field.get());return;}
@@ -248,7 +274,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             });
             create('small',row,field.unit);
         }
-        const adjustable=fields.filter(f=>f.set);
+        const adjustable=fields.filter(f=>f.set && !f.integer);
         if(adjustable.length) scan.attach(details,adjustable,apply);
     }
     function sync(line) {

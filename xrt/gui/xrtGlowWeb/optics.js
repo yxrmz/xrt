@@ -1,3 +1,5 @@
+import {gridBounds} from './propagation.js';
+
 // Row-major local-to-world transforms in mm. Plates are transformed unit
 // solids, exactly as in xrtGlow/ogl/stage_meshes.py. Optical surfaces keep
 // their local coordinates for sampling the footprint atlas.
@@ -9,6 +11,33 @@ const box=(x,y,z,w,l,h)=>[w,0,0,x, 0,l,0,y, 0,0,h,z];
 // Lit vertices use the color slot for contour distances. Interpolating
 // these avoids outlining internal triangles or the toroid's tessellation.
 const edges=(x,y)=>[x,1-x,y,1-y];
+
+// The perimeter remains solid even when adjacent openings touch.
+export function gridFrame(grid) {
+    const {dx,dz,px,pz,stop}=grid;
+    const [,x,,z]=gridBounds(grid);
+    const rimX=stop?0:Math.max(px-dx,px*.1);
+    const rimZ=stop?0:Math.max(pz-dz,pz*.1);
+    return {x,z,rimX,rimZ};
+}
+
+// Finite blade bodies are for display only. An unpaired edge can still
+// clip a beam anywhere along its length in the propagation model.
+export function bladeBoxes([l,r,b,t],{style='mask',apertureBladeWidth=5,
+    slitThicknessFraction=50,apertureDefaultSpan=10,thickness=1}={}) {
+    const mask=style==='mask',shift=mask?0:thickness/2;
+    const w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
+    const pairX=l!=null && r!=null,pairZ=b!=null && t!=null;
+    const x=pairX?(l+r)/2:0,z=pairZ?(b+t)/2:0;
+    const width=pairX && mask?r-l+2*w:Math.max(pairX?r-l:0,apertureDefaultSpan);
+    const height=pairZ && mask?t-b:Math.max(pairZ?t-b:0,apertureDefaultSpan);
+    const boxes=[];
+    if(l!=null) boxes.push([l-w/2,shift,z,w,thickness,height]);
+    if(r!=null) boxes.push([r+w/2,shift,z,w,thickness,height]);
+    if(b!=null) boxes.push([x,-shift,b-w/2,width,thickness,w]);
+    if(t!=null) boxes.push([x,-shift,t+w/2,width,thickness,w]);
+    return boxes;
+}
 
 export function hardware(data,materials,scale=[1,1,1]) {
     function emit(model,material,face) {
@@ -70,14 +99,14 @@ export function hardware(data,materials,scale=[1,1,1]) {
             end(a,-.5);end(b,.5);end(a,.5);
         }
     }
-    function toroid({model,material,x:[x0,x1],y:[y0,y1],R,r,back},kind) {
+    function curvedMirror({model,material,x:[x0,x1],y:[y0,y1],R,r,back},kind) {
         const put=emit(model,material);
-        const nx=48,ny=32;
+        const nx=r?48:1,ny=32;
         const surface=(i,j)=>{
             const x=x0+(x1-x0)*i/nx,y=y0+(y1-y0)*j/ny;
-            const q=Math.sqrt(r*r-x*x);
-            const z=.5*y*y/R+x*x/(r+q);
-            return {top:[x,y,z],bottom:[x,y,back],normal:[-x/q,-y/R,1],uv:[y,x],edge:edges(i/nx,j/ny)};
+            const q=r?Math.sqrt(r*r-x*x):0;
+            const z=r ? .5*y*y/R+x*x/(r+q) : .5*(y*y-y0*y0)/R;
+            return {top:[x,y,z],bottom:[x,y,back],normal:[r?-x/q:0,-y/R,1],uv:[y,x],edge:edges(i/nx,j/ny)};
         };
         const face=p=>put(p.top,p.normal,p.edge,p.uv,kind);
         function wall(a,b,n) {
@@ -103,8 +132,80 @@ export function hardware(data,materials,scale=[1,1,1]) {
         for(const [x,y] of [[x0,y0],[x1,y0],[x1,y1],[x0,y0],[x1,y1],[x0,y1]])
             put([x,y,back],[0,0,-1],edges(Number(x===x0),Number(y===y0)));
     }
+    // The in/out nodes share a prescription. Draw the stack from each
+    // outer vertex inward, with a footprint only on the exposed face.
+    function lens(node,k,cutaway) {
+        const {center,axes,round,exit}=node;
+        const {count,t,focus,zmax,spacing,double,cylinder}=node.lens;
+        const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
+        const put=emit(model,'Aluminum (machined)');
+        const [l,r,b,u]=node.bounds;
+        const half=cutaway && l<0 && r>0 && (!round || l===-r);
+        const side=exit?-1:1,curved=!exit||double;
+        const steps=count>16?16:32;
+        const nx=half?steps/2:steps;
+        const radius=Math.sqrt(4*focus*zmax);
+        const rim=!round && l===-r && b===-u && radius<Math.min(r,u);
+        function vertex(i,j) {
+            const a=i/nx,h=j/steps;
+            let x=l+((half?0:r)-l)*a,y=b+(u-b)*h;
+            let onRim=false;
+            if(round) {
+                // Map the square grid onto an ellipse, preserving its rim.
+                const s=half?a-1:2*a-1,v=2*h-1;
+                x=(l+r+(r-l)*s*Math.sqrt(1-v*v/2))/2;
+                y=(b+u+(u-b)*v*Math.sqrt(1-s*s/2))/2;
+            } else if(rim) {
+                // Put a whole grid ring on the sharp lip. Use the exact
+                // parabolic normal inside it and a plane normal outside.
+                const v=Math.max(cylinder?0:Math.abs(x/r),Math.abs(y/u));
+                const length=Math.hypot(cylinder?0:x,y);
+                if(length>0) {
+                    const t=Math.max(0,4*v-3);
+                    const factor=radius*Math.min(1,v/.75)*(1-t)/length+t/v;
+                    if(!cylinder) x*=factor;
+                    y*=factor;
+                }
+                onRim=Math.abs(v-.75)<1e-8;
+            }
+            const dx=cylinder?0:x;
+            const z=onRim?zmax:(dx*dx+y*y)/(4*focus);
+            const grad=curved && (onRim||z<zmax)?-.5/focus:0;
+            return {x,y,z:Math.min(z,zmax),normal:[dx*grad,y*grad,side],edge:edges(a,h)};
+        }
+        const rows=Array.from({length:steps+1},(_,j)=>Array.from({length:nx+1},(_,i)=>vertex(i,j)));
+        for(let m=0;m<count;m++) {
+            const offset=-side*m*spacing;
+            function face({x,y,z,normal,edge},flat) {
+                put([x,y,offset+(curved?side*z:0)],flat?[0,0,side]:normal,edge,[x,y],m?-1:k);
+            }
+            function wall(a,b,n) {
+                if(exit) return;
+                const edge=n[0]?2:0;
+                const normal=round && !(half && n[0]>0)?[b.y-a.y,a.x-b.x,0]:n;
+                if(normal[0]*n[0]+normal[1]*n[1]<0) {
+                    normal[0]*=-1;
+                    normal[1]*=-1;
+                }
+                function end(p,back) {
+                    const z=back?-t-(double?p.z:0):p.z;
+                    put([p.x,p.y,offset+z],normal,edges(p.edge[edge],back));
+                }
+                end(a,0);end(b,0);end(b,1);end(a,0);end(b,1);end(a,1);
+            }
+            for(let j=0;j<steps;j++) for(let i=0;i<nx;i++) {
+                const a=rows[j][i],b=rows[j][i+1],c=rows[j+1][i+1],d=rows[j+1][i];
+                const flat=Math.min(a.z,b.z,c.z,d.z)===zmax;
+                face(a,flat);face(b,flat);face(c,flat);face(a,flat);face(c,flat);face(d,flat);
+                if(!i) wall(a,d,[-1,0,0]);
+                if(i===nx-1) wall(b,c,[1,0,0]);
+                if(!j) wall(a,b,[0,-1,0]);
+                if(j===steps-1) wall(d,c,[0,1,0]);
+            }
+        }
+    }
     function component(part,face) {
-        if(part.shape==='toroid') toroid(part,face?.index??-1);
+        if(part.shape==='toroid') curvedMirror(part,face?.index??-1);
         else if(part.shape==='box') plate(part.model,part.material,face);
         else disk(part.model,part.material,part.chord,face);
     }
@@ -122,7 +223,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             }
         }
     }
-    function beamline(p,line,mark) {
+    function beamline(p,line,mark,cutaway) {
         line.nodes.forEach((node,k)=>{
             if(!k || node.kind==='skip') return;
             mark(node.name,k);
@@ -130,27 +231,34 @@ export function hardware(data,materials,scale=[1,1,1]) {
             const [cx,y,z]=center;
             if(node.kind==='source') {
                 magnet(node.magnet||{},center);
+            } else if(node.lens) {
+                lens(node,k,cutaway);
             } else if(node.kind==='lens') {
                 // A disk marks the envelope of the compound lens assembly.
                 const diameter=node.bounds[1]-node.bounds[0];
                 disk([diameter,0,0,cx, 0,0,1,y, 0,diameter,0,z],'Si');
             } else if(node.grid) {
-                const {dx,dz,px,pz,stop}=node.grid;
-                const nx=Math.min(12,node.grid.nx),nz=Math.min(12,node.grid.nz);
+                const {dx,dz,px,pz,nx,nz,stop}=node.grid;
                 if(stop) {
                     for(let i=-nx;i<=nx;i++) for(let j=-nz;j<=nz;j++)
                         plate(box(cx+i*px,y,z+j*pz,dx,1,dz),'Cu');
                 } else {
-                    for(let i=-nx-1;i<=nx;i++)
-                        plate(box(cx+(i+.5)*px,y,z,px-dx,1,(2*nz+2)*pz-dz),'Cu');
-                    for(let i=-nx;i<=nx;i++) for(let j=-nz-1;j<=nz;j++)
+                    const {x:halfX,z:halfZ,rimX,rimZ}=gridFrame(node.grid);
+                    for(const s of [-1,1]) {
+                        plate(box(cx+s*(halfX+rimX/2),y,z,rimX,1,2*(halfZ+rimZ)),'Cu');
+                        plate(box(cx,y,z+s*(halfZ+rimZ/2),2*halfX,1,rimZ),'Cu');
+                    }
+                    if(px>dx) for(let i=-nx;i<nx;i++)
+                        plate(box(cx+(i+.5)*px,y,z,px-dx,1,2*halfZ),'Cu');
+                    if(pz>dz) for(let i=-nx;i<=nx;i++) for(let j=-nz;j<nz;j++)
                         plate(box(cx+i*px,y,z+(j+.5)*pz,dx,1,pz-dz),'Cu');
                 }
             } else if(node.kind==='mirror') {
                 const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
                 const depth=p.viewOptions?.[k]?.depth??node.thickness??p.thickness;
-                if(node.r) {
-                    toroid({model,material:'Si',x:node.bounds.slice(0,2),y:node.bounds.slice(2),
+                if(node.R) {
+                    const size=node.physical||node.bounds;
+                    curvedMirror({model,material:'Si',x:size.slice(0,2),y:size.slice(2),
                         r:node.r,R:node.R,back:-depth},k);
                 } else {
                     // The two channel-cut faces have different eccentric
@@ -174,18 +282,9 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 // The diamond footprint is the transmitted geometric window.
                 detector(node,node.bounds[1],node.bounds[3],k);
             } else {
-                const {style='mask',apertureBladeWidth=5,slitThicknessFraction=50,
-                       apertureDefaultSpan=10,thickness=1}=p.viewOptions?.[k]?.aperture||node.aperture||p.aperture||{};
-                const mask=style==='mask',w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
-                const [l,r,b,t]=node.bounds,width=r-l,height=t-b;
-                const fullX=mask?width+2*w:Math.max(width,apertureDefaultSpan);
-                const fullZ=mask?height:Math.max(height,apertureDefaultSpan);
-                const shift=mask?0:thickness/2;
-                const x0=cx+(l+r)/2,z0=z+(b+t)/2;
-                for(const s of [-1,1]) {
-                    plate(box(x0+s*(width+w)/2,y+shift,z0,w,thickness,fullZ),'Cu');
-                    plate(box(x0,y-shift,z0+s*(height+w)/2,fullX,thickness,w),'Cu');
-                }
+                const options=p.viewOptions?.[k]?.aperture||node.aperture||p.aperture;
+                for(const [x0,y0,z0,w,h,d] of bladeBoxes(node.bounds,options))
+                    plate(box(cx+x0,y+y0,z+z0,w,h,d),'Cu');
             }
         });
     }

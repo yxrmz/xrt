@@ -37,8 +37,15 @@ def export_optics(target, scenes):
                     rows.append([e, x.real, x.imag, 0])
                     rows.append([y.real, y.imag, z.real, z.imag])
             else:
-                material = Material(spec['element'], rho=spec['rho'], table=spec['table'])
-                energy = material.elements[0].E.astype(float)
+                material = Material(spec.get('elements', spec['element']),
+                                    quantities=spec.get('quantities'), rho=spec['rho'],
+                                    table=spec['table'])
+                # Each constituent has its own absorption edges. Preserve
+                # all knots in the common energy domain of a compound.
+                grids = [element.E.astype(float) for element in material.elements]
+                energy = np.unique(np.concatenate(grids))
+                energy = energy[(energy >= max(g[0] for g in grids)) &
+                                (energy <= min(g[-1] for g in grids))]
                 rows.append([2 if thickness else 1, len(energy), thickness, 0])
                 delta = (material.get_refractive_index(energy)-1)*energy**2
                 rows.extend(np.column_stack((energy, delta.real, delta.imag, np.zeros_like(energy))))
@@ -60,8 +67,15 @@ def export_optics(target, scenes):
         for element in ('Be', 'C', 'Al', 'Si', 'Ni', 'Cu', 'Rh', 'Pd', 'Pt', 'Au'):
             spec = dict(element=element, rho=1., table=table)
             tables.append(dict(**spec, response=pack(spec)))
-        for hkl in ([1, 1, 1], [2, 2, 0], [3, 1, 1], [3, 3, 3], [4, 0, 0]):
-            spec = dict(element='Si', hkl=hkl, tK=297.15, table=table)
+        spec = dict(element='SiO2', elements=['Si', 'O'], quantities=[1, 2],
+                    rho=1., table=table)
+        tables.append(dict(**spec, response=pack(spec)))
+        crystals = [(hkl, 297.15) for hkl in
+                    ([1, 1, 1], [2, 2, 0], [3, 1, 1], [3, 3, 3], [4, 0, 0])]
+        if table == 'Chantler total':
+            crystals.extend(([1, 1, 1], temp) for temp in (102.15, 133.15))
+        for hkl, temperature in crystals:
+            spec = dict(element='Si', hkl=hkl, tK=temperature, table=table)
             address = pack(spec)
             tables.append(dict(**spec, response=address, braggEnergy=rows[address][2]))
     data = np.asarray(rows, dtype='<f4')

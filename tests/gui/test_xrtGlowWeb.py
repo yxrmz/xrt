@@ -29,7 +29,7 @@ class TestGlowWeb(unittest.TestCase):
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
                      'qook.js', 'library.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
-                     'trace.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
+                     'trace.wgsl', 'lens.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
             self.assertTrue((self.site / name).is_file())
         from xrt.backends import raycing
         line = raycing.BeamLine()
@@ -42,7 +42,8 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(set(manifest['compatibility']), set(files))
         self.assertEqual(manifest['compatibility']['BioXAS_Main.xml'], 'trace')
         self.assertEqual(manifest['compatibility']['BioXAS_Main_figerr.xml'], 'idealized')
-        self.assertEqual(manifest['compatibility']['Balder.xml'], 'layout')
+        self.assertEqual(manifest['compatibility']['Balder.xml'], 'trace')
+        self.assertEqual(manifest['compatibility']['4crystals.xml'], 'layout')
         self.assertIn(settings['defaultTemplate'], files)
         self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
         for name in files:
@@ -207,6 +208,9 @@ class TestGlowWeb(unittest.TestCase):
         self.scenes = {s['name']: s for s in data['scenes']}
         self.check_projects(self.scenes)
         self.check_materials(data['coefficients'])
+        self.check_lenses(data['lensRays'])
+        self.check_grids(data['gridRays'])
+        self.check_balder(data['balderRays'], data['balderCoefficients'])
         for name, maps, stride, values in data['rows']:
             with self.subTest(name=name):
                 p = self.scenes[name]
@@ -238,6 +242,79 @@ class TestGlowWeb(unittest.TestCase):
                 screen[2] -= distance*np.tan(2*a)*f
                 np.testing.assert_allclose(screen[[0, 2]].T, rays[good][:, [16, 18]],
                                            atol=0.001 if f < 0 or not p['slitY'] else 2e-5)
+
+    def check_balder(self, samples, coefficients):
+        """Replay accepted wiggler rays and compare the four powered faces."""
+        from xrt.backends import raycing
+        line = raycing.BeamLine()
+        line.load_from_xml(str(QOOK / 'Balder.xml'))
+        optics = [entry[0] for entry in line.oesDict.values()]
+        vcm, dcm, vfm = optics[5], optics[7], optics[11]
+        self.assertEqual(len(samples), 512)
+        xp, zp, energy, x, y, z, *hits = np.asarray(samples).T
+        beam = raycing.sources.Beam(nrays=len(x))
+        beam.x[:], beam.y[:], beam.z[:] = x, y, z
+        beam.state[:], beam.E[:] = 1, energy
+        beam.b[:] = 1 / np.sqrt(1 + xp**2 + zp**2)
+        beam.a[:], beam.c[:] = xp * beam.b, zp * beam.b
+        # Start at the VCM. The upstream filter is a thin absorber in WebGlow.
+        beam, m1 = vcm.reflect(beam)
+        beam, c1, c2 = dcm.double_reflect(beam)
+        beam, m2 = vfm.reflect(beam)
+        sample = optics[16].expose(beam)
+        for i, (face, tol) in enumerate(zip((m1, c1, c2, m2, sample),
+                                            (.001, .0002, .0002, .01, .0001))):
+            np.testing.assert_allclose(hits[i*3:i*3+3], [face.x, face.y, face.z],
+                                       rtol=0, atol=tol)
+        surfaces = (vcm.material, dcm.material, dcm.material2, vfm.material)
+        for material, scan in zip(surfaces, np.reshape(coefficients, (4, 128, 4))):
+            energy, sine, sigma, pi = scan.T
+            expected = abs(np.array(material.get_amplitude(energy, -sine)[:2]))**2
+            np.testing.assert_allclose([sigma, pi], expected, rtol=0, atol=2e-5)
+
+    def check_grids(self, samples):
+        """Compare both mask_tests decisions for the same launch rays."""
+        from xrt.backends.raycing import BeamLine, apertures, sources
+        line = BeamLine()
+        x, z, xp, zp, opening, stop, screen = np.asarray(samples).T
+        beam = sources.Beam(nrays=len(x))
+        beam.x[:], beam.z[:] = x, z
+        beam.state[:] = 1
+        beam.b[:] = 1 / np.sqrt(1 + xp**2 + zp**2)
+        beam.a[:], beam.c[:] = xp * beam.b, zp * beam.b
+        for cls, y, links in ((apertures.GridAperture, 5000, opening),
+                              (apertures.GridBeamStop, 5500, stop)):
+            np.testing.assert_array_equal(links != 0, beam.state > 0)
+            mask = cls(bl=line, center=[0, y, 0], dx=.5, dz=.5,
+                       px=1, pz=1, nx=1, nz=1)
+            mask.propagate(beam=beam)
+            np.testing.assert_array_equal(links > 0, beam.state > 0)
+        np.testing.assert_array_equal(screen > 0, beam.state > 0)
+        self.assertGreater((opening > 0).sum(), (screen > 0).sum())
+        self.assertGreater((screen > 0).sum(), 0)
+
+    def check_lenses(self, cases):
+        """Send the GPU's actual launch points through desktop multiple_refract."""
+        from xrt.backends.raycing import BeamLine, materials, oes, sources
+        be = materials.Material('Be', kind='lens', rho=1.85, table='Chantler total')
+        for name, samples in cases:
+            with self.subTest(lens=name):
+                line = BeamLine()
+                sequence = name == 'lens3.xml'
+                cls = oes.DoubleParaboloidLens if name.endswith('.xml') else getattr(oes, name)
+                x, z, sx, sz, power = np.asarray(samples).T
+                beam = sources.Beam(nrays=len(x))
+                beam.x[:], beam.z[:] = x, z
+                beam.state[:], beam.E[:] = 1, 9000
+                for y in ([10000, 10003, 10006] if sequence else [25000]):
+                    lens = cls(bl=line, center=[0, y, 0], t=.1, focus=.1,
+                               nCRL=1 if sequence else (2000, 9000), zmax=.5,
+                               material=be, limPhysX=[-.65, .65], limPhysY=[-.65, .65])
+                    beam, _, _ = lens.multiple_refract(beam)
+                distance = ((20000 if sequence else 27000) - beam.y) / beam.b
+                np.testing.assert_allclose(sx, beam.x + distance * beam.a, atol=2e-6)
+                np.testing.assert_allclose(sz, beam.z + distance * beam.c, atol=2e-6)
+                np.testing.assert_allclose(power, beam.Jss + beam.Jpp, atol=1e-5)
 
     def check_materials(self, coefficients):
         from xrt.backends import raycing

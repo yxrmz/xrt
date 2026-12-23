@@ -83,7 +83,7 @@ struct Polarization {
     sigma:vec3f,
     j:vec4f, // Jss, Jpp, Re Jsp, Im Jsp
 }
-fn interact(state:Polarization, incident:vec3f, normal:vec3f, element:Element, offset:f32) -> Polarization {
+fn applyPair(state:Polarization, incident:vec3f, normal:vec3f, f:vec4f) -> Polarization {
     let direction=normalize(incident);
     let crossPlane=cross(direction,normal);
     var axis=state.sigma;
@@ -91,11 +91,16 @@ fn interact(state:Polarization, incident:vec3f, normal:vec3f, element:Element, o
     let c=dot(axis,state.sigma);
     let s=dot(axis,cross(state.sigma,direction));
     let j=state.j;
-    let rotated=vec4f(c*c*j.x+s*s*j.y+2.*c*s*j.z,
-                      s*s*j.x+c*c*j.y-2.*c*s*j.z,
-                      (c*c-s*s)*j.z+c*s*(j.y-j.x),j.w);
-    let f=amplitudes(element,offset,min(1.,abs(dot(direction,normal))));
+    // Repeated changes of polarization basis in a stack must conserve flux.
+    let norm=1./(c*c+s*s);
+    let js=clamp((c*c*j.x+s*s*j.y+2.*c*s*j.z)*norm,0.,j.x+j.y);
+    let rotated=vec4f(js,j.x+j.y-js,((c*c-s*s)*j.z+c*s*(j.y-j.x))*norm,j.w);
     let sp=product(f.xy,f.zw*vec2f(1,-1));
     return Polarization(axis,vec4f(rotated.x*dot(f.xy,f.xy),rotated.y*dot(f.zw,f.zw),
                                   product(rotated.zw,sp)));
+}
+
+fn interact(state:Polarization, incident:vec3f, normal:vec3f, element:Element, offset:f32) -> Polarization {
+    let f=amplitudes(element,offset,min(1.,abs(dot(normalize(incident),normal))));
+    return applyPair(state,incident,normal,f);
 }

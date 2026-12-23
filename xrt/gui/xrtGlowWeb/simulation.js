@@ -16,7 +16,7 @@ export async function shader(device, name, extra='') {
     if (!file.ok) throw Error('Could not load '+name);
     const limits='const MAX_ELEMENTS='+maxElements+'u; const MAX_MAPS='+maxMaps+'u; const AXES='+axes.length+'u;\n';
     if(name==='trace.wgsl') {
-        for(const part of ['interfaces.wgsl','response.wgsl']) {
+        for(const part of ['interfaces.wgsl','response.wgsl','lens.wgsl']) {
             const source=await fetch(new URL(part,import.meta.url));
             if(!source.ok) throw Error('Could not load '+part);
             extra+='\n'+await source.text();
@@ -51,7 +51,6 @@ export async function simulation(device) {
     const read=buffer(stats.size+513*4,MAP_READ|COPY_DST);
     const mapBytes=maxMaps*4*65536;
     const counts=buffer(3*mapBytes,STORAGE|COPY_DST|COPY_SRC);
-    const bins=buffer(12*mapBytes,STORAGE|COPY_DST); // Selection and four pairs of weight moments.
     const partials=buffer(256*16*maxMaps,STORAGE);
     const tmp=buffer(4*mapBytes,STORAGE);
     const texture=device.createTexture({size:[512,128*maxMaps],format:'rgba32float',
@@ -69,7 +68,7 @@ export async function simulation(device) {
     device.queue.writeBuffer(optical,0,coefficients);
     const cdf=buffer(1024*(2*256+1)*4,STORAGE|COPY_SRC);
     let previousMagnet;
-    let energyTable,sums;
+    let energyTable,sums,bins;
     async function command(module,entryPoint,resources) {
         const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
         let group,table,cache;
@@ -120,12 +119,16 @@ export async function simulation(device) {
                 throw Error('Project material table is too large.');
             device.queue.writeBuffer(optical,coefficients.byteLength,config.coefficients);
         }
-        // One RGB triplet per bin per reference axis. Only allocate the
-        // current layout, including its two longitudinal sections.
-        const bytes=(line.count+2)*65536*axes.length*3*4;
+        // Split RGB at the two screen axes so both bindings fit in
+        // 128 MiB, even with 20 elements and two caustic sections.
+        const rgbBytes=(line.count+2)*65536*3*4;
+        const bytes=rgbBytes*(axes.length-2);
         if(sums?.size!==bytes) {
             sums?.destroy();
+            bins?.destroy();
             sums=buffer(bytes,STORAGE|COPY_DST);
+            // Selection, four pairs of weight moments, then screen RGB.
+            bins=buffer(12*mapBytes+2*rgbBytes,STORAGE|COPY_DST);
         }
         const {data}=spectrum(config);
         if(energyTable?.size!==data.byteLength) {
@@ -165,7 +168,7 @@ export async function simulation(device) {
                 alignNode(line,k,data);
                 if(node.kind!=='screen') data=null;
             }
-            line.start=line.nodes[line.mirror].center.slice();
+            line.start=line.nodes[line.reference].center.slice();
         }
         let dataBounds=await survey();
         if(screen.autoZ && !line.serial) {
@@ -178,6 +181,15 @@ export async function simulation(device) {
         // Keep the XML survey for alignment. A very narrow final aperture
         // can leave the pilot without enough hits to size the downstream maps.
         let sparse=false;
+        if(line.nodes[line.reference].kind==='slit' && !config.jj) {
+            const hits=new Uint32Array(dataBounds)[4*maxMaps+1];
+            if(hits<128) {
+                sparse=true;
+                const cmd=device.createCommandEncoder();
+                surveyExit(cmd,Math.min(8192,Math.ceil(batch/Math.max(1,hits))));
+                dataBounds=await submit(cmd,extent);
+            }
+        }
         if(config.jj) {
             const slit=line.nodes[line.screen-1];
             const [x,z]=config.jj.map(v=>v/2000); // full µm to half mm

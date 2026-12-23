@@ -57,7 +57,7 @@ export function navigation(canvas,state,redraw) {
         const {scene,view,inspecting}=state();
         if(!scene) return;
         const midpoint=inspecting?'Caustic center':view.detail?
-            (scene.channel?'DCM center':'Assembly center'):'Beamline center';
+            (scene.channel?'DCM center':scene.lenses?'Lens center':'Assembly center'):'Beamline center';
         target.replaceChildren(new Option(midpoint,''));
         for(const key of Object.keys(targetsFor(scene,inspecting))) target.add(new Option(key,key));
         target.value=name||view.target;
