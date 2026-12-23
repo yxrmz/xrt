@@ -112,6 +112,7 @@ function gratingProfile() {
     if (basis === 'predict') cfg.predict = true;
     if (optic() === 'blazed') {
         cfg.blaze = number('blaze');
+        if (basis === 'rcwa') cfg.rcwa = {orders:+ui('rcwaOrders').value, slices:+ui('rcwaSlices').value};
         if (+basis) cfg.blazeTruncation = +basis;
         cfg.antiblaze = ui('linkFacets').checked ? 90-cfg.blaze : number('antiblaze');
     } else {
@@ -270,6 +271,8 @@ function layout() {
     show(ui('backLabel'), optic() === 'blazed');
     show(ui('linkLabel'), optic() === 'blazed');
     show(ui('blazeBasisLabel'), optic() === 'blazed');
+    const rcwa = optic() === 'blazed' && ui('blazeBasis').value === 'rcwa';
+    show(ui('rcwaSettings'), rcwa);
     show(ui('binaryBasisLabel'), optic() === 'laminar' || ml);
     ui('binaryBasis').querySelector('[value="fixed"]').textContent = ml ?
         'Fixed ±7' : 'Reduced 8+4+4';
@@ -296,7 +299,7 @@ function layout() {
     };
     const truncation = +ui('blazeBasis').value;
     const basis = ui(optic() === 'blazed' ? 'blazeBasis' : 'binaryBasis').value;
-    const method = basis === 'predict' ?
+    const method = rcwa ? 'RCWA · Horizontal slices' : basis === 'predict' ?
         (ml ? 'Bethe predictor · ±7…±15' : 'Reduced basis · Bethe predictor') : '';
     ui('profile').textContent = optic() === 'blazed' ?
         'Triangular grooves · ' + (method ||
@@ -308,8 +311,8 @@ function layout() {
             ml ? '15 Fourier orders' : 'Reduced basis 8+4+4'));
     if (ml && ui('base').value.trim().toLowerCase() === 'auto')
         ui('profile').textContent += transmitting ? ' · Base 0 nm' : ' · Semi-infinite base';
-    if (optic() === 'blazed' && Math.max(number('blaze'),number('antiblaze')) > 6)
-        ui('profile').textContent += ' · FP32 accuracy may decrease above 6°.';
+    if (!rcwa && optic() === 'blazed' && Math.max(number('blaze'),number('antiblaze')) > 6)
+        ui('profile').textContent += ' · Check steep facets against RCWA.';
     ui('convention').textContent = crystal() && (grid || ui('axis').value === 'angle') ?
         'Δθ is measured from the Bragg angle at each energy.' :
         crystal() && ui('axis').value === 'energyOffset' ? 'ΔE is relative to the reference photon energy at fixed incidence.' :
@@ -686,7 +689,8 @@ worker.onmessage = ({data}) => {
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
-    const used = data.widths ? ' · '+data.widths.join(', ') : '';
+    const used = config.rcwa ? ` · RCWA ±${config.rcwa.orders} · ${config.rcwa.slices} slices` :
+        data.widths ? ' · '+data.widths.join(', ') : '';
     ui('status').textContent = `${data.backend}${used} · ${points} points · ${Math.round(data.elapsed)} ms`;
     if (data.fields || data.efficiency) {
         const failed = (data.fields ?? data.efficiency).reduce((n,v) => n + Number(Number.isNaN(v)), 0) /

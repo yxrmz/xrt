@@ -365,12 +365,13 @@ for (const [optic, {fields}] of Object.entries(checks)) {
         },
         readRaw(job) { return new Float32Array(4*job.layout.stride); }
     };
-    if (baseline.constants.spill_matrix) {
+    if (baseline.constants.spill_matrix || baseline.constants.workspace === 1) {
         await assert.rejects(checkGrating(gpu,catalog,optic),/zero solver output/);
         assert.equal(attempts.length,1);
         const plan = await checkGrating(gpu,catalog,optic);
         const job = plan.apply(batch(0,1)), n = job.constants.n;
-        assert.equal(job.scratch,8*(2*n*n+2*n*(2*n+1)));
+        if (config.rcwa) assert.equal(job.scratch,8*(7*n*n+3*n));
+        else assert.equal(job.scratch,8*(2*n*n+2*n*(2*n+1)));
         continue;
     }
     const plan = await checkGrating(gpu, catalog, optic);
@@ -380,7 +381,7 @@ for (const [optic, {fields}] of Object.entries(checks)) {
     assert.ok(retry.constants.workspace < baseline.constants.workspace);
     assert.equal(2*retry.scratch, attempts[1].scratch);
     assert.equal(retry.scratch, {laminar:6144, blazed:8320, blazed12:30400, mlGrating:18360, mlTransmission:20160,
-                                 zonePlate:3264, zoneTilt:11160}[optic]);
+                                 rcwa8:16592, zonePlate:3264, zoneTilt:11160}[optic]);
     assert.equal(plan.size*24 % 256, 0);
     if (optic === 'blazed') {
         // The widest predicted basis already spills the packed matrix.
@@ -489,6 +490,37 @@ assert.equal(scanBasis(laminar,{...weak,chi:[[.02,.01]]},angle(step,.3)),45);
 assert.equal(scanBasis(laminar,{...weak,chi:[[.5,.1]]},angle(step,.3)),165);
 assert.equal(scanBasis(laminar,{...weak,step:.025,chi:[[.5,.1]]},angle(.025,.3)),125);
 const blaze = checkConfig('blazed');
+// A shifted, shrinking land in each slice, with a common table across
+// batches. Positive orders use the original profile and can be evanescent.
+const rcwa = checkConfig('rcwa8');
+for (const slices of [48,96,192]) {
+    const cfg = {...rcwa,rcwa:{orders:8,slices},axis:'map',rows:2,angleStart:4,angleStop:12};
+    const {batch} = await prepare(cat,cfg);
+    const job = batch(0,2), n = job.constants.n, table = job.inputs[3];
+    assert.equal(job.kernel,'grating_multilayer');
+    assert.equal(job.constants.rcwa,true);
+    assert.equal(job.layout.s,7);
+    assert.equal(job.shared,table);
+    assert.equal(batch(2,2).shared,table);
+    const plan = new Float32Array(job.inputs[5].buffer);
+    assert.equal(plan.length,4*slices);
+    assert.ok(Math.abs(plan[0]*slices-537.723761)<.001);
+    const step = (.5-0.001126663650869177)/slices;
+    assert.ok(Math.abs(table[2*n+1]-Math.sin(2*Math.PI*step))<1e-7);
+    assert.ok(Math.abs(job.factors[1]/job.factors[0]+Math.tan(Math.PI*step))<1e-7);
+    for (let j=0; j<slices; ++j) {
+        const start = 2*(2*n-1)+j*(2*n*n+n);
+        assert.ok(Math.abs(table[start]-(1-(j+.5)/slices))<1e-7);
+    }
+    const positive = (await prepare(cat,{...cfg,order:1})).batch(0,4);
+    assert.equal(positive.layout.s,9);
+    // Changing the selected order must leave the incident problem unchanged.
+    assert.deepEqual(positive.inputs[1].slice(0,8*n),job.inputs[1]);
+    assert.deepEqual([...positive.factors.slice(0,4)],[0,0,0,0]);
+    assert.ok(positive.factors[5]>0);
+}
+await assert.rejects(prepare(cat,{...rcwa,order:9}),/RCWA/);
+await assert.rejects(prepare(cat,{...rcwa,rcwa:{orders:8,slices:0}}),/RCWA/);
 const binary = [laminar,multi,{...checkConfig('mlTransmission'),adaptive:true}];
 // Choose k so that the incident beam is at the first or second
 // refracted Bragg peak, without varying the order spacing.
@@ -1248,17 +1280,24 @@ assert.equal(job,null);
                                 input=GRATING_CHECK, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         for check in json.loads(result.stdout):
-            with self.subTest(optic=check['config']['optic']):
+            with self.subTest(optic=check['config']['optic'], rcwa=check['config'].get('rcwa')):
+                if check['config'].get('rcwa'):
+                    # Independent RK45 ±35, 1e-7 tolerance. The GPU checks
+                    # themselves use FP64 at the same staircase resolution.
+                    expected = [-.534531, .413584, -.556037, .375534,
+                                 .214042, .349388, .202378, .350899]
+                    np.testing.assert_allclose(check['fields'], expected, atol=.002, rtol=0)
+                    continue
                 expected = reference(check['config']).T.copy().view(float).ravel()
                 np.testing.assert_allclose(check['fields'], expected, atol=1e-7, rtol=0)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js for the GPU checks')
     def test_grating_basis_defaults(self):
         html = (self.site / 'index.html').read_text(encoding='utf-8')
-        for control in ('binaryBasis', 'blazeBasis'):
+        for control, default in [('binaryBasis', 'predict'), ('blazeBasis', 'rcwa')]:
             with self.subTest(control=control):
                 options = html.split(f'<select id="{control}">', 1)[1].split('</select>', 1)[0]
-                self.assertIn('<option value="predict" selected>', options)
+                self.assertIn(f'<option value="{default}" selected>', options)
                 self.assertEqual(options.count(' selected'), 1)
 
     def test_adaptive_grating_batches(self):

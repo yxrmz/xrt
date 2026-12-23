@@ -3,6 +3,7 @@
 override first_pol: u32;
 override transmit: bool;
 override track_exit: bool;
+override rcwa: bool = false;
 
 struct Ray {
     normal: f32,
@@ -87,6 +88,27 @@ fn load_cell() {
     sync();
 }
 
+// Horizontal slices of a blaze have different centres. Express the lower
+// reflection in the next slice's frame, D R D^-1, with D_mm = exp(i 2π m Δc).
+// Each slice still has symmetric R and T, but the loaded stack does not.
+fn load_blaze_slice() {
+    for (var p = lane; p < nn; p += workgroup_size_x) {
+        let k = 2u*(n-1u+p/n-p%n);
+        put(response+p, mul(read_at(response+p),vec2f(table[k],table[k+1])));
+    }
+    sync();
+    // R_new = A + B (I - R A)^-1 R B. No transmission history is needed.
+    product(response,a,h,false,true);
+    invert(h);
+    product(b,h,u,false,false);
+    product(u,response,z,false,false);
+    product(z,b,u,false,false);
+    for (var p = lane; p < nn; p += workgroup_size_x) {
+        put(response+p, read_at(a+p)+read_at(u+p));
+    }
+    sync();
+}
+
 fn illuminate() {
     // Match to vacuum. Only the central column of the inverse is incident.
     let y = one*r.reference;
@@ -148,7 +170,7 @@ fn main(@builtin(workgroup_id) group: vec3u,
     upper = aux+3*n;
     across = upper+nn;
     lower = across+nn;
-    response = lower+nn;
+    response = select(lower+nn, upper, rcwa);
     through = response+nn;
     let total = through+select(0u, nn, track_exit);
     offset = ray*(total-local_size());
@@ -173,8 +195,15 @@ fn main(@builtin(workgroup_id) group: vec3u,
         var new_cell = true;
         for (var j = 0u; j < count; j++) {
             let layer = plan[j];
+            if (rcwa) {
+                mask_offset = 2u*(2u*n-1u)+j*(2u*nn+n);
+            }
             scattering_slab(first_pol+pol != 0, layer.width*r.k,
                             media[start+layer.land], media[start+layer.groove]);
+            if (rcwa) {
+                load_blaze_slice();
+                continue;
+            }
             if (new_cell) { start_cell(); }
             else { join_cell(a,b,a); }
 

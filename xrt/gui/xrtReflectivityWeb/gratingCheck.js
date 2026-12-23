@@ -7,6 +7,8 @@ import {prepare} from './materials.js';
 // test_xrtReflectivityWeb checks these values against the desktop solver.
 const gold = {name:'Au', density:19.32};
 const blaze = {optic:'blazed', substrate:gold, blaze:1.5, antiblaze:6};
+const steep = {optic:'blazed', substrate:gold, blaze:1.85, antiblaze:88, density:600,
+               axis:'energy', start:116, stop:200, fixed:4};
 const plate = {optic:'zonePlate', zone:gold, height:100, period:60, aspect:.5, order:1,
     substrate:{name:'Si',density:2.33},base:100, axis:'energy',start:900,stop:1000};
 const bilayer = {substrate:{name:'Si', density:2.33}, aspect:.3,
@@ -46,6 +48,28 @@ export const checks = {
         shape: {...blaze, blazeTruncation:25},
         fields: [.30398117, .13570153, .30291373, .13698191,
                  .01797426, -.23099809, .01887403, -.23064255]
+    },
+    // FP64 horizontal slices from fieldGrating.js at 384 depth samples.
+    // Check each specialized width on a steep facet, including the phase.
+    rcwa8: {
+        shape: {...steep, rcwa:{orders:8,slices:96}},
+        fields: [-.53428001,.41342650,-.55461785,.37745164,
+                  .21343313,.34998637,.20259062,.35158359]
+    },
+    rcwa12: {
+        shape: {...steep, rcwa:{orders:12,slices:96}},
+        fields: [-.53498541,.41319101,-.55567782,.37660766,
+                  .21366888,.34966523,.20257274,.35124016]
+    },
+    rcwa16: {
+        shape: {...steep, rcwa:{orders:16,slices:96}},
+        fields: [-.53485218,.41324228,-.55574509,.37629974,
+                  .21367726,.34953975,.20245632,.35110297]
+    },
+    rcwa25: {
+        shape: {...steep, rcwa:{orders:25,slices:96}},
+        fields: [-.53478288,.41323078,-.55588938,.37589269,
+                  .21368044,.34947032,.20231992,.35101632]
     },
     mlGrating: {
         shape: {...bilayer, preset:'etched', pairs:40},
@@ -121,7 +145,8 @@ export async function checkGrating(gpu, catalog, optic) {
     const expected = checks[optic].fields;
     const failures = [];
     const baseline = batch(0, 2);
-    for (const compact of baseline.constants.spill_matrix ? [false] : [false, true]) {
+    const compactOnly = baseline.constants.spill_matrix || baseline.constants.workspace === 1;
+    for (const compact of compactOnly ? [false] : [false, true]) {
         const name = compact ? 'compact' : 'standard';
         const apply = compact ? compactJob : job => job;
         const job = compact ? apply(batch(0, 2)) : baseline;
