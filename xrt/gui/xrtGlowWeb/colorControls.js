@@ -16,7 +16,7 @@ export function colorControls(recolor,redraw) {
     let limits,selection=null,intensity=false,drag,distribution,referencePlane;
     function reference(name) {
         referencePlane=name;
-        const transverse=name!=='Lens' && name!=='Mirror';
+        const transverse=!['Lens','Mirror','Grating'].includes(name);
         for(const key of ['mx','my']) {
             const option=axis.querySelector('[value="'+key+'"]');
             const coordinate=key==='mx'?'X':transverse?'Z':'Y';
@@ -165,7 +165,8 @@ export function colorControls(recolor,redraw) {
         if(!distribution || result.colored>=distribution.colored) distribution=result;
         const eligible=result.histogram.reduce((a,b)=>a+b,0);
         const percentage=eligible?100*result.selected/eligible:0;
-        const atPlane=referencePlane==='Lens'?'refracted':referencePlane==='Mirror'?'reflected':'transmitted';
+        const atPlane=referencePlane==='Lens'?'refracted':referencePlane==='Mirror'?'reflected':
+            referencePlane==='Grating'?'diffracted':'transmitted';
         const population=axis.selectedIndex>=7?'detected':axis.selectedIndex>=5?atPlane:'launched';
         $('population').textContent=selection ?
             percentage.toFixed(2)+'% of '+population+' rays selected' :

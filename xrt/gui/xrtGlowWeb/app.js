@@ -4,7 +4,7 @@ import {commandInterface,summary,validate} from './commands.js';
 import {connect} from './bridge.js';
 import {opticsData} from './qook.js';
 import {batch,target,simulation} from './simulation.js';
-import {maxElements,maxMaps,referenceIndex,referenceName} from './propagation.js';
+import {maxElements,maxMaps,detectors,referenceIndex,referenceName} from './propagation.js';
 import {renderer} from './renderer.js';
 import {colorControls,energyControls} from './colorControls.js';
 
@@ -177,6 +177,7 @@ function parameters(p,update,sync) {
     }
     const mode=$('materialMode');
     const materials=new Set();
+    const grating=p.steps?.some(n=>n.grating);
     let lenslets=0;
     for(const {kind,optical:o,thickness,lens} of p.steps||[]) {
         if(!o) continue;
@@ -193,6 +194,7 @@ function parameters(p,update,sync) {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
         if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
+            (grating?(mode.checked?' · Mirror reflectivity for all orders':' · Equal order weights'):'')+
             (lenslets?' · '+lenslets+(lenslets===1?' lenslet':' lenslets'):'')+
             (p.figureErrors?' · Figure errors omitted':'')+
             ' · '+p.energies.join('–')+'\u00a0eV';
@@ -353,7 +355,21 @@ async function start() {
         document.body.classList.toggle('layout',!!config.layout);
         document.querySelector('aside').scrollTop=0;
         colors.clear();
-        colors.reference(referenceName(config.steps?.[referenceIndex(config.steps||[])]));
+        const outputs=detectors(config.steps||[]),detector=$('detector');
+        detector.parentElement.hidden=outputs.length<2;
+        detector.replaceChildren(...outputs.map(k=>new Option(config.steps[k].name,String(k))));
+        function selectDetector() {
+            const steps=config.steps||[];
+            colors.reference(referenceName(steps[referenceIndex(steps,config.detector)]));
+            if(outputs.length) detector.value=String(config.detector??outputs.at(-1));
+        }
+        selectDetector();
+        detector.onchange=()=>{
+            config.detector=Number(detector.value);
+            if(['mx','my','sx','sz'].includes(colors.axis)) colors.clear();
+            selectDetector();
+            change();
+        };
         if(config.widths) config.widths=config.widths.slice();
         if(config.hasJJ && Number.isInteger(opening) && opening>=1 && opening<=400)
             config.jj=[opening,opening];
@@ -375,7 +391,7 @@ async function start() {
         if(config.layout) {
             revision++;
             const nodes=config.layout;
-            const line={nodes,count:nodes.length,screen:nodes.length-1,start:[0,0,0],serial:true};
+            const line={nodes,count:nodes.length,screen:nodes.length-1,start:[0,0,0],xmlSteps:true};
             currentLine=line;
             display.update(config,null,line);
             display.draw();

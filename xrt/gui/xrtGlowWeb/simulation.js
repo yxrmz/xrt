@@ -44,11 +44,13 @@ export async function simulation(device) {
     const jobs=buffer(16*maxMaps),kernels=buffer(64*maxMaps,STORAGE);
     const style=buffer(16);
     const paths=buffer(batch*pathFloats*4,STORAGE|COPY_SRC); // Hit has 16-byte alignment.
-    const rayColors=buffer(1024*16,STORAGE|COPY_SRC);
-    const extent=buffer(16*(maxMaps+1+maxElements),STORAGE|COPY_SRC|COPY_DST);
+    const rayColors=buffer(batch*16,STORAGE|COPY_SRC);
+    const extent=buffer(16*(maxMaps+1),STORAGE|COPY_SRC|COPY_DST);
+    const maxAlignment=16*batch;
+    const alignment=buffer(32*(maxAlignment/128),STORAGE|COPY_SRC);
     const stats=buffer(4*(3+summaryWords)*maxMaps,STORAGE|COPY_SRC|COPY_DST);
     const histogram=buffer((axes.length*256+256+1)*4,STORAGE|COPY_SRC|COPY_DST);
-    const read=buffer(stats.size+513*4,MAP_READ|COPY_DST);
+    const read=buffer(Math.max(stats.size+513*4,alignment.size),MAP_READ|COPY_DST);
     const mapBytes=maxMaps*4*65536;
     const counts=buffer(3*mapBytes,STORAGE|COPY_DST|COPY_SRC);
     const partials=buffer(256*16*maxMaps,STORAGE);
@@ -85,27 +87,30 @@ export async function simulation(device) {
             pass.end();
         };
     }
-    const [integrate,marginal,pilot,surveyExit,binPilot,refine,tally,gaussian,blurX,blurY]=await Promise.all([
+    const [integrate,marginal,align,pilot,surveyExit,binPilot,refine,tally,gaussian,blurX,blurY]=await Promise.all([
         command(trace,'integrate',()=>[...Array(10),magnet,bessel,cdf]),
         command(trace,'integrateRows',()=>[...Array(12),cdf]),
+        command(trace,'surveyAlignment',()=>[model,...Array(7),energyTable,null,magnet,null,cdf,null,null,optical,alignment]),
         command(trace,'pilot',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
         command(trace,'surveyExit',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
         command(trace,'binPilot',()=>[model,paths,null,counts,maps,color,bins,histogram,null,rayColors,...Array(4),sums]),
-        command(trace,'refine',()=>[model,null,extent,counts,maps,color,bins,histogram,energyTable,null,magnet,null,cdf,null,sums,optical]),
+        command(trace,'refine',()=>[model,null,null,counts,maps,color,bins,histogram,energyTable,null,magnet,null,cdf,null,sums,optical]),
         command(filter,'tally',()=>[maps,null,counts,null,null,stats,bins,style,null,jobs,partials]),
         command(filter,'gaussian',()=>[null,kernels,null,null,null,stats,null,null,null,jobs,partials]),
         command(filter,'horizontal',()=>[maps,kernels,counts,tmp,null,null,bins,style,sums,jobs]),
         command(filter,'vertical',()=>[maps,kernels,null,tmp,texture.createView(),stats,null,null,null,jobs])
     ]);
-    async function submit(cmd,buffer) {
-        cmd.copyBufferToBuffer(buffer,0,read,0,buffer.size);
+    async function submit(cmd,buffer,bytes=buffer.size) {
+        cmd.copyBufferToBuffer(buffer,0,read,0,bytes);
         if(buffer===stats) {
             cmd.copyBufferToBuffer(histogram,words[4]*1024,read,stats.size,1024);
             cmd.copyBufferToBuffer(histogram,histogram.size-1028,read,stats.size+1024,1028);
         }
         device.queue.submit([cmd.finish()]);
         await read.mapAsync(GPUMapMode.READ);
-        const data = read.getMappedRange().slice(0);
+        // The readback is shared. A smaller survey must not see statistics
+        // from the previous scene in the tail of this buffer.
+        const data = read.getMappedRange().slice(0,buffer===stats?stats.size+513*4:bytes);
         read.unmap();
         return data;
     }
@@ -158,20 +163,21 @@ export async function simulation(device) {
             pilot(cmd,batch/128);
             return submit(cmd,extent);
         }
-        if(line.serial) {
-            // Each automatically centered aperture or reflector changes the
-            // input to the next one. Monitors share the following survey.
-            let data;
+        if(line.xmlSteps) {
+            // Apply each pose before tracing up to the next optical element.
+            const samples=Math.max(batch,Math.min(maxAlignment,Math.round(config.alignmentRays||0)));
+            const groups=Math.ceil(samples/128);
             for(const [k,node] of line.nodes.entries()) {
-                if(!node.autoZ) continue;
-                data??=await survey();
-                alignNode(line,k,data);
-                if(node.kind!=='screen') data=null;
+                if(!node.autoCenter?.some(Boolean) && !node.autoPitch && !(node.bragg && !node.absolute)) continue;
+                device.queue.writeBuffer(model,0,packLine(line,k,samples));
+                const cmd=device.createCommandEncoder();
+                align(cmd,groups);
+                alignNode(line,k,await submit(cmd,alignment,32*groups));
             }
             line.start=line.nodes[line.reference].center.slice();
         }
         let dataBounds=await survey();
-        if(screen.autoZ && !line.serial) {
+        if(screen.autoZ && !line.xmlSteps) {
             const [sum,n]=new Int32Array(dataBounds,16*maxMaps,2);
             if(n && Math.abs(screen.axes[2][2])>1e-6) {
                 screen.center[2]+=sum/(1000*n*screen.axes[2][2]);
@@ -251,7 +257,7 @@ export async function simulation(device) {
         } else next.clearBuffer(histogram,histogram.size-4,4);
         if(selection && replay) next.clearBuffer(bins,0,6*mapBytes);
         const cached=replay && !selection;
-        binPilot(next,(cached?1024:batch)/128);
+        binPilot(next,batch/128);
         device.queue.submit([next.finish()]);
         colored=cached?rays:batch;
         lastStyle=null;

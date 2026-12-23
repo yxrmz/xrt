@@ -11,8 +11,8 @@
   "lens1.xml": "trace",
   "lens3.xml": "trace",
   "mask_tests.xml": "trace",
-  "testAlignment.xml": "layout",
-  "testGrating.xml": "layout",
+  "testAlignment.xml": "trace",
+  "testGrating.xml": "trace",
   "toroid_focus.xml": "idealized",
   "toroid_focus_lips.xml": "idealized"
 }

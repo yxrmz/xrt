@@ -240,7 +240,9 @@ scene. No EPICS connection or write access to the XML is required.
   These are camera transforms. The current accumulation, physical footprint
   limits and enlarged caustic view are unaffected.
 * Drag a slit, mirror or screen parameter. The first 16,384 rays establish
-  the plot ranges and the first 1,024 supply the visible lines. A fixed
+  the plot ranges and the first 1,024 supply the visible lines. For
+  three or more crystal reflections, the viewer draws the remaining pilot
+  rays downstream of the second crystal when materials are enabled. A fixed
   source sequence makes successive settings comparable. Edits reset the
   statistics. Changing the camera, smoothing or display palette preserves them.
 * Pause near the beginning of a run. Compare **Raw**, **Adaptive** and
@@ -408,13 +410,13 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled XMLs open in the browser. Twelve currently support tracing,
+All 16 bundled XMLs open in the browser. Fourteen currently support tracing,
 including the three single-crystal layouts, two BioXAS variants, Balder,
-three toroid examples, two lens examples and `mask_tests.xml`. Figure errors
+three toroid examples, two lens examples, `testAlignment.xml`, `testGrating.xml` and
+`mask_tests.xml`. Figure errors
 are omitted. For the other projects, **Layout only** shows schematic
-hardware with approximate placement and element properties. Unsupported
-emission, grating, bent mirror and off-plane models do not produce ray
-statistics in this mode.
+hardware with approximate placement and element properties. The remaining
+templates, `4crystals.xml` and `canted_undulators.xml`, use undulators.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
@@ -423,13 +425,60 @@ chief ray. The bending magnet and wiggler examples are described below.
 
 All traceable templates compile into the same WebGPU propagation model. It
 supports one source, rectangular apertures, grid apertures and grid beam
-stops, flat, bent flat and toroidal mirrors, parabolic lenses, intermediate
-screens and a terminal detector in up to 20 steps. Each DCM reflection occupies
+stops, flat, bent flat and toroidal mirrors, reflective gratings, parabolic lenses,
+intermediate screens and one or more terminal detectors in up to 20 steps. Each DCM reflection occupies
 one step. Intermediate screens record footprints and pass the original
 beam to the next element. Apertures update their input beam in place.
 A shared screen takes up to two disjoint inputs. Arbitrary Qook flows,
 absolute flux and coherent propagation between elements are outside this
 prototype.
+
+### Beam routing and grating orders
+
+Each operation reads a previously defined global beam by name. A new
+global output leaves the input available for another arm. In
+`testGrating.xml`, both gratings receive the same source rays. The flat
+300 lines/mm grating feeds LGScreen and the curved 1,200 lines/mm grating
+feeds SGScreen. Both arms accumulate footprints together. In **Color**,
+choose **Detector** to set the caustic, screen and grating color axes,
+detected spectrum, flux and scan result. The last terminal screen is the
+default. Switching detectors starts a fresh accumulation with the same
+ray sequence.
+
+The GPU draws one order uniformly per ray and grating. A hash of the
+launch index and element index reproduces the draw during alignment,
+refinement and range replay. The reader accepts a single integer, a list
+or tuple, or an integer-valued range such as `np.linspace(-2, 2, 5)`.
+The groove density follows the local X or Y polynomial in
+`OE.local_g`. The reflected direction follows the geometric ray routine
+in desktop xrt, including its square root of the absolute discriminant.
+This example uses silicon mirror reflectivity for every order. Clear
+**Apply material properties** to see dispersion with unit weights.
+Order-dependent efficiency tables and profiled grating solvers are outside
+this model.
+
+### 3D alignment
+
+`testAlignment.xml` sends a bending magnet beam through four Si(111)
+crystals and two flat mirrors. In **Elements**, change the yaw or roll
+of **Crystal1** and watch the centers and pitches of the other crystals
+update. The angles shown in the tree are in mrad. Commands use radians.
+For an automatically pitched crystal, edit its energy to change the
+Bragg setpoint. The reported pitch includes the incoming beam tilt.
+
+For each automatic element, the GPU sums the incoming positions and unit
+directions weighted by intensity. WebGlow projects this mean ray onto
+the first usable fixed coordinate plane, preserving the fixed center
+coordinates. It solves the pitch in the yawed and rolled frame using
+raycing's default `RzRyRx` sequence. The next survey uses the new pose.
+Turning material weighting off keeps the same alignment for comparison.
+
+The alignment survey uses 16,384 launches by default. With several
+automatically pitched crystals, it uses the XML source ray count bounded
+to 16,384–262,144 (200,000 for this example). The display pilot and
+histograms remain separate from the survey. Default ±1,000 mm flat faces
+in the 3D view are drawn around the measured footprint. The original
+limits still apply during tracing.
 
 ### Apertures and beam stops
 
@@ -583,8 +632,10 @@ The launch model follows `shine` for symmetric angular acceptance, zero
 electron energy spread and non-filament sampling. It includes electron
 size and divergence, bending arc and 1/γ horizontal spread, and the
 wiggler's pole-dependent emission positions and diffraction source size.
-The source retains each cell's horizontal and vertical intensity fractions
-as an incoherent mixture. Geometric templates start horizontally polarized.
+The source retains each cell's horizontal and vertical intensity fractions.
+The bending magnet also carries the imaginary cross term with its sign
+set by the emission angle. Opposite wiggler poles average that term to zero.
+Geometric templates start horizontally polarized.
 These grids were tested on the narrow energy bands in the XML.
 
 ## Checks
@@ -606,6 +657,12 @@ at identical input energies and incidence angles for diamond, Rh/Si,
 Si(220), carbon, Si, both cryogenic Si(111) crystals and SiO₂.
 The Balder test also replays 512 accepted rays from the VCM through the
 sample in desktop xrt and compares all five local footprints.
+For `testAlignment.xml`, both engines align independently using the same
+16,384 source rays and polarizations. The test compares centers, axes,
+pitches, individual ray weights and screen positions.
+For `testGrating.xml`, the test compares both screens against all five
+desktop orders for each shared launch, checks the joint order distribution
+and verifies that detector switching preserves the paths.
 The narrow JJ test checks frozen counts, textures, recoloring cutoffs,
 continued sample refinement and extension beyond the first launch limit.
 It also checks that switching full color axes requires no replay and restores

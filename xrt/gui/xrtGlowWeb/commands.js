@@ -71,7 +71,7 @@ export function summary(result,line,revision) {
         return [{index:k,name,rays,hits:result.accepted[k],frozen:!!m.stop,
             flux:m.visiblePower/rays,sigma:result.sigmas[k]}];
     });
-    return {revision,rays:result.rays,screen:maps.at(-1),maps};
+    return {revision,rays:result.rays,screen:maps.find(m=>m.index===line.screen),maps};
 }
 
 // Serialize scripted callers even when a page submits several commands at
