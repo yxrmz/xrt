@@ -304,14 +304,17 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 #project{border-top:1px solid var(--rule);padding:10px 0;font-size:13px}
 #project summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
 #elements{margin-top:7px}
+.elementRow{position:relative}
+#elements [data-center]{position:absolute;right:0;top:0;width:26px;height:26px;padding:0;border:0;background:none;color:var(--muted)}
+#elements [data-center]:is(:hover,:focus-visible){color:var(--accent);background:var(--field)}
 #elements details{border-left:2px solid var(--rule);margin-left:3px;padding:0 0 0 10px}
 #elements details[open]{border-color:var(--accent);padding-bottom:9px;margin:4px 0 4px 3px}
-#elements summary{font-weight:500;color:var(--secondary);padding:5px 0;display:flex;gap:6px;align-items:baseline}
+#elements summary{font-weight:500;color:var(--secondary);padding:5px 31px 5px 0;min-height:26px;display:flex;gap:6px;align-items:baseline}
 #elements summary:before{content:"";width:5px;height:5px;flex:none;border:solid var(--muted);border-width:1px 1px 0 0;transform:translateY(-2px) rotate(45deg);margin-right:2px}
 #elements details[open] summary:before{transform:translateY(-3px) rotate(135deg);border-color:currentColor}
 #elements details[open] summary,#elements summary:hover{color:var(--accent)}
 #elements small{color:var(--muted);font-weight:400;font-size:11px}
-#elements summary small{margin-left:auto;max-width:50%;text-align:right}
+#elements summary small{margin-left:auto;flex:none;max-width:58%;text-align:right}
 #elements .layers{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--field);padding:8px;border-radius:5px;margin:4px 0 7px}
 .layers label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--secondary)}
 .layers input{margin:0}

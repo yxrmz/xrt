@@ -78,11 +78,12 @@ export function navigation(canvas,state,redraw) {
     menu.ontoggle=()=>button.setAttribute('aria-expanded',String(menu.matches(':popover-open')));
     $('closeView').onclick=close;
     target.onchange=syncActions;
-    for(const b of actions) b.onclick=()=>{
-        centerView(state().view,target.value,b.dataset.frame);
+    function center(name,mode) {
+        centerView(state().view,name,mode);
         close();
         redraw();
-    };
+    }
+    for(const b of actions) b.onclick=()=>center(target.value,b.dataset.frame);
     for(const b of angles) b.onclick=()=>{
         const {view}=state();
         const [az,el]=presets[b.dataset.preset];
@@ -116,5 +117,5 @@ export function navigation(canvas,state,redraw) {
         e.preventDefault();
         open(e.clientX,e.clientY,hit(e.clientX,e.clientY));
     };
-    return {close,hit};
+    return {close,hit,center};
 }

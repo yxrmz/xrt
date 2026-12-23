@@ -177,7 +177,22 @@ async function run(browser) {
     await orient('center');
     const centerX=()=>page.locator('#labels .label').nth(3).evaluate(el=>parseFloat(el.style.left));
     assert.ok(Math.abs(await centerX()-canvas.width/2)<.1);
+    // Pan the screen out of sight, then recover the same view from its collapsed row.
+    const centeredSpan=await span();
+    await page.mouse.move(canvas.x+canvas.width*.15,y);
+    await page.mouse.down({button:'middle'});
+    await page.mouse.move(canvas.x+canvas.width*.85,y);
+    await page.mouse.up({button:'middle'});
+    await frame();
+    assert.ok(await centerX()>canvas.width);
+    await page.click('[data-center="screen"]');
+    await frame();
+    assert.ok(Math.abs(await centerX()-canvas.width/2)<.1);
+    assert.ok(Math.abs(await span()-centeredSpan)<.1);
+    assert.ok(!await page.locator('[data-element="screen"]').evaluate(el=>el.open));
+    assert.ok(await mirrorRow.evaluate(el=>el.open));
     await openView();
+    assert.equal(await page.inputValue('#viewTarget'),'Screen');
     assert.ok((await page.textContent('#viewFrame')).includes('Y local at Toroidal mirror'));
     assert.equal(await page.inputValue('#azimuth'),'0');
     await orient('global');
@@ -369,7 +384,11 @@ async function run(browser) {
     await frame();
     assert.equal(await page.textContent('#total'),'16,384 rays');
     await page.selectOption('#projection','perspective');
-    await page.click('#inspect');
+    await page.click('[data-center="mirror"]');
+    assert.equal(await page.getAttribute('#inspect','aria-pressed'),'false');
+    await openView();
+    assert.equal(await page.inputValue('#viewTarget'),'Toroidal mirror');
+    await page.keyboard.press('Escape');
     await page.click('[data-mode=fixed]');
     await page.fill('#blur','2.3');
     await page.press('#blur','Enter');
@@ -399,7 +418,7 @@ async function run(browser) {
     await page.click('#reset');
     assert.equal(await page.inputValue('#width'),'1.5');
     assert.equal(await blade.inputValue(),'-0.75');
-    assert.equal(await page.locator('#elements circle').count(),0);
+    assert.equal(await page.locator('#elements .scan circle').count(),0);
     await page.selectOption('#scene','toroid_focus_lips.xml');
     await page.waitForFunction(()=>document.querySelectorAll('article:not([hidden])').length===3);
     assert.ok(await page.isVisible('#preview'));
@@ -909,6 +928,10 @@ async function run(browser) {
     });
     await page.click('#hardware');
     assert.equal(await page.inputValue('#scaleYValue'),'1');
+    await page.click('[data-center="SSRL_DCM"]');
+    await openView();
+    assert.equal(await page.inputValue('#viewTarget'),'DCM 1');
+    await page.keyboard.press('Escape');
     assert.equal(await page.textContent('#total'),countAtSample);
     assert.ok(await page.isChecked('#materialMode') && await page.isVisible('#spectrumKey'));
     assert.match(await page.textContent('#transmission'),/screen flux/);
@@ -989,6 +1012,11 @@ async function run(browser) {
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');
     assert.match(await page.getAttribute('#scene','title'),/BentFlatMirror/);
     assert.equal(await page.locator('#elements details').count(),17);
+    assert.equal(await page.locator('#elements [data-center]').count(),17);
+    await page.locator('#elements [data-center]').last().click();
+    await openView();
+    assert.equal(await page.inputValue('#viewTarget'),await page.locator('#elements summary span').last().textContent());
+    await page.keyboard.press('Escape');
     assert.ok(!await page.isVisible('#footprints'));
     await loadURL(base+'new.xml');
     assert.equal(await page.inputValue('#scene'),'new.xml');

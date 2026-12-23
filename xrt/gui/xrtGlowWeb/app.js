@@ -363,7 +363,7 @@ async function start() {
             if(key==='mesh') display.update(config,currentMaps,currentLine);
             if(key==='surface') display.shadows();
             display.redraw();
-        });
+        },display.centerElement);
         if(config.layout) {
             revision++;
             const nodes=config.layout;
