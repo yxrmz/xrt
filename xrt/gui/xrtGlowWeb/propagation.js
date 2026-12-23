@@ -1,10 +1,10 @@
 // One source, ordered optical operations and one or more detectors. Positions
 // are in mm relative to the source. Axes are physical unit vectors.
-// Keep Hit aligned to vec4f even with its trailing array of scalar powers.
+// Hit stores XYZ and parent, power and axial divergence for each surface.
 export const maxElements=20, maxMaps=maxElements+2;
 // Bound the number of solid cells and walls allocated for a user-supplied grid.
 export const maxGridIndex=32;
-export const pathFloats=4+5*maxElements;
+export const pathFloats=4+6*maxElements;
 const identity=[[1,0,0],[0,1,0],[0,0,1]];
 const zero=[0,0,0];
 const extent=[-1e20,1e20,-1e20,1e20];
@@ -255,6 +255,11 @@ export function mapLimits(p,line,extents,sparse=false) {
         const [right,top,left,bottom]=new Float32Array(keys.buffer);
         return [left,right,bottom,top];
     }
+    // Global color span across all outgoing beams. Keep a finite interval
+    // for parallel rays, including an unrefracted on-axis CRL source.
+    const [lo,,,hi]=limits(maxMaps+1);
+    const pad=Math.abs(lo)*.01;
+    line.divergence=lo<hi?[lo,hi]:pad?[lo-pad,hi+pad]:[0,.001];
     for(let k=0;k<count;k++) {
         const node=nodes[k];
         let bounds=limits(k);

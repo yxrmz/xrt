@@ -369,22 +369,27 @@ class TestGlowWeb(unittest.TestCase):
 
     def check_lenses(self, cases):
         """Send the GPU's actual launch points through desktop multiple_refract."""
-        from xrt.backends.raycing import BeamLine, materials, oes, sources
+        from xrt.backends.raycing import BeamLine, get_xzprime, materials, oes, sources
         be = materials.Material('Be', kind='lens', rho=1.85, table='Chantler total')
         for name, samples in cases:
             with self.subTest(lens=name):
                 line = BeamLine()
                 sequence = name == 'lens3.xml'
                 cls = oes.DoubleParaboloidLens if name.endswith('.xml') else getattr(oes, name)
-                x, z, sx, sz, power = np.asarray(samples).T
+                x, z, sx, sz, power, *divergence = np.asarray(samples).T
                 beam = sources.Beam(nrays=len(x))
                 beam.x[:], beam.z[:] = x, z
                 beam.state[:], beam.E[:] = 1, 9000
+                expected = [get_xzprime(beam)]
                 for y in ([10000, 10003, 10006] if sequence else [25000]):
                     lens = cls(bl=line, center=[0, y, 0], t=.1, focus=.1,
                                nCRL=1 if sequence else (2000, 9000), zmax=.5,
                                material=be, limPhysX=[-.65, .65], limPhysY=[-.65, .65])
-                    beam, _, _ = lens.multiple_refract(beam)
+                    beam, front, _ = lens.multiple_refract(beam)
+                    lens.local_to_global(front, is2ndXtal=False)
+                    expected.extend([get_xzprime(front), get_xzprime(beam)])
+                expected.append(get_xzprime(beam))  # detector
+                np.testing.assert_allclose(divergence, 1000*np.asarray(expected), atol=1e-6, rtol=1e-5)
                 distance = ((20000 if sequence else 27000) - beam.y) / beam.b
                 np.testing.assert_allclose(sx, beam.x + distance * beam.a, atol=2e-6)
                 np.testing.assert_allclose(sz, beam.z + distance * beam.c, atol=2e-6)

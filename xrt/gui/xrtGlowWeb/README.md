@@ -327,13 +327,24 @@ This can give a different center from desktop auto-alignment.
 
 ## Color and selection
 
-**xrt** starts on Energy in eV. One reference value colors the whole
+**lens1.xml** and **lens3.xml** open with **xzprime (axial)** in mrad.
+All other templates open with **Energy** in eV. **Reset** restores the
+template's default axis. For most axes one reference value colors the whole
 ray, including its footprints and both caustic slices. Choose source X′,
 Z′, X, Z or energy to include all launched rays. Local mirror X or Y uses
 each ray's last successful reflection. Lens lines offer exit X and Y,
 and unfocused lines offer X and Z at the last aperture or plate.
 Screen X or Z follows only rays
 that reached the detector back through the system.
+
+**xzprime (axial)** shows the axial divergence √(X′² + Z′²) in mrad for
+forward rays. As in `raycing.get_xzprime`, backward rays have a negative sign.
+Like Qt Glow, it colors each outgoing segment and footprint using the
+beam direction at that surface. All segments share the range measured
+across the pilot paths. The 1D histogram and selection percentage describe
+the active detector. A selected band applies independently to each segment
+and surface. The two caustic slices use the detector's incoming beam.
+
 **Intensity** shows the original density palette and amber rays. With no
 selection it shows the full beam regardless of the reference surface.
 
@@ -505,6 +516,11 @@ Neither action disturbs the accumulating histograms. Use **View caustic**
 to inspect the waist or clear **Apply material properties** to compare
 with straight rays through the same apertures.
 
+The default **xzprime (axial)** color axis shows how the initially
+parallel rays change direction at each refracting face. In **lens3.xml**
+all six faces have their own divergence values. A stack represented by
+one element in **lens1.xml** shows its first and last surfaces.
+
 WebGlow accepts `ParaboloidFlatLens`, `DoubleParaboloidLens`,
 `ParabolicCylinderFlatLens` and `DoubleParabolicCylinderLens` normal to the
 beamline, including roll around the beam. Either `focus` or `nCRL` may be
@@ -553,10 +569,10 @@ components, using xrt's HSV hue span and saturation of 0.85. The two-pass
 Gaussian smooths weighted RGB and intensity together before normalization.
 Hit counts stay integral. Weighted maps use FP32 sums for RGB, intensity
 and squared intensity.
-All nine color axes accumulate together. Each bin stores three 32-bit sums
-per axis. The five source axes share a hit count. Mirror and screen axes
-each share their own count of eligible rays. For BioXAS_Main the RGB sums
-take about 115 MiB of device memory. Switching axes or clearing a band
+All ten color axes accumulate together. Each bin stores three 32-bit sums
+per axis. The five source axes and axial divergence share a hit count.
+Mirror and screen axes each share their own count of eligible rays.
+Switching axes or clearing a band
 uses these cached sums and recolors the retained paths without retracing.
 Each axis also has a 256-bin histogram over the full launch sequence.
 

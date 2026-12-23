@@ -1,6 +1,6 @@
 import {opticsData} from './qook.js';
 import {convergence,summaryWords} from './convergence.js';
-import {axes,domain,spectrum,defaultAxis} from './color.js';
+import {axes,domain,spectrum,defaultAxis,xzprimeIndex} from './color.js';
 import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
 
 // One queue owns both propagation and drawing. The pilot and all later
@@ -14,7 +14,8 @@ const maxLaunches=2**28;
 export async function shader(device, name, extra='') {
     const file = await fetch(new URL(name,import.meta.url));
     if (!file.ok) throw Error('Could not load '+name);
-    const limits='const MAX_ELEMENTS='+maxElements+'u; const MAX_MAPS='+maxMaps+'u; const AXES='+axes.length+'u;\n';
+    const limits='const MAX_ELEMENTS='+maxElements+'u; const MAX_MAPS='+maxMaps+'u; const AXES='+axes.length+'u; '+
+        'const XZPRIME='+xzprimeIndex+'u;\n';
     if(name==='trace.wgsl') {
         for(const part of ['interfaces.wgsl','response.wgsl','lens.wgsl']) {
             const source=await fetch(new URL(part,import.meta.url));
@@ -44,8 +45,9 @@ export async function simulation(device) {
     const jobs=buffer(16*maxMaps),kernels=buffer(64*maxMaps,STORAGE);
     const style=buffer(16);
     const paths=buffer(batch*pathFloats*4,STORAGE|COPY_SRC); // Hit has 16-byte alignment.
-    const rayColors=buffer(batch*16,STORAGE|COPY_SRC);
-    const extent=buffer(16*(maxMaps+1),STORAGE|COPY_SRC|COPY_DST);
+    const rayColors=buffer(batch*maxElements*16,STORAGE|COPY_SRC);
+    // Map bounds, automatic screen height, then per-ray divergence extrema.
+    const extent=buffer(16*(maxMaps+2),STORAGE|COPY_SRC|COPY_DST);
     const maxAlignment=16*batch;
     const alignment=buffer(32*(maxAlignment/128),STORAGE|COPY_SRC);
     const stats=buffer(4*(3+summaryWords)*maxMaps,STORAGE|COPY_SRC|COPY_DST);
@@ -116,7 +118,7 @@ export async function simulation(device) {
     }
     let rays=0, colored=0, launches, quality, lastStyle;
     let config,ranges,limits,selection,line,budget,safeUntil;
-    async function reset(p,axis=defaultAxis,band=null) {
+    async function reset(p,axis=defaultAxis(p.name),band=null) {
         config={...p};
         line=compileLine(config);
         if(config.coefficients?.length) {
@@ -124,16 +126,16 @@ export async function simulation(device) {
                 throw Error('Project material table is too large.');
             device.queue.writeBuffer(optical,coefficients.byteLength,config.coefficients);
         }
-        // Split RGB at the two screen axes so both bindings fit in
+        // Split RGB before axial divergence so both bindings fit in
         // 128 MiB, even with 20 elements and two caustic sections.
         const rgbBytes=(line.count+2)*65536*3*4;
-        const bytes=rgbBytes*(axes.length-2);
+        const bytes=rgbBytes*xzprimeIndex;
         if(sums?.size!==bytes) {
             sums?.destroy();
             bins?.destroy();
             sums=buffer(bytes,STORAGE|COPY_DST);
-            // Selection, four pairs of weight moments, then screen RGB.
-            bins=buffer(12*mapBytes+2*rgbBytes,STORAGE|COPY_DST);
+            // Selection, four pairs of weight moments, then divergence and screen RGB.
+            bins=buffer(12*mapBytes+(axes.length-xzprimeIndex)*rgbBytes,STORAGE|COPY_DST);
         }
         const {data}=spectrum(config);
         if(energyTable?.size!==data.byteLength) {

@@ -16,6 +16,7 @@ struct Hit {
     angles:vec4f, // slopes, reference hit index, energy offset (eV)
     points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
     power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
+    divergence:array<f32,MAX_ELEMENTS>, // outgoing axial divergence in mrad
 }
 struct Color {
     limits: vec2f, selection: vec2f,
@@ -91,7 +92,8 @@ fn colorValue(h: Hit, axis:u32) -> f32 {
             let kind=model.nodes[k].center.w;
             return select(h.points[k].z,h.points[k].y,kind==2 || kind==4);
         }
-        case 7u: { return h.points[u32(model.info.z)].x; }
+        case XZPRIME: { return h.divergence[u32(model.info.z)]; }
+        case 8u: { return h.points[u32(model.info.z)].x; }
         default: { return h.points[u32(model.info.z)].z; }
     }
 }
@@ -102,12 +104,27 @@ fn xrtRGB(t: f32) -> vec3f {
     return 1.0-.85*clamp(min(k,4.0-k),vec3f(0),vec3f(1));
 }
 
+fn divergenceColor(v:f32) -> vec4f {
+    let limits=color.domains[XZPRIME].xy;
+    let t=clamp((v-limits.x)/(limits.y-limits.x),0.,1.);
+    let visible=v>=color.selection.x && v<=color.selection.y;
+    return vec4f(xrtRGB(t),select(0.,1.,visible));
+}
+
 fn axes(e: Element) -> mat3x3f { return mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz); }
 fn world(h: Hit,k:u32) -> vec3f {
     let e=model.nodes[k];
     return e.center.xyz+axes(e)*h.points[k].xyz;
 }
 struct Ray { origin:vec3f, previous:u32, direction:vec3f, valid:bool }
+
+// raycing.get_xzprime in the beamline frame. Use the actual wave direction
+// even across adjacent CRL faces where differencing positions loses precision.
+fn axialDivergence(d:vec3f) -> f32 {
+    // Preserve the sign of b for backward-going beams, as in raycing.
+    let b=select(max(d.y,1e-12),min(d.y,-1e-12),d.y<0.);
+    return 1000.*length(d.xz)/b;
+}
 
 fn launch(i:u32) -> vec4f {
     let seed=4u*i+19u;
@@ -229,6 +246,7 @@ fn trace(i:u32,alignAt:u32) -> Hit {
     polarization[0]=Polarization(normalize(vec3f(1,-h.angles.x,0)),vec4f(horiz,1.-horiz,0,jsp));
     var beams:array<Ray,MAX_ELEMENTS>;
     beams[0]=Ray(h.points[0].xyz,0u,vec3f(h.angles.x,1,h.angles.y),true);
+    h.divergence[0]=axialDivergence(beams[0].direction);
     for(var k=1u;k<u32(model.info.x);k++) {
         let e=model.nodes[k];
         if e.center.w==0 {continue;}
@@ -251,12 +269,14 @@ fn trace(i:u32,alignAt:u32) -> Hit {
             if lens.front.w>0 {
                 h.points[k]=vec4f(lens.front.xyz,f32(ray.previous+1u));
                 h.power[k]=lens.front.w;
+                h.divergence[k]=lens.frontDivergence;
             }
             k+=1u;
             if !lens.valid {continue;}
             if model.nodes[k].curve.z!=0 {h.angles.z=f32(k);}
             h.points[k]=vec4f(lens.back,f32(k));
             h.power[k]=clamp(lens.state.j.x+lens.state.j.y,0.,1.);
+            h.divergence[k]=axialDivergence(lens.direction);
             polarization[k]=lens.state;
             beams[k]=Ray(model.nodes[k].center.xyz+axes(e)*lens.back,k,lens.direction,true);
             continue;
@@ -305,6 +325,7 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         }
         polarization[k]=state;
         h.power[k]=clamp(state.j.x+state.j.y,0.,1.);
+        h.divergence[k]=axialDivergence(hit.direction);
         // Screens and slits sample the beam without moving its optical
         // origin. Keep the segment link for rendering through each plane.
         beams[k]=Ray(origin,k,hit.direction,true);
@@ -362,9 +383,15 @@ fn pilot(@builtin(global_invocation_id) id:vec3u) {
     let h=trace(id.x,0u);
     paths[id.x]=h;
     let count=u32(model.info.x);
+    var lo=h.divergence[0];
+    var hi=lo;
     for(var k=0u;k<count;k++) {
-        if h.points[k].w>0 {measure(k,coordinates(h,k));}
+        if h.points[k].w<=0 {continue;}
+        measure(k,coordinates(h,k));
+        lo=min(lo,h.divergence[k]);
+        hi=max(hi,h.divergence[k]);
     }
+    measure(MAX_MAPS+1u,vec2f(lo,hi));
     measureExit(h);
 }
 
@@ -441,15 +468,15 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
         if color.replay==0u {
             atomicAdd(&counts[index],1u);
             if (*paint).eligible>=7u {atomicAdd(&counts[MAX_MAPS*65536u+index],1u);}
-            if (*paint).eligible>=9u {atomicAdd(&counts[2u*MAX_MAPS*65536u+index],1u);}
+            if (*paint).eligible==AXES {atomicAdd(&counts[2u*MAX_MAPS*65536u+index],1u);}
             if weighted {
                 moments(1u,index,w);
                 if (*paint).eligible>=7u {moments(2u,index,w);}
-                if (*paint).eligible>=9u {moments(3u,index,w);}
+                if (*paint).eligible==AXES {moments(3u,index,w);}
             }
-            for(var a=0u;a<min((*paint).eligible,AXES-2u);a++) {
+            for(var a=0u;a<min((*paint).eligible,XZPRIME);a++) {
                 let rgb=(*paint).rgb[a];
-                let base=3u*(index*(AXES-2u)+a);
+                let base=3u*(index*XZPRIME+a);
                 if weighted {
                     addRGB(base,f32(rgb.r)*w);
                     addRGB(base+1u,f32(rgb.g)*w);
@@ -460,10 +487,10 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
                     atomicAdd(&sums[base+2u],rgb.b);
                 }
             }
-            // The last two axes live after the moment arrays in bins.
-            for(var a=AXES-2u;a<(*paint).eligible;a++) {
+            // Every hit has divergence, even if it never reaches the detector.
+            for(var a=XZPRIME;a<max(XZPRIME+1u,(*paint).eligible);a++) {
                 let rgb=(*paint).rgb[a];
-                let base=12u*MAP_BINS+3u*(2u*index+a-(AXES-2u));
+                let base=12u*MAP_BINS+3u*((AXES-XZPRIME)*index+a-XZPRIME);
                 if weighted {
                     addMoment(base,f32(rgb.r)*w);
                     addMoment(base+1u,f32(rgb.g)*w);
@@ -563,22 +590,38 @@ fn bin(h: Hit, i: u32) -> vec4f {
             }
             paint.rgb[a]=vec3u(round(255.*xrtRGB(t)));
         }
-    } else if color.filtered==0u || rgba.w==0. {
+    } else if color.filtered==0u || (rgba.w==0. && color.axis!=XZPRIME) {
         // A switch to a full axis only has to recolor the display rays.
         return rgba;
     }
+    // Use the selected detector's outgoing slope for the 1D histogram
+    // and both caustic slices. Each surface has its own outgoing beam.
+    if reached { caustic(h,i,&paint); }
     for(var k=0u;k<u32(model.info.x);k++) {
         if h.points[k].w<=0 || !accumulating(k,i) { continue; }
+        if color.replay==0u || color.axis==XZPRIME {
+            let col=divergenceColor(h.divergence[k]);
+            let rgb=vec3u(round(255.*col.rgb));
+            paint.rgb[XZPRIME]=rgb;
+            if color.axis==XZPRIME && color.filtered!=0u {
+                paint.selected=vec4u(rgb,u32(col.a));
+            }
+        }
         deposit(k,0.5+0.5*(coordinates(h,k)-maps[MAX_MAPS+k].xy)/maps[k].xy,&paint,h.power[k]);
     }
-    if reached { caustic(h,i,&paint); }
     return rgba;
 }
 
 @compute @workgroup_size(128)
 fn binPilot(@builtin(global_invocation_id) id: vec3u) {
     let rgba=bin(paths[id.x],id.x);
-    rayColors[id.x]=rgba;
+    if color.axis==XZPRIME {
+        for(var k=0u;k<u32(model.info.x);k++) {
+            rayColors[id.x+k*arrayLength(&paths)]=divergenceColor(paths[id.x].divergence[k]);
+        }
+    } else {
+        rayColors[id.x]=rgba;
+    }
 }
 
 @compute @workgroup_size(128)

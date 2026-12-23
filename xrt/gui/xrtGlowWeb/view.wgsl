@@ -32,6 +32,7 @@ struct Hit {
     angles:vec4f, // launch angles and last reflection index
     points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
     power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
+    divergence:array<f32,MAX_ELEMENTS>, // outgoing axial divergence in mrad
 }
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> stats: array<f32>;
@@ -39,7 +40,7 @@ struct Hit {
 @group(0) @binding(3) var<uniform> view: View;
 @group(0) @binding(4) var<storage,read> paths: array<Hit>;
 @group(0) @binding(5) var<uniform> model: Optics;
-@group(0) @binding(6) var<uniform> style: vec2u;
+@group(0) @binding(6) var<uniform> style: vec4u;
 @group(0) @binding(7) var<storage,read> rayColors: array<vec4f>;
 @group(0) @binding(8) var<storage,read> materials: array<Material>;
 @group(0) @binding(9) var shadowMap: texture_depth_2d;
@@ -257,7 +258,8 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let p = e.center.xyz+mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz)*paths[ray].points[j].xyz;
     let blocked = endpoint.w<0.0;
     let amber = select(vec3f(1,.66,.17),vec3f(1,.39,.12),blocked);
-    let col = rayColors[ray];
+    let segment=select(0u,parent,style.z==XZPRIME);
+    let col = rayColors[ray+segment*arrayLength(&paths)];
     let c = select(col.rgb,amber,style.x!=0u);
     let incoming=sqrt(paths[ray].power[parent]);
     let a = incoming*select(col.a,1.0,style.y!=0u)*view.scale.w*select(1.0,0.4,blocked);
