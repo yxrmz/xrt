@@ -59,7 +59,8 @@ input[type=range]:last-child{margin-bottom:0}
 #colors{padding-bottom:12px;border-bottom:1px solid var(--rule)}
 #palette button{padding:3px 12px}
 aside select{min-width:0;padding:3px 8px;font-size:13px}
-#colorAxis{width:64%}
+#colorAxis,#detector{width:64%}
+#detector{margin-bottom:6px}
 #histogram{height:76px;touch-action:none;cursor:crosshair;background:#070f1a;border-radius:4px;margin:9px 0 3px}
 #bounds{font-size:11px;color:var(--caption)}
 #population+.pair{margin-top:9px}
@@ -227,7 +228,7 @@ select{font-size:13px;min-width:130px}
     #plots{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--track) transparent;
         scroll-padding-right:var(--step)}
     #plots.scrollable article:not(.expanded){flex:0 0 var(--slot)}
-    #plots.scrollable .detector:not(.expanded){position:sticky;right:0;background:var(--bg);
+    #plots.scrollable .detector:not(.expanded){order:1;position:sticky;right:0;background:var(--bg);
         z-index:1;box-shadow:-8px 0 var(--bg)}
 }
 article{container-type:inline-size}

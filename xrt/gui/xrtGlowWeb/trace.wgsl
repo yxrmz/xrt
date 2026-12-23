@@ -1,7 +1,7 @@
 // Millimetres, radians, +Y along the incident beam, Z up.
 // Each ray is a pure function of its index. Only the first batch is retained.
 // Centers and axes are expressed in the source frame. W components store
-// the kind, two upstream step indices and face flags (1 round, 2 DCM exit).
+// the kind, upstream indices and face flags (1 round, 2 DCM exit, 3 grating).
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f,
@@ -52,6 +52,10 @@ fn hash(seed: u32) -> u32 {
     return x ^ (x >> 16u);
 }
 
+fn uniform01(i:u32) -> f32 {
+    return f32(hash(i)>>8u)*(1./16777216.);
+}
+
 fn gaussian(i: u32) -> vec2f {
     let u = (vec2f(vec2u(hash(i),hash(i+1u))) + 0.5) * (1.0 / 4294967296.0);
     let angle = 6.28318530718 * u.y;
@@ -63,7 +67,7 @@ fn energy(i: u32) -> f32 {
     let seed = 0x40000000u + 2u*select(i,0u,spectrum[0].y!=0.0);
     let e = spectrum[1];
     if spectrum[0].x==2.0 { return e.x + e.y*gaussian(seed).x; }
-    let u = f32(hash(seed)>>8u)*(1.0/16777216.0);
+    let u = uniform01(seed);
     if spectrum[0].x==1.0 { return e.x + u*e.y; }
     var low=1u;
     var high=arrayLength(&spectrum)-1u;
@@ -173,7 +177,7 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
         }
     }
     if outside(q.xy,e.bounds) {return missed;}
-    if e.z.w!=0 {
+    if e.z.w==1 {
         let v=(2.0*q.xy-e.bounds.xz-e.bounds.yw)/(e.bounds.yw-e.bounds.xz);
         if dot(v,v)>1 {return missed;}
     }
@@ -181,21 +185,33 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     return Ray(q,ray.previous,reflect(ray.direction,*surface),true);
 }
 
-// Match raycing's auto-center rule in the vertical plane. Measure the
-// incoming ray before the aperture or reflecting face can reject it.
-// Signed fixed-point sums stay within i32 for the 16,384-ray survey.
-fn alignment(k:u32,ray:Ray,e:Element) {
-    let offset=4u*(MAX_MAPS+1u+k);
-    let delta=ray.origin.yz-e.center.yz;
-    let terms=vec3f(delta,ray.direction.z/ray.direction.y)*vec3f(10.,1000.,1e7);
-    let q=bitcast<vec3u>(vec3i(round(clamp(terms,vec3f(-130000),vec3f(130000)))));
-    atomicAdd(&extent[offset],q.x);
-    atomicAdd(&extent[offset+1],q.y);
-    atomicAdd(&extent[offset+2],q.z);
-    atomicAdd(&extent[offset+3],1u);
+fn gratingValue(base:u32,index:u32) -> f32 {
+    return optics[base+index/4u][index%4u];
 }
 
-fn trace(i:u32,survey:bool) -> Hit {
+// OE._grating_deflection, reflected port. Use a separate random stream
+// per element, keyed by launch index so pilot and range replay agree.
+fn diffract(e:Element,i:u32,k:u32,energyEV:f32,q:vec3f,incident:vec3f,normal:vec3f) -> vec3f {
+    let base=u32(e.outer.x);
+    let count=u32(e.outer.y);
+    let draw=uniform01(i ^ hash(0x91e10da5u+k));
+    let order=gratingValue(base,u32(draw*f32(count)));
+    let alongX=e.outer.w>0.;
+    let coordinate=select(q.y,q.x,alongX);
+    var density=0.;
+    for(var j=u32(abs(e.outer.w));j>0u;j--) {
+        density=density*coordinate+gratingValue(base,count+j-1u);
+    }
+    let d=normalize(incident);
+    let g=select(e.y.xyz,e.x.xyz,alongX);
+    let shift=order*optics[0].x*1e-7*density/energyEV;
+    let dn=dot(d,normal);
+    let u=dn*dn-shift*(2.*dot(d,g)+shift);
+    // Match raycing's geometric convention even across the order cutoff.
+    return normalize(d-normal*(dn-sqrt(abs(u)))+g*shift);
+}
+
+fn trace(i:u32,alignAt:u32) -> Hit {
     var h:Hit;
     if magnet.beam.z>0 {
         h=synchrotron(i);
@@ -205,11 +221,12 @@ fn trace(i:u32,survey:bool) -> Hit {
         h.points[0]=vec4f(sample.x,0,sample.y,1);
     }
     let horiz=select(1.,h.power[0],magnet.beam.z>0.);
+    let jsp=h.power[1];
     h.power[0]=1.;
-    // All current material-bearing layouts are serial. The optical state
-    // follows the same parent links as the geometric path.
+    h.power[1]=0.;
+    // Sibling beams inherit the same incident state independently.
     var polarization:array<Polarization,MAX_ELEMENTS>;
-    polarization[0]=Polarization(normalize(vec3f(1,-h.angles.x,0)),vec4f(horiz,1.-horiz,0,0));
+    polarization[0]=Polarization(normalize(vec3f(1,-h.angles.x,0)),vec4f(horiz,1.-horiz,0,jsp));
     var beams:array<Ray,MAX_ELEMENTS>;
     beams[0]=Ray(h.points[0].xyz,0u,vec3f(h.angles.x,1,h.angles.y),true);
     for(var k=1u;k<u32(model.info.x);k++) {
@@ -220,7 +237,13 @@ fn trace(i:u32,survey:bool) -> Hit {
         // uses the surviving input, without counting the source twice.
         if !ray.valid && e.y.w>=0 {ray=beams[u32(e.y.w)];}
         if !ray.valid {continue;}
-        if survey && e.curve.z!=0 {alignment(k,ray,e);}
+        // Alignment sees the incoming distribution, before this element
+        // can reject any rays. The partial path is never displayed.
+        if k==alignAt {
+            h.points[k]=vec4f(ray.origin,h.power[ray.previous]);
+            h.angles=vec4f(normalize(ray.direction),0);
+            break;
+        }
         if e.center.w==4 {
             // Like multiple_refract, retain the first and last footprints
             // regardless of the number of intermediate lenslets.
@@ -231,7 +254,7 @@ fn trace(i:u32,survey:bool) -> Hit {
             }
             k+=1u;
             if !lens.valid {continue;}
-            h.angles.z=f32(k);
+            if model.nodes[k].curve.z!=0 {h.angles.z=f32(k);}
             h.points[k]=vec4f(lens.back,f32(k));
             h.power[k]=clamp(lens.state.j.x+lens.state.j.y,0.,1.);
             polarization[k]=lens.state;
@@ -271,7 +294,10 @@ fn trace(i:u32,survey:bool) -> Hit {
             h.points[k]=vec4f(hit.origin,-parent);
             continue;
         }
-        if e.center.w==2 || k==u32(model.info.y) {h.angles.z=f32(k);}
+        if e.z.w==3 {
+            hit.direction=diffract(e,i,k,model.start.w+h.angles.w,hit.origin,ray.direction,surface);
+        }
+        if e.curve.z!=0 {h.angles.z=f32(k);}
         h.points[k]=vec4f(hit.origin,parent);
         var state=polarization[ray.previous];
         if e.curve.w>0. {
@@ -302,9 +328,38 @@ fn measure(k:u32,q:vec2f) {
     atomicMax(&extent[4*k+2],~key.x);
     atomicMax(&extent[4*k+3],~key.y);
 }
+// Weighted position and direction sums. Pairwise reduction avoids
+// integer clipping for steep rays and loss of small diffraction weights.
+@group(0) @binding(16) var<storage,read_write> alignment:array<vec4f>;
+var<workgroup> positions:array<vec4f,128>;
+var<workgroup> directions:array<vec4f,128>;
+@compute @workgroup_size(128)
+fn surveyAlignment(@builtin(global_invocation_id) id:vec3u,
+                   @builtin(local_invocation_index) j:u32,
+                   @builtin(workgroup_id) group:vec3u) {
+    let k=u32(model.nodes[0].curve.z);
+    if id.x<u32(model.nodes[0].curve.x) {
+        let h=trace(id.x,k);
+        let p=h.points[k];
+        positions[j]=vec4f(p.xyz,1)*p.w;
+        directions[j]=h.angles*p.w;
+    }
+    for(var step=64u;step>0u;step>>=1u) {
+        workgroupBarrier();
+        if j<step {
+            positions[j]+=positions[j+step];
+            directions[j]+=directions[j+step];
+        }
+    }
+    if j==0u {
+        alignment[2u*group.x]=positions[0];
+        alignment[2u*group.x+1u]=directions[0];
+    }
+}
+
 @compute @workgroup_size(128)
 fn pilot(@builtin(global_invocation_id) id:vec3u) {
-    let h=trace(id.x,true);
+    let h=trace(id.x,0u);
     paths[id.x]=h;
     let count=u32(model.info.x);
     for(var k=0u;k<count;k++) {
@@ -334,7 +389,7 @@ fn measureExit(h:Hit) {
 // for drawing. These indices are counted only by the usual refinement.
 @compute @workgroup_size(128)
 fn surveyExit(@builtin(global_invocation_id) id:vec3u) {
-    let h=trace(id.x+arrayLength(&paths),false);
+    let h=trace(id.x+arrayLength(&paths),0u);
     let end=u32(model.info.z);
     if h.points[end].w>0 {
         let plane=u32(model.info.y);
@@ -523,11 +578,11 @@ fn bin(h: Hit, i: u32) -> vec4f {
 @compute @workgroup_size(128)
 fn binPilot(@builtin(global_invocation_id) id: vec3u) {
     let rgba=bin(paths[id.x],id.x);
-    if id.x<1024u { rayColors[id.x]=rgba; }
+    rayColors[id.x]=rgba;
 }
 
 @compute @workgroup_size(128)
 fn refine(@builtin(global_invocation_id) id: vec3u) {
     let i=color.first+id.x;
-    bin(trace(i,false),i);
+    bin(trace(i,0u),i);
 }

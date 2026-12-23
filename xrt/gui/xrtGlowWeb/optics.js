@@ -263,18 +263,18 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 } else {
                     // The two channel-cut faces have different eccentric
                     // bounds. Use the same optical origin as the ray kernel.
-                    const [l,r,b,t]=node.bounds;
+                    const bounds=node.displayBounds||node.bounds;
+                    const [l,r,b,t]=bounds;
                     const offset=[(l+r)*.5,(b+t)*.5,-depth*.5];
                     const size=[r-l,t-b,depth];
                     for(let i=0;i<3;i++) for(let j=0;j<3;j++) {
                         model[i*4+3]+=axes[j][i]*offset[j];
                         model[i*4+j]*=size[j];
                     }
-                    plate(model,node.crystal?'Silicon':'Si',{bounds:node.bounds,index:k});
+                    plate(model,node.crystal?'Silicon':'Si',{bounds,index:k});
                 }
             } else if(node.kind==='screen') {
-                const half=node.half;
-                const [x0,x1]=p.screenX||[-half,half],[z0,z1]=p.screenZ||[-half,half];
+                const [x0,x1,z0,z1]=node.displayBounds;
                 const screen=emit(box(cx,y,z,1,1,1),'Screen');
                 for(const [x,h] of [[x0,z0],[x1,z0],[x1,z1],[x0,z0],[x1,z1],[x0,z1]])
                     screen([x,0,h],[0,-1,0],edges(Number(x===x0),Number(h===z0)),[x,h],k);

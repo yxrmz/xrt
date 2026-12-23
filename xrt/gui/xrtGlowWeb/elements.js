@@ -12,7 +12,7 @@ const blades=['left','right','bottom','top'];
 // positions in mm, and convert angles to mrad only at the UI boundary.
 function properties(p,element,rows) {
     const {index:k,node,xml}=element,step=p.steps?.[k];
-    const serial=!!step && !p.parts, simple=!p.steps && !p.layout;
+    const editable=!!step && !p.parts, simple=!p.steps && !p.layout;
     const fields=[];
     function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span,integer=false) {
         fields.push({path,label,unit,get,set,limits,span,integer});
@@ -20,18 +20,18 @@ function properties(p,element,rows) {
     const origin=p.xml?.[0].center||p.steps?.[0].center||[0,0,0];
     xyz.forEach((axis,j)=>{
         let get=()=>element.live.center[j]+origin[j],set,limits;
-        const auto=j===2 && (xml?.autoZ || node.autoZ);
-        if(serial && k && !auto) {
+        const auto=node.autoCenter?.[j] || xml?.autoCenter?.[j] || (j===2 && node.autoZ);
+        if(editable && k && !auto) {
             get=()=>step.center[j];
             set=v=>{step.center[j]=v;};
             if(j===1) limits=()=>{
-                const prev=p.steps[k-1].gap!==undefined?k-2:k-1;
-                const next=p.steps[k+(node.bragg||node.lens?2:1)];
-                const before=p.steps[prev].exit?p.steps[prev-1]:p.steps[prev];
+                const prev=step.inputs[0],parent=p.steps[prev];
+                const before=parent.exit || parent.gap!==undefined?p.steps[prev-1]:parent;
+                const next=p.steps.filter(n=>n.inputs?.includes(k+(node.bragg||node.lens?1:0)));
                 const upstream=n=>n.lens?.zmax||0;
                 const downstream=n=>n.lens?n.lens.length+(n.lens.double?n.lens.zmax:0):0;
                 return [before.center[1]+downstream(before)+upstream(node)+.001,
-                    next?next.center[1]-upstream(next)-downstream(step)-.001:1e6];
+                    Math.min(1e6,...next.map(n=>n.center[1]-upstream(n)-downstream(step)-.001))];
             };
         } else if(simple && k && j===1) {
             if(node.kind==='screen') {
@@ -50,7 +50,7 @@ function properties(p,element,rows) {
         }
         add('center.'+axis,'Center '+axis.toUpperCase()+(auto?' · auto':''),'mm',get,set,limits,j===1?100:.1);
     });
-    if(node.grid && serial) {
+    if(node.grid && editable) {
         const grid=step.grid;
         for(const axis of ['x','z']) {
             const suffix=' '+axis.toUpperCase();
@@ -64,10 +64,10 @@ function properties(p,element,rows) {
                 v=>{grid[n]=v;},()=>[0,maxGridIndex],undefined,true);
         }
     }
-    if(node.kind==='slit' && !node.thickness && !node.grid && (simple || serial)) {
+    if(node.kind==='slit' && !node.thickness && !node.grid && (simple || editable)) {
         const jj=p.hasJJ && k===p.steps.length-2;
         const opening=()=>{
-            if(serial && !(jj && p.jj)) return step.bounds.slice();
+            if(editable && !(jj && p.jj)) return step.bounds.slice();
             const [x,z]=(simple?p.slitOffset:p.jjOffset)||[0,0];
             const [w,h]=simple?[p.width/2,p.height/2]:p.jj.map(v=>v/2000);
             return [x-w,x+w,z-h,z+h];
@@ -95,17 +95,20 @@ function properties(p,element,rows) {
             add('blades.'+blade,'Blade '+blade,'mm',()=>opening()[i],set,limits);
         });
     }
-    if(node.bragg && serial && step.absolute) {
+    if(node.bragg && editable && step.absolute) {
         add('bragg','Bragg angle','mrad',()=>step.bragg*1000,v=>{step.bragg=v/1000;},
             ()=>[.001,Math.PI*500],.01);
-    } else if(node.bragg && serial) {
+    } else if((node.bragg || node.autoPitch) && editable) {
         const base=4*step.response,low=rows[base+4],high=rows[base+4+8*(rows[base+1]-1)];
         add('bragg.energy','Energy','eV',()=>step.energy,v=>{
-            step.bragg=braggAngle(rows,step,v);
+            const angle=braggAngle(rows,step,v);
+            if(step.autoPitch) step.braggTarget=angle;
+            else step.bragg=angle;
             step.energy=v;
         },()=>[Math.max(low,step.braggEnergy*1.001),high],2);
-        add('bragg','Bragg angle','mrad',()=>step.bragg*1000);
-    } else if(node.kind==='mirror' && (simple || serial)) {
+        if(node.autoPitch) add('pitch','Pitch · auto','mrad',()=>element.live.pitch*1000);
+        else add('bragg','Bragg angle','mrad',()=>step.bragg*1000);
+    } else if(node.kind==='mirror' && (simple || editable)) {
         add('pitch','Pitch','mrad',()=>simple?p.pitch:step.pitch*1000,
             v=>{if(simple) p.pitch=v;else step.pitch=v/1000;},
             ()=>simple?(p.slitY?[1,6]:[60,110]):[-780,780],step?.crystal ? .01 : .1);
@@ -117,6 +120,11 @@ function properties(p,element,rows) {
         if(node.R) {
             add('R','Meridional R','m',()=>simple?p.meridional:step.R/1000,
                 v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>node.R<0?[-1e7,-.01]:[.01,1e7]);
+        }
+    }
+    if(editable && node.kind==='mirror' && !node.bragg) {
+        for(const [key,label] of [['roll','Roll'],['yaw','Yaw']]) {
+            add(key,label,'mrad',()=>step[key]*1000,v=>{step[key]=v/1000;},()=>[-Math.PI*1000,Math.PI*1000],.1);
         }
     }
     return fields;

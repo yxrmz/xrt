@@ -78,7 +78,7 @@ export function domain(p,maps,axis,line) {
         return [mid-maps[i],mid+maps[i]];
     }
     const half=Math.max(...line.nodes.map((e,i)=>{
-        if(e.kind!=='mirror' && !e.exit) return 0;
+        if(!e.reference) return 0;
         const j=4*i+Number(e.exit?axis==='my':axis==='mx');
         return maps[j]+Math.abs(maps[4*maxMaps+j]);
     }));

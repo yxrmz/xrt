@@ -77,6 +77,40 @@ function items(value) {
     return text.split(',').map(v=>v.trim()).filter(Boolean);
 }
 const vector=value=>items(value).map(x=>number(x));
+
+// Accept the numeric subset used by Qook without evaluating Python.
+function diffractionOrders(value) {
+    if(missing(value)) return [1];
+    const linspace=/^np\.linspace\(([^()]*)\)$/.exec(value);
+    let orders;
+    if(linspace) {
+        const args=vector(linspace[1]),[a,b,n]=args;
+        if(args.length!==3 || !Number.isInteger(n) || n<1 || n>1024)
+            throw Error('Invalid grating order range');
+        orders=Array.from({length:n},(_,i)=>a+i*(b-a)/Math.max(n-1,1));
+    } else orders=vector(value);
+    if(!orders.length || orders.length>1024 || orders.some(m=>!Number.isInteger(m) || Math.abs(m)>16777216))
+        throw Error('Expected 1–1024 integer diffraction orders');
+    return orders;
+}
+
+function gratingSpec(p,material,reader,data) {
+    if(!missing(material?.efficiency) || !missing(material?.efficiencyFile))
+        throw Error('Order-dependent grating efficiency');
+    const [dir,rho,...terms]=items(p.gratingDensity);
+    const axis=dir?.replace(/['"]/g,'');
+    if(!['x','y'].includes(axis) || !terms.length || terms.length>16)
+        throw Error('Expected grating axis, density and 1–16 polynomial coefficients');
+    const density=positive(number(rho),'grating density');
+    // OE.local_g differentiates the groove count polynomial. Pack the
+    // derivative and order list once, alongside the project optical data.
+    const coefficients=terms.map((term,i)=>(i+1)*density*number(term));
+    const orders=diffractionOrders(p.order);
+    const offset=(data.rows.length+reader.extra.length)/4;
+    reader.extra.push(...orders,...coefficients);
+    while(reader.extra.length%4) reader.extra.push(0);
+    return {axis,offset,orders,coefficients};
+}
 function limits(value) {
     if(missing(value) || value.includes('None')) return null;
     const values=vector(value);
@@ -118,7 +152,7 @@ function project(text) {
         const center=items(p.center);
         if(center.length!==3) throw Error('Invalid center for '+name);
         return {id:node.localName,name,type:type(node),p,center:center.map(v=>auto(v)?0:number(v)),
-            autoZ:auto(center[2]),input:values(child(method,'parameters')).beam,
+            autoCenter:center.map(auto),autoZ:auto(center[2]),input:values(child(method,'parameters')).beam,
             output:values(child(method,'output')).beamGlobal,method:type(method)};
     });
     if(nodes.length<2 || nodes.length>128) throw Error('Expected 2–128 elements in the beamline.');
@@ -358,12 +392,19 @@ function traceable(project,data) {
     const reader=materialReader(materials,data);
     const steps=[{kind:'source',center:first.center,name:first.type==='Wiggler'?'Wiggler':first.name}];
     const energy=missing(alignE)||auto(alignE)?(src.energies[0]+(src.distE==='flat'?src.energies[1]:src.energies[0]))/2:number(alignE);
-    let beam=first.output;
-    for(const {type,name,center,autoZ,p,input,output,method} of nodes.slice(1)) {
-        if(input && input!==beam) throw Error('Multiple beam paths');
-        if(output) beam=output;
-        const step={name,center,autoZ,inputs:[steps.length-1]};
-        const roll=angle(p.positionRoll)+angle(p.roll);
+    // Resolve global beam names in execution order. A new output leaves
+    // its input available to siblings. In-place apertures and intermediate
+    // monitors advance only the segment for the beam they consume.
+    const beams=new Map([[first.output,0]]);
+    let current=first.output;
+    for(const {type,name,center,autoCenter,autoZ,p,input,output,method} of nodes.slice(1)) {
+        const key=missing(input)?current:input;
+        const parent=beams.get(key);
+        if(parent===undefined) throw Error('Unknown input beam '+key+' at '+name);
+        current=missing(output)?key:output;
+        if(autoCenter.every(Boolean)) throw Error('Automatic center needs a fixed coordinate');
+        const step={name,center,autoCenter,autoZ,inputs:[parent]};
+        const positionRoll=angle(p.positionRoll),roll=positionRoll+angle(p.roll),yaw=angle(p.yaw);
         if(lensTypes.includes(type)) {
             const info=reader.resolve(p.material);
             const lens=lensParameters(type,p,method,reader,info);
@@ -373,9 +414,18 @@ function traceable(project,data) {
             steps.push({...step,...face,...info,name:name+' in'});
             steps.push({...face,exit:true,inputs:[steps.length-1],name:name+' out',
                 center:[center[0],center[1]+lens.length,center[2]]});
+            beams.set(current,steps.length-1);
             continue;
         }
-        if(Math.abs(Math.sin(roll))>1e-6 || angle(p.yaw)) throw Error('Off-plane element rotations');
+        const mirror=['OE','ToroidMirror','BentFlatMirror','DCM'].includes(type);
+        if(mirror) {
+            if(!missing(p.rotationSequence) && p.rotationSequence!=='RzRyRx')
+                throw Error('Unsupported rotation sequence');
+            if([p.extraPitch,p.extraRoll,p.extraYaw].some(v=>angle(v)))
+                throw Error('Secondary element rotations');
+            if(angle(p.alpha)) throw Error('Asymmetric crystal cut');
+            Object.assign(step,{positionRoll,roll:angle(p.roll),yaw});
+        } else if(Math.abs(Math.sin(roll))>1e-6 || yaw) throw Error('Off-plane aperture rotations');
         if(type==='GridAperture' || type==='GridBeamStop') {
             Object.assign(step,{kind:'slit',grid:gridSpec(type,p)});
         } else if(type==='RectangularAperture') {
@@ -398,15 +448,24 @@ function traceable(project,data) {
             steps.push({...step,...info,name:'DCM 1',kind:'mirror',crystal:true,bragg,energy:e,
                 absolute,mountPitch:angle(p.pitch),
                 thickness:8,bounds:bounds(p)});
-            Object.assign(step,{kind:'mirror',crystal:true,name:'DCM 2',autoZ:false,inputs:[steps.length-1],
+            Object.assign(step,{kind:'mirror',crystal:true,name:'DCM 2',autoZ:false,autoCenter:null,inputs:[steps.length-1],
                 bounds:bounds(p,'2'),thickness:8,gap:number(p.cryst2perpTransl),along:number(p.cryst2longTransl,0)},
                 reader.resolve(missing(p.material2)?p.material:p.material2));
         } else if(['OE','ToroidMirror','BentFlatMirror'].includes(type)) {
-            if(!missing(p.order) && p.order!=='1') throw Error('Grating orders');
+            const material=materials.get(p.material);
+            if(!missing(p.gratingDensity)) {
+                if(!missing(material?.hkl)) throw Error('Crystal grating');
+                step.grating=gratingSpec(p,material,reader,data);
+            } else if(material?.kind==='grating' || !missing(p.order) && p.order!=='1')
+                throw Error('Missing grating density');
             const info=reader.resolve(p.material);
-            const pitch=auto(p.pitch)?reader.bragg(info,energy):angle(p.pitch);
-            Object.assign(step,info,{kind:'mirror',bounds:bounds(p),pitch,flip:Math.cos(roll)<0?-1:1,
-                crystal:!!info.braggEnergy,thickness:type==='OE'?6:20});
+            const autoPitch=auto(p.pitch);
+            const pitch=autoPitch?reader.bragg(info,energy):angle(p.pitch);
+            const face=bounds(p);
+            const depth=face.every(v=>Math.abs(v)===1000) ? .6 : 6;
+            Object.assign(step,info,{kind:'mirror',bounds:face,pitch,autoPitch,
+                crystal:!!info.braggEnergy,thickness:type==='OE'?depth:20});
+            if(autoPitch) Object.assign(step,{energy,braggTarget:pitch});
             if(type==='BentFlatMirror') Object.assign(step,bentFlat(p,pitch));
             if(type==='ToroidMirror') {
                 step.r=positive(number(p.r),'sagittal radius');
@@ -416,23 +475,30 @@ function traceable(project,data) {
             }
         } else throw Error(type);
         steps.push(step);
+        beams.set(current,steps.length-1);
     }
-    if(steps.some(s=>(s.kind==='mirror'||s.lens) && s.center[1]<=first.center[1])) throw Error('Non-forward beamline');
+    if(steps.some(s=>(s.kind==='mirror'||s.lens) && !s.autoCenter?.[1] && s.center[1]<=first.center[1]))
+        throw Error('Non-forward beamline');
     for(const [i,s] of steps.entries()) {
         if(!s.lens || s.exit) continue;
-        const next=steps[i+2];
         const end=s.center[1]+s.lens.length+(s.lens.double?s.lens.zmax:0);
-        if(next && end>next.center[1]-(next.lens?.zmax||0)) throw Error('Lens extends into the next element');
+        if(steps.some(next=>next.inputs?.includes(i+1) && end>next.center[1]-(next.lens?.zmax||0)))
+            throw Error('Lens extends into the next element');
     }
-    const simple=toroid(nodes,src);
+    const linear=steps.every((s,k)=>!k || s.inputs[0]===k-1);
+    const simple=linear && !steps.some(s=>s.grating) && toroid(nodes,src);
     if(simple) return simple;
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
-    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some((s,k)=>k && s.center[1]<=steps[k-1].center[1]))
+    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some((s,k)=>k && s.center[1]<=steps[s.inputs[0]].center[1]))
         throw Error('Expected forward aperture and screen positions');
     const coefficients=new Float32Array(reader.extra);
     if(!coefficients.every(Number.isFinite)) throw Error('Invalid material coefficients');
-    const lastOptic=steps.at(-2);
-    return {...src,steps,coefficients,hasJJ:!!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
+    const lastOptic=steps[steps.at(-1).inputs[0]];
+    // Successive auto-pitched crystals select a very small part of the
+    // spectrum. Use the requested source statistics to set their poses.
+    const alignmentRays=steps.filter(s=>s.autoPitch).length>1?number(first.p.nrays,0):0;
+    return {...src,steps,coefficients,alignmentRays,
+        hasJJ:linear && !!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
         singleCrystal:steps.length===3 && steps[1].crystal};
 }
 
@@ -465,7 +531,7 @@ function layout({nodes,alignE,materials},data) {
             if(node.autoZ) center[2]=parent.center[2]+dy*Math.tan(incoming);
             if(auto(items(p.center)[0])) center[0]=parent.center[0]+dy*Math.tan(parent.yaw);
         }
-        const placement={name,center,kind:'screen',half:10,axes:[[1,0,0],[0,1,0],[0,0,1]]};
+        const placement={name,center,kind:'screen',axes:[[1,0,0],[0,1,0],[0,0,1]]};
         let slope=incoming,yaw=parent?.yaw||0;
         if(['GeometricSource','BendingMagnet','Wiggler','Undulator'].includes(type)) {
             placement.kind='source';

@@ -64,10 +64,6 @@ fn integrateRows() {
     }
 }
 
-fn uniform01(i:u32) -> f32 {
-    return f32(hash(i)>>8u)*(1./16777216.);
-}
-
 fn drawCell(offset:u32,n:u32,seed:u32) -> u32 {
     let value=uniform01(seed)*cdf[offset+n-1u];
     var lo=0u;
@@ -111,6 +107,11 @@ fn synchrotron(i:u32) -> Hit {
     }
     var hit:Hit;
     hit.power[0]=cdf[marginal+rows+row*columns+col];
+    // At emission these two slots carry Jss and Im(Jsp). Wiggler poles
+    // cancel the cross term. A bending magnet retains its helicity.
+    if magnet.cone.z==0. {
+        hit.power[1]=-signs.y*sqrt(max(0.,hit.power[0]*(1.-hit.power[0])));
+    }
     hit.angles=vec4f(tan(vec2f(theta,psi)+jitter),0,deltaE);
     hit.points[0]=vec4f(point,1);
     return hit;

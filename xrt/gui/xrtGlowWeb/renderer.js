@@ -1,4 +1,4 @@
-import {bindings,shader} from './simulation.js';
+import {batch,bindings,shader} from './simulation.js';
 import {assembly,camera,geometry,home,orbit} from './scene.js';
 import {stride} from './optics.js';
 import {navigation} from './navigation.js';
@@ -249,6 +249,10 @@ export async function renderer(device,sim,presets,reveal) {
         if(!scene.layout && drawRays.checked&&!inspecting) {
             (light?lightRays:rays)(pass);
             pass.draw(2*(scene.labels.length-1),1024);
+            if(scene.extraRaysFrom) {
+                const start=scene.extraRaysFrom;
+                pass.draw(2*(scene.labels.length-1-start),batch-1024,2*start,1024);
+            }
         }
         pass.end();
         if(axesCanvas.width!==canvas.width || axesCanvas.height!==canvas.height) {
@@ -284,7 +288,7 @@ export async function renderer(device,sim,presets,reveal) {
             label.style.left=x+'px';
             const lift=cam.verticalExtent(point,scene.extents[i],y);
             const below=scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
-                scene.straight ? i%2===1 && i<scene.labels.length-1 :
+                scene.straight || scene.spatial ? i%2===1 && i<scene.labels.length-1 :
                 i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
             label.classList.toggle('below',below);
             const top=y+(below?1:-1)*(lift+22);
@@ -395,7 +399,12 @@ export async function renderer(device,sim,presets,reveal) {
     function update(p,maps,line) {
         scene=p.parts?assembly(p,materials,line,maps):geometry(p,maps,materials,line,detail&&!needsFit);
         rebuildLens=scene.lenses?()=>update(p,maps,line):null;
-        sectionLabels.firstElementChild.textContent=scene.referenceName||'Mirror';
+        const multiple=line.outputs?.length>1;
+        const [from,to]=sectionLabels.children;
+        from.dataset.name=scene.referenceName||'Mirror';
+        from.textContent=multiple?line.nodes[line.reference].name:from.dataset.name;
+        to.dataset.name='Screen';
+        to.textContent=multiple?line.nodes[line.screen].name:'Screen';
         scene.options=p.viewOptions||[];
         scene.nodes=line.nodes;
         scene.parts.forEach((part,i)=>{
@@ -424,9 +433,13 @@ export async function renderer(device,sim,presets,reveal) {
             pendingCenter='';
         }
         const {nodes,count,screen,start}=line;
+        // Crossed Bragg reflections can leave only a few bright paths.
+        // Use the rest of the retained pilot downstream of the second one.
+        const crystals=nodes.flatMap((n,i)=>n.crystal?[i]:[]);
+        if(crystals.length>2 && p.materials!==false) scene.extraRaysFrom=crystals[1];
         scene.labelOrder=nodes.map((_,i)=>i);
         // Give the sample and reflectors first choice of space on long lines.
-        if(line.serial) {
+        if(line.xmlSteps) {
             const priority=i=>i===screen?0:nodes[i].kind==='mirror'||nodes[i].lens?1:2;
             scene.labelOrder.sort((a,b)=>priority(a)-priority(b));
         }

@@ -136,7 +136,7 @@ class TestGlowWeb(unittest.TestCase):
         self.assertAlmostEqual(steps[6]['bragg'], .41544722, places=7)
         self.assertEqual(steps[7]['bounds'], [-20, 20, -1.1951, 94.0549])
         self.assertEqual(steps[9]['bounds'], [-12, 12, -550, 550])
-        self.assertEqual(steps[9]['flip'], -1)
+        self.assertAlmostEqual(steps[9]['positionRoll']+steps[9]['roll'], np.pi, places=6)
         self.assertAlmostEqual(scenes['toroid_focus.xml']['magnet']['radius'], 10006.923, places=3)
 
     def test_kinematic_templates(self):
@@ -211,6 +211,8 @@ class TestGlowWeb(unittest.TestCase):
         self.check_lenses(data['lensRays'])
         self.check_grids(data['gridRays'])
         self.check_balder(data['balderRays'], data['balderCoefficients'])
+        self.check_alignment(data['poses'], data['launches'])
+        self.check_gratings(data['gratings'])
         for name, maps, stride, values in data['rows']:
             with self.subTest(name=name):
                 p = self.scenes[name]
@@ -242,6 +244,78 @@ class TestGlowWeb(unittest.TestCase):
                 screen[2] -= distance*np.tan(2*a)*f
                 np.testing.assert_allclose(screen[[0, 2]].T, rays[good][:, [16, 18]],
                                            atol=0.001 if f < 0 or not p['slitY'] else 2e-5)
+
+    def check_gratings(self, data):
+        """Match each independent arm against all five desktop orders."""
+        from xrt.backends import raycing
+        line = raycing.BeamLine()
+        line.load_from_xml(str(QOOK / 'testGrating.xml'))
+        optics = [entry[0] for entry in line.oesDict.values()]
+        xp, zp, energy, x, z, *samples = np.asarray(data['rays']).T
+        beam = raycing.sources.Beam(nrays=len(x))
+        beam.x[:], beam.z[:] = x, z
+        beam.state[:], beam.E[:] = 1, energy
+        beam.b[:] = 1 / np.sqrt(1 + xp**2 + zp**2)
+        beam.a[:], beam.c[:] = xp * beam.b, zp * beam.b
+        beam.Jss[:], beam.Jpp[:] = 1, 0
+        draws = []
+        for k in (1, 3):
+            grating, screen = optics[k:k+2]
+            parent, sx, sz, power = samples[2*k-2:2*k+2]
+            center = data['z'] if k == 1 else 0
+            candidates, errors = [], []
+            for order in grating.order:
+                grating.order = int(order)
+                g, _ = grating.reflect(beam)
+                candidates.append(g)
+                t = (screen.center[1]-g.y) / g.b
+                errors.append(np.hypot(g.x+t*g.a-sx, g.z+t*g.c-center-sz))
+            # Infer the selected order without replicating the shader RNG.
+            chosen = np.argmin(errors, axis=0)
+            draws.append(chosen)
+            out = candidates[0]
+            for i, candidate in enumerate(candidates[1:], 1):
+                out.replace_by_index(chosen == i, candidate)
+            good = out.state == 1
+            np.testing.assert_array_equal(parent > 0, good)
+            local = screen.expose(out)
+            self.assertAlmostEqual(screen.center[2], center, delta=.001)
+            np.testing.assert_allclose([sx[good], sz[good]], [local.x[good], local.z[good]],
+                                       atol=.001, rtol=0)
+            intensity = out.Jss[good] + out.Jpp[good]
+            self.assertLess(np.abs(power[good]-intensity).sum(), .001*intensity.sum())
+        # Both arms see the same launches but must make independent draws.
+        joint = np.bincount((5*draws[0]+draws[1])[good], minlength=25)
+        np.testing.assert_allclose(joint, good.sum()/25, rtol=.2)
+
+    def check_alignment(self, poses, samples):
+        """Let desktop xrt solve all centers and pitches from the same BM beam."""
+        from xrt.backends import raycing
+        line = raycing.BeamLine()
+        line.load_from_xml(str(QOOK / 'testAlignment.xml'))
+        optics = [entry[0] for entry in line.oesDict.values()]
+        xp, zp, energy, x, y, z, jss, jsp, sx, sz, *powers = np.asarray(samples).T
+        beam = raycing.sources.Beam(nrays=len(x))
+        beam.x[:], beam.y[:], beam.z[:] = x, y, z
+        beam.state[:], beam.E[:] = 1, energy
+        beam.b[:] = 1 / np.sqrt(1 + xp**2 + zp**2)
+        beam.a[:], beam.c[:] = xp * beam.b, zp * beam.b
+        beam.Jss[:], beam.Jpp[:], beam.Jsp[:] = jss, 1-jss, 1j*jsp
+        for k, oe in enumerate(optics[1:], 1):
+            center, pitch, axes = poses[k]
+            if k == len(optics)-1:
+                local = oe.expose(beam)
+                np.testing.assert_allclose([sx, sz], [local.x, local.z], rtol=0, atol=.001)
+            else:
+                beam, local = oe.reflect(beam)
+                self.assertAlmostEqual(pitch, oe.pitch, delta=1e-6)
+                frame = [raycing.rotate_point(axis, rotationSequence='-RzRyRx',
+                         pitch=oe.pitch, roll=oe.roll+oe.positionRoll, yaw=oe.yaw)
+                         for axis in np.eye(3)]
+                np.testing.assert_allclose(axes, frame, rtol=0, atol=1e-6)
+            np.testing.assert_allclose(center, oe.center, rtol=0, atol=.001)
+            intensity = local.Jss + local.Jpp
+            self.assertLess(np.sum(abs(intensity-powers[k-1])), .02*intensity.sum())
 
     def check_balder(self, samples, coefficients):
         """Replay accepted wiggler rays and compare the four powered faces."""

@@ -938,8 +938,95 @@ async function run(browser) {
             await sim.resolve('raw');
             check(sum(await screenMap(limitsB,0))>0 && sim.rays===batch,'Missing Balder '+axis+' RGB');
         }
+        async function compareAlignment() {
+            // Start after a populated statistics buffer to exercise scene switches.
+            // Export the BM polarization before trace() replaces it with ray powers.
+            const alignment=projects.find(p=>p.name==='testAlignment.xml');
+            check(alignment.alignmentRays===200000,'Lost the XML alignment sample count');
+            // Match the alignment population to the retained paths for replay.
+            await sim.reset({...alignment,alignmentRays:batch});
+            const aligned=await sim.resolve('raw'),alignedRays=await read(sim.paths);
+            check(sim.line.screen===7 && aligned.accepted.every(n=>n>0) &&
+                aligned.quality[7].power>0,'Off-plane beam path');
+            const emission=await shader(device,'trace.wgsl',await (await fetch('./radiation.wgsl')).text()+`
+                @group(0) @binding(13) var<storage,read_write> sourceJ:array<vec2f>;
+                @compute @workgroup_size(128)
+                fn launched(@builtin(global_invocation_id) id:vec3u) {
+                    let p=synchrotron(id.x);
+                    sourceJ[id.x]=vec2f(p.power[0],p.power[1]);
+                }`);
+            const pipeline=await device.createComputePipelineAsync({layout:'auto',
+                compute:{module:emission,entryPoint:'launched'}});
+            const pol=device.createBuffer({size:8*batch,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+            const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0,bindings(device,pipeline,[sim.model,...Array(9),sim.magnet,null,sim.cdf,pol]));
+            pass.dispatchWorkgroups(batch/128);
+            pass.end();
+            device.queue.submit([encoder.finish()]);
+            const js=await read(pol),launches=[];
+            pol.destroy();
+            for(let i=0;i<batch;i++) {
+                const j=pathFloats*i,end=j+4*(1+sim.line.screen),power=j+4+4*maxElements;
+                launches.push([alignedRays[j],alignedRays[j+1],alignment.energies[0]+alignedRays[j+3],
+                    ...alignedRays.slice(j+4,j+7),js[2*i],js[2*i+1],alignedRays[end],alignedRays[end+2],
+                    ...alignedRays.slice(power+1,power+8)]);
+            }
+            const poses=sim.line.nodes.map(({center,pitch,axes})=>[center,pitch,axes]);
+            return {poses,launches};
+        }
+        const alignmentData=await compareAlignment();
+        async function compareGratings() {
+            const p=projects.find(p=>p.name==='testGrating.xml');
+            check(p.steps.slice(1).map(n=>n.inputs[0]).join()==='0,1,0,3','Named grating beams');
+            const maps=await sim.reset(p);
+            const first=await read(sim.paths),rays=[];
+            check(sim.line.reference===3 && sim.line.screen===4,'Default grating detector');
+            for(let j=0;j<first.length;j+=pathFloats) {
+                const w=k=>first[j+4*(k+1)+3],power=j+4+maxElements*4;
+                check(w(1)===1 && w(2)===2 && (w(3)===1?w(4)===4:!w(4)),'Wrong grating ray parent');
+                check(first[j+2]===(w(3)?3:0),'Leaked reference across arms');
+                rays.push([first[j],first[j+1],p.energies[0]+first[j+3],first[j+4],first[j+6],
+                    ...[2,4].flatMap(k=>[w(k),first[j+4*(k+1)],first[j+4*(k+1)+2],first[power+k]])]);
+            }
+            // Replay a selected band, including rays beyond the retained pilot.
+            const selected=async()=>{
+                sim.recolor('energy',[1000,3000]);
+                await sim.advance(batch);
+                await sim.resolve('raw');
+                return screenMap(maps);
+            };
+            const a=await selected(),b=await selected();
+            check(sum(a)>0 && a.every((v,i)=>Math.abs(v-b[i])<1e-5),'Grating replay changed orders');
+            await sim.reset({...p,detector:2});
+            const other=await read(sim.paths);
+            const z=sim.line.nodes[2].center[2];
+            check(sim.line.reference===1 && sim.line.screen===2 && first.every((v,i)=>
+                i%pathFloats===2?other[i]===1:other[i]===v),'Detector changed the optical paths');
+            const xml=await (await fetch('./templates/testGrating.xml')).text();
+            const doc=new DOMParser().parseFromString(xml,'application/xml');
+            // Interleave the two paths so neither detector is adjacent to its parent.
+            doc.querySelector('LGScreen').before(doc.querySelector('SphericalGrating'));
+            doc.querySelector('LaminarGrating order').textContent='[-2,0,1]';
+            doc.querySelector('LaminarGrating gratingDensity').textContent="['x', 300, 1, .01]";
+            doc.querySelector('SphericalGrating order').textContent='0';
+            const variant=await readQook(new XMLSerializer().serializeToString(doc),'interleaved');
+            check(variant.steps.slice(1).map(n=>n.inputs[0]).join()==='0,0,1,2' &&
+                variant.steps[1].grating.orders.join()==='-2,0,1' &&
+                variant.steps[1].grating.coefficients.join()==='300,6' &&
+                variant.steps[2].grating.orders.join()==='0','Interleaved grating paths');
+            await sim.reset(variant);
+            const interleaved=await read(sim.paths);
+            check(sim.line.reference===2 && interleaved[19]===2 &&
+                interleaved.some((v,i)=>i%pathFloats===23 && v===3),'Interleaved screen links');
+            for(const bad of [xml.replace('np.linspace(-2, 2, 5)','np.linspace(-2,2,1e9)'),
+                xml.replace('>GSourceBeamGlobal</beam>','>missing</beam>')])
+                check((await readQook(bad,'bad')).layout,'Invalid grating accepted');
+            return {z,rays};
+        }
+        const gratings=await compareGratings();
         device.destroy();
-        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,
+        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,
             scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the
@@ -1182,6 +1269,29 @@ async function run(browser) {
     const fixedAngle=page.locator('[data-element="DCM"] [data-path="bragg"]');
     assert.equal(await fixedAngle.inputValue(),'203.50055');
     assert.equal(await page.locator('[data-element="BSBlock"] [data-path^="blades."]').count(),1);
+    await page.selectOption('#scene','testAlignment.xml');
+    await page.waitForFunction(()=>window.webGlow.beamline().scene==='testAlignment.xml' &&
+        window.webGlow.results()?.screen?.flux>0 && window.webGlow.results().rays>16384);
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
+    assert.equal(await page.locator('article:not([hidden])').count(),8);
+    const alignedCrystal=()=>page.evaluate(()=>window.webGlow.beamline().elements[2].properties);
+    const originalPose=await alignedCrystal();
+    assert.ok(!originalPose['center.x'].writable && !originalPose['center.z'].writable &&
+        !originalPose.pitch.writable && Math.abs(originalPose.pitch.value-.485)<.001);
+    await page.evaluate(()=>window.webGlow.command({command:'modify',object_type:'oe',uuid:'OE01',
+        kwargs:{yaw:-.18,roll:-.03}}));
+    const moved=await alignedCrystal();
+    assert.ok(Math.abs(moved['center.x'].value-originalPose['center.x'].value)>.001);
+    assert.ok(Math.abs(moved.pitch.value-originalPose.pitch.value)>1e-6);
+    await page.selectOption('#scene','testGrating.xml');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='SGScreen');
+    assert.equal(await page.locator('#detector option').count(),2);
+    assert.equal(await page.locator('article:not([hidden])').count(),5);
+    assert.equal(await page.locator('#elements [data-element="GSource"] .segment').count(),2);
+    await page.selectOption('#detector','2');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='LGScreen');
+    assert.equal(await page.textContent('article.detector strong'),'LGScreen');
+    assert.match(await page.textContent('#colorAxis option[value="my"]'),/Grating Y/);
     await page.selectOption('#scene','4crystals.xml');
     await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');

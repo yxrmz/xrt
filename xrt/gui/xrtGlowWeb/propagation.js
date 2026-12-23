@@ -1,4 +1,4 @@
-// One source, ordered optical operations and a terminal detector. Positions
+// One source, ordered optical operations and one or more detectors. Positions
 // are in mm relative to the source. Axes are physical unit vectors.
 // Keep Hit aligned to vec4f even with its trailing array of scalar powers.
 export const maxElements=20, maxMaps=maxElements+2;
@@ -15,14 +15,35 @@ export function gridBounds({dx,dz,px,pz,nx,nz}) {
     return [-x,x,-z,z];
 }
 
-// An unfocused beam also has longitudinal sections.
-export function referenceIndex(nodes) {
-    const powered=nodes.findLastIndex(n=>n.kind==='mirror'||n.exit);
-    return powered>=0?powered:Math.max(0,nodes.findLastIndex(n=>n.kind==='slit'));
+export function detectors(nodes) {
+    const used=new Set(nodes.flatMap(n=>n.inputs||[]));
+    return nodes.flatMap((n,k)=>n.kind==='screen' && !used.has(k)?[k]:[]);
+}
+
+// Walk upstream from this detector only. A shared detector can have
+// multiple disjoint last mirrors, with at most one hit per ray.
+function references(nodes,screen) {
+    const upstream=new Set([screen]),powered=[];
+    let slit=0;
+    for(let i=screen;i>0;i--) {
+        if(!upstream.has(i)) continue;
+        const n=nodes[i];
+        if(n.kind==='mirror'||n.exit) powered.push(i);
+        else {
+            if(!slit && n.kind==='slit') slit=i;
+            for(const input of n.inputs) upstream.add(input);
+        }
+    }
+    return powered.length?powered:[slit];
+}
+
+export function referenceIndex(nodes,screen=nodes.length-1) {
+    return references(nodes,screen)[0];
 }
 
 export function referenceName(node) {
     if(node?.exit) return 'Lens';
+    if(node?.grating) return 'Grating';
     if(node?.kind==='slit') return node.thickness?'Plate':'Aperture';
     return node?.kind==='source'?'Source':'Mirror';
 }
@@ -68,52 +89,78 @@ function toroidLine(p) {
     ];
 }
 
-function pitchAxes(pitch,flip=1) {
-    const c=Math.cos(pitch),s=Math.sin(pitch);
-    return [[flip,0,0],[0,c,flip*s],[0,-s,flip*c]];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const offset=(p,d,t)=>p.map((v,i)=>v+t*d[i]);
+
+// Columns of the local-to-beamline rotation Rz(yaw) Ry(roll) Rx(pitch).
+// Solve pitch in the yawed, rolled frame, as in BeamLine.auto_align.
+function orient(n,direction) {
+    const yaw=n.yaw||0,roll=(n.roll||0)+(n.positionRoll||0);
+    const c=Math.cos(yaw),s=Math.sin(yaw),cr=Math.cos(roll),sr=Math.sin(roll);
+    const x=[c*cr,s*cr,-sr],y=[-s,c,0],z=[c*sr,s*sr,cr];
+    let pitch=n.bragg?n.mountPitch+n.bragg:n.pitch;
+    if(n.autoPitch || n.bragg && !n.absolute) {
+        const b=dot(direction,y),v=dot(direction,z);
+        const sine=Math.sin(n.braggTarget??n.bragg)/Math.hypot(b,v);
+        if(Math.abs(sine)>1) throw Error('Cannot reach the Bragg angle at '+n.name);
+        pitch=Math.asin(sine)+Math.atan2(v,b);
+    }
+    const cp=Math.cos(pitch),sp=Math.sin(pitch);
+    n.axes=[x,y.map((a,i)=>cp*a+sp*z[i]),z.map((a,i)=>cp*a-sp*y[i])];
+    if(n.autoPitch) n.pitch=pitch;
 }
 
-// Place the two parallel faces in the same crystal frame. The channel
-// gap is a normal displacement, not a vertical or longitudinal offset.
-function setChannel(first,second,incoming) {
-    // A numeric DCM angle is in the beamline frame. Energy setpoints
-    // specify the glancing angle relative to the incoming beam instead.
-    const pitch=first.absolute?first.mountPitch+first.bragg:incoming+first.bragg;
-    first.axes=pitchAxes(pitch);
-    second.axes=pitchAxes(-pitch,-1);
-    second.center=first.center.map((v,j)=>v+second.gap*first.axes[2][j]+second.along*first.axes[1][j]);
-    return pitch;
+function place(nodes,k,origin,direction) {
+    const n=nodes[k];
+    if(n.autoCenter?.some(Boolean)) {
+        // Keep fixed coordinates exactly as entered. Intersect the mean
+        // ray with the first usable fixed plane in X, Y, Z order.
+        for(let j=0;j<3;j++) {
+            if(n.autoCenter[j] || Math.abs(direction[j])<=.001) continue;
+            const t=(n.center[j]-origin[j])/direction[j];
+            if(!t) continue;
+            const p=offset(origin,direction,t);
+            n.center=n.center.map((v,i)=>n.autoCenter[i]?p[i]:v);
+            break;
+        }
+    }
+    if(n.lens && !n.exit) nodes[k+1].center=offset(n.center,identity[1],n.lens.length);
+    if(n.kind!=='mirror' || n.gap!==undefined) return;
+    orient(n,direction);
+    if(n.bragg) {
+        const second=nodes[k+1], [x,y,z]=n.axes;
+        second.axes=[x.map(v=>-v),y,z.map(v=>-v)];
+        second.center=offset(offset(n.center,z,second.gap),y,second.along);
+    }
 }
 
 // Seed the survey from a central ray. This also gives downstream hardware
 // a well-defined pose if an upstream slit completely blocks the pilot.
 function nominalLine(nodes) {
-    let z=0,y=0,angle=0;
+    const outgoing=[];
     for(const [k,n] of nodes.entries()) {
-        if(n.autoZ) n.center[2]=z+(n.center[1]-y)*Math.tan(angle);
-        if(n.lens && !n.exit) {
-            nodes[k+1].center=[n.center[0],n.center[1]+n.lens.length,n.center[2]];
-        } else if(n.bragg) {
-            const pitch=setChannel(n,nodes[k+1],angle);
-            const shift=2*nodes[k+1].gap*Math.cos(pitch-angle);
-            z=n.center[2]+shift/Math.cos(angle);
-            y=n.center[1];
-        } else if(n.pitch!==undefined) {
-            n.axes=pitchAxes(n.pitch,n.flip);
-            angle=2*n.pitch*n.flip-angle;
-            [,y,z]=n.center;
+        let [origin,direction]=k?outgoing[n.inputs[0]]:[zero,identity[1]];
+        place(nodes,k,origin,direction);
+        if(n.kind==='mirror' && n.gap===undefined) {
+            const normal=n.axes[2];
+            if(n.bragg) origin=offset(n.center,normal,2*nodes[k+1].gap);
+            else {
+                origin=n.center;
+                direction=offset(direction,normal,-2*dot(direction,normal));
+            }
         }
+        outgoing.push([origin,direction]);
     }
 }
 
 export function alignNode(line,k,survey) {
-    const n=line.nodes[k];
-    const [dy,dz,tilt,count]=new Int32Array(survey,16*(maxMaps+1+k),4);
-    if(!count) return;
-    const slope=tilt*1e-7/count;
-    n.center[2]+=(dz*.001-dy*.1*slope)/count;
-    if(n.lens) line.nodes[k+1].center[2]=n.center[2];
-    if(n.bragg) setChannel(n,line.nodes[k+1],Math.atan(slope));
+    // Each workgroup contributes one sum. Finish in FP64 so weak rays
+    // still contribute after several narrow Bragg reflections.
+    const data=new Float32Array(survey),sum=Array(8).fill(0);
+    for(let i=0;i<data.length;i++) sum[i%8]+=data[i];
+    const norm=Math.hypot(sum[4],sum[5],sum[6]);
+    if(!sum[3] || !norm) return;
+    place(line.nodes,k,sum.slice(0,3).map(v=>v/sum[3]),sum.slice(4,7).map(v=>v/norm));
 }
 
 export function compileLine(p) {
@@ -131,16 +178,18 @@ export function compileLine(p) {
         }
         return node;
     });
-    const count=nodes.length,screen=count-1;
-    if(p.materials===false) nodes.forEach(n=>n.response=0);
-    const first=nodes.findIndex(n=>n.response);
+    const count=nodes.length,outputs=detectors(nodes),screen=p.detector??outputs.at(-1);
+    // Survey with the actual optics in both modes. The material toggle
+    // compares intensities on the same aligned beamline.
+    const first=p.materials===false?-1:nodes.findIndex(n=>n.response);
     const weightFrom=first<0?maxMaps:first;
     const energyOrigin=p.energies[0];
-    if(count>maxElements || nodes[0].kind!=='source' || nodes[screen].kind!=='screen')
+    if(count>maxElements || nodes[0].kind!=='source' || !outputs.includes(screen))
         throw Error('Expected a source and terminal screen in up to '+maxElements+' elements');
-    const reference=referenceIndex(nodes);
-    const serial=!!p.steps && !p.parts;
-    if(serial) nominalLine(nodes);
+    const planes=references(nodes,screen),reference=planes[0];
+    for(const i of planes) nodes[i].reference=true;
+    const xmlSteps=!!p.steps && !p.parts;
+    if(xmlSteps) nominalLine(nodes);
     const start=nodes[reference].center.slice();
     // Use one reference line for a detector receiving multiple paths.
     if(nodes[screen].inputs.length>1) {
@@ -149,19 +198,21 @@ export function compileLine(p) {
     }
     const widths=p.widths||Array.from(optics(p).slice(0,4));
     const profiles=p.profiles||Array(4).fill('normal');
-    return {nodes,source,screen,reference,count,start,widths,profiles,serial,weightFrom,energyOrigin,angle:(p.angleX||0)/1000};
+    return {nodes,source,screen,outputs,reference,count,start,widths,profiles,xmlSteps,
+        weightFrom,energyOrigin,angle:(p.angleX||0)/1000};
 }
 
 // Layout shared by trace.wgsl and view.wgsl. A missing secondary input
 // uses -1 so index 0 always means the actual source.
-export function packLine(line) {
+export function packLine(line,align=0,samples=0) {
     const {nodes,count,reference,screen,widths,profiles,start,angle}=line;
     const data=new Float32Array(16+28*maxElements);
     data.set(widths);
     data.set(profiles.map(p=>p==='flat'?2:p==='normal'?1:0),4);
     data.set([count,reference,screen,angle,...start,line.energyOrigin],8);
     nodes.forEach(({center,axes,kind,inputs=[],bounds=extent,outer=extent,round,r,R,physical,
-                    autoZ,response,braggEnergy,gap,along,lens,grid},k)=>{
+                    response,braggEnergy,gap,along,lens,grid,grating},k)=>{
+        if(!align && line.weightFrom===maxMaps) response=0;
         if(physical && R && !r) outer=[0,0,physical[2]**2,0];
         // A crystal has no aperture mask. Use its outer field for the
         // reference Bragg sine and the residual in eV, computed in FP64.
@@ -170,6 +221,8 @@ export function packLine(line) {
             outer=[sine,braggEnergy-line.energyOrigin*sine,0,0];
         }
         if(gap!==undefined) outer=[outer[0],outer[1],along,gap];
+        if(grating) outer=[grating.offset,grating.orders.length,outer[2],
+            grating.coefficients.length*(grating.axis==='x'?1:-1)];
         if(lens) {
             outer=[lens.count,lens.t,Number(lens.cylinder),Number(lens.double)];
             r=.25/lens.focus;
@@ -180,8 +233,9 @@ export function packLine(line) {
             outer=[grid.px,grid.pz,0,0];
         } else if(kind==='slit') bounds=bounds.map((v,i)=>v??extent[i]);
         const code=grid?(grid.stop?6:5):kinds[kind];
+        const face=grating?3:gap!==undefined?2:Number(!!round);
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
-            ...axes[2],gap===undefined?Number(!!round):2,...bounds,...outer,r||0,R||0,Number(!!autoZ && line.serial),
+            ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,
             k?(response||0):line.weightFrom],16+28*k);
     });
     return data;
