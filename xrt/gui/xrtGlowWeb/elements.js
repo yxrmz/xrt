@@ -174,7 +174,7 @@ function sceneControls(root,p,element,line,dispatch) {
 
 // One XML element can have two optical faces (DCM). Conversely a missing
 // slit in the compact toroid model occupies an unused GPU slot.
-export function inspector(p,rows,dispatch,edit,redraw) {
+export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
     const line=p.layout?{nodes:p.layout}:compileLine(p);
     const project=$('project'),tree=$('elements');
     tree.replaceChildren();
@@ -205,10 +205,22 @@ export function inspector(p,rows,dispatch,edit,redraw) {
     for(const element of elements) {
         const {node,xml}=element;
         const apply=(field,v,scanning=false)=>dispatch(editCommand(element,field,v),scanning);
-        const details=element.details=create('details',tree);
+        const row=create('div',tree);
+        row.className='elementRow';
+        const name=xml?.name||node.name;
+        const center=create('button',row);
+        center.type='button';
+        center.dataset.center=element.id;
+        center.title='Center on '+name;
+        center.setAttribute('aria-label',center.title);
+        center.setAttribute('aria-controls','world');
+        center.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/>'+
+            '<path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="1"/></svg>';
+        center.onclick=()=>centerElement(node.name);
+        const details=element.details=create('details',row);
         details.dataset.element=element.id;
         const summary=create('summary',details);
-        create('span',summary,xml?.name||node.name);
+        create('span',summary,name);
         create('small',summary,xml?.type||node.kind);
         sceneControls(details,p,element,line,dispatch);
         const fields=element.fields=properties(p,element,rows);

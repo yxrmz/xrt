@@ -184,7 +184,7 @@ export async function renderer(device,sim,presets,reveal) {
     const inspect=document.querySelector('#inspect');
     const controls=document.querySelector('#viewport');
     const sectionLabels=document.querySelector('#sectionLabels');
-    let inspecting=false,detail=false,sectionScale='',needsFit=true;
+    let inspecting=false,detail=false,sectionScale='',needsFit=true,pendingCenter='';
     const scales=scaleControls(redraw);
     const nav=navigation(canvas,()=>({scene,view,cam,inspecting}),redraw);
     function draw(includeMaps=false) {
@@ -358,6 +358,13 @@ export async function renderer(device,sim,presets,reveal) {
         inspect.firstChild.textContent=inspecting?'Beamline ':'View caustic ';
         redraw();
     };
+    function centerElement(name) {
+        // The tree is available while the first batch is still preparing the scene.
+        if(needsFit) { pendingCenter=name;return; }
+        if(inspecting) inspect.click();
+        nav.center(name);
+        if(matchMedia('(max-width:920px)').matches) canvas.scrollIntoView({block:'nearest'});
+    }
     drawRays.onchange=caustic.onchange=projection.onchange=redraw;
     let overview;
     function detailLabel() {
@@ -409,6 +416,8 @@ export async function renderer(device,sim,presets,reveal) {
             view=home(scene,scales.factors,inspecting);
             otherView=home(scene,scales.factors,!inspecting);
             needsFit=false;
+            if(pendingCenter) centerElement(pendingCenter);
+            pendingCenter='';
         }
         const {nodes,count,screen,start}=line;
         scene.labelOrder=nodes.map((_,i)=>i);
@@ -450,5 +459,5 @@ export async function renderer(device,sim,presets,reveal) {
             device.queue.submit([cmd.finish()]);
         }
     }
-    return {update,draw,redraw,shadows,resetView() { nav.close();needsFit=true; }};
+    return {update,draw,redraw,shadows,centerElement,resetView() { nav.close();needsFit=true;pendingCenter=''; }};
 }

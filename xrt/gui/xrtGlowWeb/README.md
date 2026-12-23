@@ -181,8 +181,15 @@ It never executes Python imports or scripts.
 
 ## Element controls and scans
 
-Click an optic or its label in the 3D view, or expand its row under
-**Beamline → Elements**. The inspector uses a subset of xrt's EPICS
+Use the **Center on** crosshair beside any name under **Beamline → Elements**
+to bring an off-screen element to the center of the view. It works with the
+row collapsed and keeps the beamline orientation, zoom, axis scales and
+accumulated histograms. From the caustic view it returns to the beamline.
+For a double-crystal monochromator the pivot is the first crystal's optical
+origin. Use **View** to select the second crystal separately.
+
+To inspect an optic, click it or its label in the 3D view, or expand its
+row in the tree. The inspector uses a subset of xrt's EPICS
 property paths. Hover a property to see its path. All edits live in the
 current browser session. **Reset** reloads the original settings for this
 scene. No EPICS connection or write access to the XML is required.
