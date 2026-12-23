@@ -1,4 +1,4 @@
-name: Publish xrtReflectivity
+name: Publish xrtReflectivity and WebGlow
 
 on:
   push:
@@ -36,6 +36,35 @@ jobs:
         env:
           GA_MEASUREMENT_ID: G-W0T2K4N5MJ
         run: python -m xrt.gui.xrtReflectivityWeb --revision "$GITHUB_SHA" --ga-measurement-id "$GA_MEASUREMENT_ID"
+      # Pages publishes a single site. Keep the calculator at the root and
+      # export a reviewed GlowWebGPU revision into its own subdirectory.
+      - name: Check out WebGlow
+        uses: actions/checkout@v6
+        with:
+          ref: 322f70740ac90e2a8b79c504fca5856f7e0e3835
+          path: webglow-source
+          persist-credentials: false
+          sparse-checkout: |
+            xrt
+            examples/withRaycing/_QookBeamlines
+      - name: Build WebGlow and verify its template catalog
+        working-directory: webglow-source
+        run: |
+          python -m xrt.gui.xrtGlowWeb --build-only --output ../build/reflectivity/glow
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          site = Path('../build/reflectivity/glow')
+          config = json.loads((site / 'webglow.json').read_text())
+          catalog = site / config['catalog']
+          templates = json.loads(catalog.read_text())['templates']
+          assert config['defaultTemplate'] in templates
+          assert 'BioXAS_Main.xml' in templates
+          assert all((catalog.parent / name).is_file() for name in templates)
+          assert (site / 'index.html').is_file()
+          print(f'Publishing WebGlow with {len(templates)} XML templates')
+          PY
       - uses: actions/upload-pages-artifact@v4
         with:
           path: build/reflectivity

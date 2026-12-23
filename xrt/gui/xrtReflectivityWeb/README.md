@@ -18,6 +18,14 @@ Pages puts the modules, workers, styles, shaders and tables under
 The public calculator URL stays the same. Reload an open tab after a
 deployment to pick up the new release.
 
+The same workflow publishes [WebGlow](https://yxrmz.github.io/xrt/glow/)
+under `glow/`, including its generated XML catalog. Try
+[BioXAS Main](https://yxrmz.github.io/xrt/glow/#BioXAS_Main.xml). To release
+a newer WebGlow build, update the pinned `ref` in the **Check out WebGlow**
+step to a tested commit from `GlowWebGPU` and push to `web-reflectivity`.
+Only the static viewer is published. Its optional Python command server
+runs locally.
+
 The footer links the xrt version to the upstream repository and the short
 commit ID to the exact calculator revision on the fork. Local builds use
 the checkout's HEAD or show “Local build” when Git metadata is unavailable.
