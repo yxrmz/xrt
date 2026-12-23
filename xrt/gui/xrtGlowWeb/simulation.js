@@ -1,3 +1,4 @@
+import {opticsData} from './qook.js';
 import {convergence,summaryWords} from './convergence.js';
 import {axes,domain,spectrum,defaultAxis} from './color.js';
 import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
@@ -55,7 +56,8 @@ export async function simulation(device) {
     const tmp=buffer(4*mapBytes,STORAGE);
     const texture=device.createTexture({size:[512,128*maxMaps],format:'rgba32float',
         usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
-    const [source,table,coefficients]=await Promise.all(['radiation.wgsl','bessel.bin','optics.bin'].map(async name=>{
+    const {rows:coefficients}=await opticsData();
+    const [source,table]=await Promise.all(['radiation.wgsl','bessel.bin'].map(async name=>{
         const file=await fetch(new URL(name,import.meta.url));
         if(!file.ok) throw Error('Could not load '+name);
         return name.endsWith('.bin')?file.arrayBuffer():file.text();
@@ -63,7 +65,7 @@ export async function simulation(device) {
     const [trace,filter]=await Promise.all([shader(device,'trace.wgsl',source),shader(device,'filter.wgsl')]);
     const magnet=buffer(48),bessel=buffer(table.byteLength,STORAGE|COPY_DST);
     device.queue.writeBuffer(bessel,0,table);
-    const optical=buffer(coefficients.byteLength,STORAGE|COPY_DST);
+    const optical=buffer(coefficients.byteLength+1024*1024,STORAGE|COPY_DST);
     device.queue.writeBuffer(optical,0,coefficients);
     const cdf=buffer(1024*(2*256+1)*4,STORAGE|COPY_SRC);
     let previousMagnet;
@@ -113,6 +115,11 @@ export async function simulation(device) {
     async function reset(p,axis=defaultAxis,band=null) {
         config={...p};
         line=compileLine(config);
+        if(config.coefficients?.length) {
+            if(config.coefficients.byteLength>optical.size-coefficients.byteLength)
+                throw Error('Project material table is too large.');
+            device.queue.writeBuffer(optical,coefficients.byteLength,config.coefficients);
+        }
         // One RGB triplet per bin per reference axis. Only allocate the
         // current layout, including its two longitudinal sections.
         const bytes=(line.count+2)*65536*axes.length*3*4;
@@ -174,7 +181,8 @@ export async function simulation(device) {
         if(config.jj) {
             const slit=line.nodes[line.screen-1];
             const [x,z]=config.jj.map(v=>v/2000); // full µm to half mm
-            slit.bounds=[-x,x,-z,z];
+            const [cx,cz]=config.jjOffset||[0,0];
+            slit.bounds=[cx-x,cx+x,cz-z,cz+z];
             let narrow=await survey();
             const initialHits=new Uint32Array(narrow)[4*maxMaps+1];
             sparse=initialHits<128;
@@ -183,7 +191,7 @@ export async function simulation(device) {
                 // million launches would give only a handful of samples.
                 const opening=slit.bounds;
                 const dx=Math.max(.01,x),dz=Math.max(.01,z);
-                slit.bounds=[-dx,dx,-dz,dz];
+                slit.bounds=[cx-dx,cx+dx,cz-dz,cz+dz];
                 device.queue.writeBuffer(model,0,packLine(line));
                 const cmd=device.createCommandEncoder();
                 surveyExit(cmd,Math.ceil(batch/Math.max(1,initialHits)));
@@ -297,7 +305,25 @@ export async function simulation(device) {
             quality:quality.maps,changed,peaks:new Float32Array(data,0,accepted.length),
             histogram:distribution,selected,transmitted:new Float32Array(data,stats.size+1024,256)};
     }
-    return {reset,recolor,advance,resolve,paths,magnet,bessel,cdf,optical,counts,texture,stats,maps,model,style,rayColors,
+    // The atlas holds a row-major, packed 65536-bin tile for each footprint.
+    // Only read back the requested screen, never a buffer of individual rays.
+    async function screenHistogram() {
+        const k=line.screen,bytes=65536*16;
+        const copy=buffer(bytes,MAP_READ|COPY_DST);
+        try {
+            const cmd=device.createCommandEncoder();
+            cmd.copyTextureToBuffer({texture,origin:[0,128*k,0]},
+                {buffer:copy,bytesPerRow:512*16},[512,128]);
+            device.queue.submit([cmd.finish()]);
+            await copy.mapAsync(GPUMapMode.READ);
+            const rgba=new Float32Array(copy.getMappedRange());
+            const [x,z,width,height]=ranges.subarray(4*k,4*k+4);
+            const [cx,cz]=ranges.subarray(4*(maxMaps+k));
+            return {width,height,x_mm:[cx-x,cx+x],z_mm:[cz-z,cz+z],
+                intensity:Array.from({length:width*height},(_,i)=>rgba[4*i+3])};
+        } finally {copy.destroy();}
+    }
+    return {reset,recolor,advance,resolve,screenHistogram,paths,magnet,bessel,cdf,optical,counts,texture,stats,maps,model,style,rayColors,
         get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
         get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},
         extend(){if(this.canExtend) budget*=4;},

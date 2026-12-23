@@ -40,6 +40,7 @@ aside{grid-column:2;grid-row:1/3;border-left:1px solid var(--rule);padding:0 21p
 .title,.plotTitle,.pair,.meta{justify-content:space-between}
 aside .title{padding:16px 0}
 #reset{background:none;border:none;color:var(--accent);padding:3px}
+#connection{font-size:11px;color:var(--muted);margin-left:auto;margin-right:10px}
 .group{border-top:1px solid var(--rule);padding:15px 0}
 .pair{font-size:13px;gap:8px;color:var(--secondary)}
 .pair label{flex:1}
@@ -82,6 +83,7 @@ p{font-size:12px;color:var(--muted)}#sigma{margin-top:9px}#preview{color:#ffc56d
 #viewport{position:relative;overflow:hidden;background:#0a101b}
 canvas{width:100%;height:100%;display:block}
 #world{touch-action:none;cursor:grab}#world:active{cursor:grabbing}
+#localAxes{position:absolute;inset:0;pointer-events:none}
 .label,.toolbar,#scale,#scales,#error{position:absolute}
 .label{font-size:13px;font-weight:500;white-space:nowrap;pointer-events:none;transform:translate(-50%,-100%);text-shadow:0 1px 5px #000;color:#cfdeed}
 .label:after{content:"";position:absolute;left:50%;top:120%;height:16px;border-left:1px solid #7891a6}
@@ -259,3 +261,53 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
     .quality span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
 @media(max-width:740px){#frozen{display:none}}
+#scene{width:clamp(195px,19vw,330px);min-width:0;text-overflow:ellipsis}
+#libraries[aria-busy=true]{border-color:var(--accent)}
+#library{position:fixed;inset:auto;margin:0;width:min(465px,calc(100vw - 20px));padding:17px;
+    background:var(--bg);border:1px solid var(--outline);color:var(--ink);border-radius:10px;box-shadow:0 14px 34px #0005}
+#libraryName{margin:3px 0 17px;color:var(--accent);overflow-wrap:anywhere}
+#scanLibrary{font-size:13px;color:var(--secondary)}
+#scanLibrary div{display:flex;gap:8px;margin-top:7px}
+#scanLibrary button{color:var(--accent)}
+#libraryURL{min-width:0;flex:auto;border-radius:5px;padding:8px;color:var(--ink);border:1px solid var(--outline);background:var(--field)}
+#libraryMessage:not(:empty){margin-top:10px;overflow-wrap:anywhere}
+#libraryMessage.invalid{color:#ff967e}
+[data-theme=light] #libraryMessage.invalid{color:#9e2c08}
+#project{border-top:1px solid var(--rule);padding:10px 0;font-size:13px}
+#project summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+#elements{margin-top:7px}
+#elements details{border-left:2px solid var(--rule);margin-left:3px;padding:0 0 0 10px}
+#elements details[open]{border-color:var(--accent);padding-bottom:9px;margin:4px 0 4px 3px}
+#elements summary{font-weight:500;color:var(--secondary);padding:5px 0;display:flex;gap:6px;align-items:baseline}
+#elements summary:before{content:"";width:5px;height:5px;flex:none;border:solid var(--muted);border-width:1px 1px 0 0;transform:translateY(-2px) rotate(45deg);margin-right:2px}
+#elements details[open] summary:before{transform:translateY(-3px) rotate(135deg);border-color:currentColor}
+#elements details[open] summary,#elements summary:hover{color:var(--accent)}
+#elements small{color:var(--muted);font-weight:400;font-size:11px}
+#elements summary small{margin-left:auto;max-width:50%;text-align:right}
+#elements .layers{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--field);padding:8px;border-radius:5px;margin:4px 0 7px}
+.layers label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--secondary)}
+.layers input{margin:0}
+.layers .segment{grid-column:1/-1;overflow-wrap:anywhere}
+#elements .property{display:grid;grid-template-columns:1fr minmax(75px,39%) 29px;align-items:center;gap:5px;min-height:26px;margin:2px 0;font-size:12px;color:var(--secondary)}
+#elements .property input,#elements .interval input{width:100%;padding:3px 5px}
+#elements output{text-align:right;color:var(--muted);padding-right:6px;overflow-wrap:anywhere}
+#elements .pair{font-size:12px;margin:5px 0}
+#elements .scan{font-size:12px}
+#elements .scanOpen{background:none;color:var(--accent);border:0;padding:4px 0}
+.scan select{width:100%}
+.scan .interval{display:grid;grid-template-columns:1fr 1fr 54px;gap:5px;margin:6px 0;color:var(--muted)}
+.scanRun{font-size:12px;padding:4px 7px}
+.scan .trace .pair{font-size:11px;color:var(--muted);margin:3px 0}
+.scan .trace span{width:auto;font-size:inherit}
+.scan svg{width:100%;display:block;background:var(--field);border-radius:5px}
+.scan polyline{fill:none;stroke:var(--accent);stroke-width:1.5}
+.scan circle{fill:var(--accent)}
+.scan circle:hover{fill:var(--ink);r:5px}
+.scan p{margin-top:4px;font-size:11px}
+#layoutHint:not(:empty){line-height:1.5;margin-top:12px}
+body.layout #viewport{grid-row:1/3}
+body.layout :is(#colors,#footprints,#smoothing,#controls,#inspect,#toggle,#restart,#progress,#preview,#materialOption),
+body.layout .toolbar label:has(#rays,#caustic){display:none}
+body.layout #project{border-top:none}
+@media(max-width:1100px){.scene{gap:7px}.scene label{display:none}#libraries{padding:6px 8px}#scene{width:185px}}
+@media(max-width:520px){.scene{width:100%}#scene{flex:auto;min-width:0}#libraries{font-size:13px}}

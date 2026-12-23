@@ -33,9 +33,10 @@ async function measure(browser,folder) {
         const out=device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
         const read=device.createBuffer({size:size+mapBytes,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
         const group=bindings(device,pipe,[sim.model,...Array(9),sim.magnet,sim.bessel,sim.cdf,out]);
-        const scenes=await (await fetch('./scenes.json')).json();
+        const {readQook}=await import('./qook.js');
         for(const name of ['BioXAS_Main.xml','toroid_focus.xml']) {
-            const maps=await sim.reset(scenes.find(p=>p.name===name));
+            const scene=await readQook(await (await fetch('./templates/'+name)).text(),name);
+            const maps=await sim.reset(scene);
             const k=sim.line.screen;
             await sim.advance(n-batch);
             const stats=await sim.resolve('raw');

@@ -53,6 +53,17 @@ def export_optics(target, scenes):
                 if 'hkl' in step['optical']:
                     # Retain double precision until the viewer knows the source band.
                     step['braggEnergy'] = rows[step['response']][2]
+    # Scene-independent coefficients for browser-loaded projects. The
+    # refractive index decrement scales linearly with mass density.
+    tables = []
+    for table in ('Chantler', 'Chantler total'):
+        for element in ('Be', 'C', 'Al', 'Si', 'Ni', 'Cu', 'Rh', 'Pd', 'Pt', 'Au'):
+            spec = dict(element=element, rho=1., table=table)
+            tables.append(dict(**spec, response=pack(spec)))
+        for hkl in ([1, 1, 1], [2, 2, 0], [3, 1, 1], [3, 3, 3], [4, 0, 0]):
+            spec = dict(element='Si', hkl=hkl, tK=297.15, table=table)
+            address = pack(spec)
+            tables.append(dict(**spec, response=address, braggEnergy=rows[address][2]))
     data = np.asarray(rows, dtype='<f4')
     if not np.isfinite(data).all():
         raise ValueError('Invalid scattering coefficients')
@@ -71,3 +82,4 @@ def export_optics(target, scenes):
               'override fixed_width: bool = false;',
               stack[stack.index('struct Stack'):stack.index('@compute')]]
     (target / 'interfaces.wgsl').write_text('\n'.join(pieces), encoding='utf-8')
+    return dict(materials=tables)

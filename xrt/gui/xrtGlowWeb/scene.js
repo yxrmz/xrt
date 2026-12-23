@@ -62,9 +62,12 @@ export function assembly(model,materials,line,maps) {
     const vertices=[],parts=[];
     const mesh=hardware(vertices,materials);
     for(const part of model.parts) {
-        parts.push({name:part.name,start:vertices.length/stride});
-        const index=line.nodes.findIndex(n=>n.kind==='mirror'&&n.name===part.name);
-        mesh.component(part,index<0?undefined:{index,bounds:line.nodes[index].bounds});
+        // A mounted aperture owns several blade meshes. They share the
+        // visibility switch, but only reflective faces get footprint UVs.
+        const index=line.nodes.findIndex(n=>n.name===part.name);
+        parts.push({name:part.name,index,start:vertices.length/stride});
+        const node=line.nodes[index];
+        mesh.component(part,node?.kind==='mirror'?{index,bounds:node.bounds}:undefined);
     }
     const lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
     for(let i=0;i<vertices.length;i+=stride) for(let j=0;j<3;j++) {
@@ -89,7 +92,7 @@ export function assembly(model,materials,line,maps) {
     const {screen,nodes}=line;
     const first=nodes[0],last=nodes[screen];
     const factor=unit*last.center[1]/15000;
-    const mark=k=>parts.push({name:nodes[k].name,start:vertices.length/stride});
+    const mark=k=>parts.push({name:nodes[k].name,index:k,start:vertices.length/stride});
     mark(0);
     source(vertices,labels[0],factor);
     targets[first.name]={center:labels[0],axes:first.axes,beam:globalAxes[1]};
@@ -120,8 +123,13 @@ export function assembly(model,materials,line,maps) {
 // Optical faces, footprint UVs and rays share one display transform.
 export function geometry(p,maps,materials,line) {
     // Keep exaggeration fixed during pitch edits so deflection remains visible.
-    const sy=6000/line.nodes.find(n=>n.kind==='mirror').center[1];
-    const sx=line.serial?48*sy:990/p.halfX,sz=(line.serial?55:p.slitY?90:3)*sy;
+    const layout=!!p.layout;
+    const span=axis=>Math.max(1,...line.nodes.map(n=>Math.abs(n.center[axis])));
+    const sy=layout?9000/span(1):6000/(line.nodes.find(n=>n.kind==='mirror').center[1]||1);
+    const small=layout && line.nodes.some(n=>n.grid || n.kind==='lens');
+    const sx=layout?Math.max(sy,Math.min(small?490:36,1150/span(0))):p.singleCrystal?4*sy:line.serial?48*sy:990/p.halfX;
+    const sz=layout?Math.max(sy,Math.min(small?490:42,1600/span(2))):
+        (p.singleCrystal?3:line.serial?55:p.slitY?90:3)*sy;
     const scale=[sx,sy,sz];
     const labels=line.nodes.map(n=>n.center.map((v,i)=>v*scale[i]));
     const data=[];
@@ -129,26 +137,30 @@ export function geometry(p,maps,materials,line) {
     quad(data,...grid.map(([x,y])=>[x*640,y*640,-950]),[0,0,0,1],-2,grid);
 
     const parts=[];
-    const mark=name=>parts.push({name,start:data.length/stride});
-    mark(line.nodes[0].name);
+    const mark=(name,index)=>parts.push({name,index,start:data.length/stride});
+    mark(line.nodes[0].name,0);
     const mesh=hardware(data,materials,scale);
-    if(p.magnet) mesh.magnet(p.magnet);
+    if(p.magnet||line.nodes[0].magnet) mesh.magnet(p.magnet||line.nodes[0].magnet);
     else source(data,labels[0],1);
     line.nodes.forEach((node,k)=>{
-        if(node.kind==='screen') node.half=Math.max(...[0,1].map(i=>
+        if(layout && node.kind==='screen') node.half=small?1.4:12;
+        else if(node.kind==='screen') node.half=Math.max(...[0,1].map(i=>
             maps[4*k+i]+Math.abs(maps[4*(maxMaps+k)+i])));
     });
     mesh.beamline(p,line,mark);
     const solidCount=data.length/stride;
-    sections(data,maps,line,[sx,sy,sz],[0,0,0]);
-    const blade=p.aperture?.apertureBladeWidth??5;
-    const targets={},anchors=labels.slice();
+    if(layout) {
+        // Unbind all footprint indices so a previous trace cannot show through.
+        for(let i=9;i<data.length;i+=stride) if(data[i]>=0) data[i]=-1;
+    } else sections(data,maps,line,[sx,sy,sz],[0,0,0]);
+    const targets=Object.create(null),anchors=labels.slice();
     const extents=line.nodes.map((n,k)=>{
         if(n.kind==='skip') return [0,0,0];
         const target={center:labels[k],axes:n.axes};
         if(k!==line.screen) {
             const next=line.nodes.slice(k+1).find(s=>s.kind!=='skip');
-            target.beam=next.center.map((v,j)=>v-n.center[j]);
+            const beam=next.center.map((v,j)=>v-n.center[j]);
+            if(Math.hypot(...beam)) target.beam=beam;
             if(next.gap) {
                 // The second crystal origin sits behind the first. Point
                 // the camera along the diffracted beam to its actual hit.
@@ -157,9 +169,9 @@ export function geometry(p,maps,materials,line) {
             }
         }
         targets[n.name]=target;
-        if(!k) return [370,520,370];
+        if(!k || n.kind==='source') return [370,520,370];
         if(n.kind==='mirror') {
-            const [l,r,b,t]=n.bounds,depth=n.thickness??p.thickness;
+            const [l,r,b,t]=n.bounds,depth=p.viewOptions?.[k]?.depth??n.thickness??p.thickness;
             // Asymmetric crystals have their optical origin near one end.
             // Anchor the label to the solid without moving the orbit target.
             anchors[k]=scale.map((v,j)=>labels[k][j]+v*(n.axes[0][j]*(l+r)+
@@ -171,7 +183,8 @@ export function geometry(p,maps,materials,line) {
             const half=limits=>limits?Math.max(...limits.map(Math.abs)):n.half;
             return [half(p.screenX)*sx,0,half(p.screenZ)*sz];
         }
-        const margin=n.thickness?0:blade;
+        const aperture=p.viewOptions?.[k]?.aperture||n.aperture||p.aperture;
+        const margin=n.thickness?0:aperture?.apertureBladeWidth??5;
         return [(n.bounds[1]+margin)*sx,sy,(n.bounds[3]+margin)*sz];
     });
     const dcm=line.nodes.findIndex(n=>n.bragg);
@@ -185,7 +198,7 @@ export function geometry(p,maps,materials,line) {
         channel={center:lo.map((v,j)=>(hi[j]+v)/2),half:lo.map((v,j)=>(hi[j]-v)/2),index:dcm,
             slope:line.nodes[dcm].axes[1][2]/line.nodes[dcm].axes[1][1]};
     }
-    return {data:new Float32Array(data),scale,labels,anchors,solidCount,extents,parts,targets,channel,
+    return {data:new Float32Array(data),scale,labels,layout,anchors,solidCount,extents,parts,targets,channel,
         elevation:p.slitY || line.serial ? .33 : p.flip*.53};
 }
 
@@ -276,6 +289,7 @@ export function home(scene,factors,inspecting,detail=false) {
         return frame(scene,factors,inspecting,az,el,(x*s+y*c)*1.12,
             ((x*c+y*s)*Math.sin(el)+z*Math.cos(el))*1.12,true);
     }
+    if(scene.layout && !inspecting) return frame(scene,factors,false,-.52,.32,0,0);
     const az=inspecting ? -.75 : -.61, el=inspecting ? .49 : (scene.elevation??.33);
     const [kx,ky,kz]=factors;
     const [,end,z]=scene.labels.at(-1);

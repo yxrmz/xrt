@@ -8,11 +8,185 @@ python -m xrt.gui.xrtGlowWeb --open
 
 The launcher exports the viewer to `build/glow` and serves it on
 [localhost](http://127.0.0.1:8767/). Use `--port 8768` to change the port.
-Rebuild after editing the sources or XML. Export requires NumPy and SciPy.
+Rebuild after editing the viewer or bundled XML files. Export requires NumPy and SciPy.
 For static hosting run
 `python -m xrt.gui.xrtGlowWeb --build-only` and serve the **contents** of
 `build/glow` under any HTTPS path. The browser needs WebGPU. The application
 uses relative URLs and has no external runtime dependencies.
+
+## Commands from Python and JavaScript
+
+The default launcher also runs a command queue on the same loopback port.
+Open the viewer in Chrome and look for **HTTP connected** under Beamline.
+One tab owns the simulation on each port. Other tabs remain independent.
+Use `--no-api` for static serving only. Without a connected viewer there is
+no GPU worker, and command submission returns HTTP 503. Keep the active
+tab open throughout an acquisition.
+
+The inspector, scans and scripts use the same `modify` messages. An optical
+command takes `object_type: "oe"`, a `uuid` from the beamline description
+(the XML element identifier, or the node name for mounted assemblies), and
+a dictionary of properties. Use **mm, radians and eV**, even where the UI
+uses m or mrad. For example, `pitch: 0.003` means 3 mrad. Send display
+parameters under `object_type: "scene"`. Each element lists the supported
+keys, including outgoing rays by destination index. A display change
+preserves the current measurement.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/beamline` | Scene, revision, control state and elements with properties, units, bounds, write access and scene settings |
+| `POST /api/commands` | JSON body, HTTP 202 and a command ID once queued |
+| `GET /api/results?id=ID&wait=10` | Optional wait up to 30 seconds. HTTP 202 while pending, HTTP 200 on completion. Inspect `status` for `complete` or `error` |
+| `GET /api/results` | Latest resolved summary, or HTTP 503 when no measurement is current |
+| `GET /api/events` | Server-sent `update` events with state and summaries |
+
+Commands execute in order. A manual edit can supersede a pending
+measurement. Disconnecting fails outstanding commands. The queue holds
+up to 32 pending commands and retains the last 64 IDs. Use the per-ID
+result for scans so subsequent refinement cannot change the measurement.
+The loopback API accepts JSON posts and rejects cross-origin browser
+requests. It is intended for trusted local clients.
+
+With `BioXAS_Main.xml` selected, try this short DCM scan from Python.
+
+```python
+import json
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:8767/api/"
+
+def command(name, **fields):
+    body = json.dumps(dict(command=name, **fields)).encode()
+    request = Request(base + "commands", body, {"Content-Type": "application/json"})
+    with urlopen(request, timeout=5) as response:
+        key = json.load(response)["id"]
+    with urlopen(base + "results?id=" + key + "&wait=30", timeout=35) as response:
+        reply = json.load(response)
+    if reply["status"] != "complete":
+        raise RuntimeError(reply)
+    return reply["result"]
+
+command("auto_update", kwargs={"value": 0})
+try:
+    for energy in (7999, 8000, 8001):
+        command("modify", object_type="oe", uuid="SSRL_DCM",
+                kwargs={"bragg.energy": energy})
+        result = command("run_once", kwargs={"rays": 262144})
+        print(energy, result["screen"]["flux"])
+finally:
+    command("auto_update", kwargs={"value": 1})
+```
+
+* With automatic updates enabled, a physical edit resolves after the
+  first survey and map measurement. Disable them to stage multiple edits.
+  `run_once` applies those edits, measures a fixed number of source rays,
+  and pauses. Request a multiple of 16,384 up to 1,048,576 rays. The
+  default is 262,144. `flux` is a fraction of launched intensity.
+* Include `"histogram": true` in `run_once` kwargs for a copy of the current
+  filtered screen map. The `histogram` result has `width`, `height`,
+  `x_mm`, `z_mm` and a flat `intensity` array, X fastest, starting at the
+  lower X and Z bounds. Ordinary updates transfer only summaries.
+* `pause` and `resume` control progressive refinement. `restart` starts
+  accumulation again at current settings. `reset` restores the scene.
+  Schematic layouts support scene edits only.
+
+### Static sites and Read the Docs
+
+Static exports have no HTTP bridge. The JavaScript interface works in
+the viewer and from a same-origin parent page. A Sphinx build can copy
+the complete export under `_static/webglow/`. A future example can open
+`index.html#BioXAS_Main.xml` in a frame and use the following code after
+the frame's load event. Each viewer owns a separate WebGPU simulation.
+
+```js
+const viewer = await frame.contentWindow.webGlowReady;
+const state = viewer.beamline();
+const result = await viewer.command({
+    command: 'modify', object_type: 'oe', uuid: 'SSRL_DCM',
+    kwargs: {'bragg.energy': 8001}
+});
+console.log(state.scene, result.screen.flux);
+```
+
+In the viewer itself use `await window.webGlowReady` or `window.webGlow`
+once initialized. `viewer.results()` returns the latest summary. A
+cross-origin GitHub Pages frame can run its own controls, but direct
+access from a Read the Docs parent requires a same-origin copy.
+
+## Template URLs
+
+At startup Glow fetches [webglow.json](webglow.json) beside the viewer. Set
+`catalog` to a relative path or an absolute URL. The default settings are
+
+```json
+{
+  "catalog": "./templates/catalog.json",
+  "defaultTemplate": "glow_toroid.xml"
+}
+```
+
+The build copies the original XML files from
+[the Qook examples](../../../examples/withRaycing/_QookBeamlines/) and
+generates a catalog of their relative paths. Glow resolves the catalog
+relative to the configuration and the projects relative to the catalog.
+For example, a separately hosted library can publish
+
+```json
+{
+  "name": "Beamlines",
+  "templates": ["BioXAS/Main.xml", "BioXAS/Side.xml"]
+}
+```
+
+Open **Library**, paste a URL and choose **Load**. **Use default** restores
+the configured catalog. The browser remembers a manually loaded library.
+The scene selector includes the four bundled kinematic assemblies as a
+separate group. Only the selected XML is downloaded.
+
+* A direct XML URL opens one project. Public GitHub file links work too.
+* A public GitHub repository or folder link such as
+  [the example folder](https://github.com/yxrmz/xrt/tree/GlowWebGPU/examples/withRaycing/_QookBeamlines)
+  uses the [Git Trees API](https://docs.github.com/en/rest/git/trees) to
+  find XML files recursively. Use a commit SHA in place of a branch to
+  pin a revision. Public API rate limits apply.
+* An HTTP(S) folder URL looks for `catalog.json`, then follows ordinary
+  directory listings if available. A static site without listings needs
+  a catalog or a direct link. Other hosts must allow
+  [cross-origin reads](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
+* For a link to a specific project, append `?xml=<encoded URL>` or
+  `?catalog=<encoded URL>#BioXAS/Main.xml` to the viewer URL. Encode the
+  query value with `encodeURIComponent`. Query overrides apply to this
+  visit only. Local filesystem paths are outside this URL-based reader.
+
+The browser parses Qook XML as data. It recognizes numeric literals, lists,
+tuples, elementary arithmetic, pi, angles with units and auto placement.
+It never executes Python imports or scripts.
+
+## Element controls and scans
+
+Click an optic or its label in the 3D view, or expand its row under
+**Beamline → Elements**. The inspector uses a subset of xrt's EPICS
+property paths. Hover a property to see its path. All edits live in the
+current browser session. **Reset** reloads the original settings for this
+scene. No EPICS connection or write access to the XML is required.
+
+* Switch the surface, footprint overlay, label, local axes and outgoing
+  ray segments independently. Mirror body depth and slit rendering options
+  change the drawing only. The footprint plots continue accumulating.
+* Change a supported position, blade edge, mirror pitch or radius to
+  rerun propagation. Blade positions are signed distances in mm. The
+  separate JJ preset controls the full opening in µm and recenters it.
+  Calculated positions marked **auto** are readbacks. Mounted stages
+  and schematic layouts have fixed positions.
+* In **BioXAS_Main.xml**, open **SSRL channel cut DCM** and choose
+  **Scan…**. Select **Energy**, set **From** to 7998 and **To** to 8002 eV,
+  then choose **Run scan**. Each point uses the same sequence of 262,144
+  source rays. The graph shows visible screen intensity as a percentage
+  of launched rays. Hover over points for individual values. A scan uses
+  the current material and color selection settings. Very narrow slits
+  can give noisy or empty points at this sample count.
+* The sweep leaves the beamline at its last setting. **Stop** interrupts
+  it. Ordinary refinement continues there unless the viewer was paused.
 
 ## Try it
 
@@ -172,7 +346,8 @@ unit efficiency. Changing the switch starts a new accumulation. The mesh
 finish is independent of the optical material.
 
 * The build samples desktop xrt on each element's own scattering-factor
-  grid. It exports `(n − 1) E²` or the three complex crystal susceptibilities
+  grid. The browser looks up the material coefficients and applies the
+  XML density, coating and filter thickness at load time. It exports `(n − 1) E²` or the three complex crystal susceptibilities
   times E² to `optics.bin`. The GPU interpolates before restoring the
   wavelength dependence. Use energies within the tabulated range.
 * Bulk mirrors use Fresnel amplitudes. The Rh coating on Si includes the
@@ -205,14 +380,19 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-In addition to the four mounted beamlines, the build reads four layouts from
-[the Qook examples](../../../examples/withRaycing/_QookBeamlines/).
+All 16 bundled XMLs open in the browser. Eight currently support tracing,
+including the three single-crystal layouts, two BioXAS variants and three
+toroid examples. Figure errors are omitted. **Layout only** shows schematic
+hardware with approximate placement and element properties for the other
+projects. Unsupported emission, lens, grating, grid, bent mirror and
+off-plane models do not produce ray statistics in this mode.
+The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
 preserve the XML's vertical-to-horizontal ratios. The screen follows the
 chief ray. The bending magnet and wiggler examples are described below.
 
-All eight templates compile into the same WebGPU propagation model. It
+All traceable templates compile into the same WebGPU propagation model. It
 supports one source, rectangular apertures, flat and toroidal reflectors,
 intermediate screens and a terminal detector in up to 16 steps. Each DCM
 reflection occupies one step. Intermediate screens record footprints and

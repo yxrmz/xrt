@@ -39,10 +39,11 @@ function toroidLine(p) {
         axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]],bounds:[-p.halfX,p.halfX,-p.halfY,p.halfY],
         r:m[10],R:m[11]};
     const screen={name:'Screen',kind:'screen',inputs:[2],center:[0,p.mirrorY+m[12],m[13]]};
+    const [x,z]=p.slitOffset||[0,0];
     return [
         source,
         {name:'Slit',kind:p.slitY?'slit':'skip',inputs:[0],center:[0,p.slitY,0],
-            bounds:[-m[4],m[4],-m[5],m[5]]},
+            bounds:[x-m[4],x+m[4],z-m[5],z+m[5]]},
         mirror,screen
     ];
 }
