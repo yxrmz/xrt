@@ -14,7 +14,24 @@
         <path d="m2 12 14 5 20-9M2 22l14-5 20 9M24 17h12" stroke="#ffc56d"/>
         <circle cx="16" cy="17" r="3" fill="white"/>
     </svg><h1>xrt<span>Glow</span></h1><small>WebGPU</small></div>
-    <label class="scene">Scene <select id="scene" aria-label="Qook beamline"></select></label>
+    <div class="scene">
+        <label for="scene">Scene</label>
+        <select id="scene" aria-label="Qook beamline"></select>
+        <button id="libraries" popovertarget="library" title="Open XML or change the template library">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v2M3 19h16l3-8H6z"/></svg>
+            Library
+        </button>
+    </div>
+    <section id="library" popover aria-label="Template library">
+        <div class="title"><h2>Template library</h2><button id="examples">Use default</button></div>
+        <p id="libraryName"></p>
+        <form id="scanLibrary">
+            <label for="libraryURL">XML, GitHub folder or catalog URL</label>
+            <div><input id="libraryURL" type="text" inputmode="url" autocomplete="off" placeholder="https://…" spellcheck="false">
+                <button type="submit">Load</button></div>
+        </form>
+        <p id="libraryMessage" role="status"></p>
+    </section>
     <div class="run">
         <span id="status" role="status">Starting</span>
         <b id="total">0 rays</b>
@@ -32,7 +49,8 @@
 </header>
 <main>
     <section id="viewport" aria-label="Interactive 3D beamline">
-        <canvas id="world" title="Drag to orbit · Shift + drag to pan · Scroll to zoom · Right-click to center or orient"></canvas>
+        <canvas id="world" title="Click an element to inspect · Drag to orbit · Shift + drag to pan · Scroll to zoom · Right-click to center or orient"></canvas>
+        <canvas id="localAxes" aria-hidden="true" hidden></canvas>
         <div id="labels"></div>
         <div class="toolbar">
             <label><input type="checkbox" id="rays" checked> Rays</label>
@@ -128,11 +146,16 @@
                 </select>
             </div>
         </section>
-        <div class="title"><h2>Beamline</h2><button id="reset">Reset</button></div>
+        <div class="title" id="beamTitle"><h2>Beamline</h2><button id="reset">Reset</button></div>
         <label id="materialOption" hidden><input type="checkbox" id="materialMode" checked> Apply material properties</label>
         <p id="preview" hidden></p>
+        <details id="project" hidden>
+            <summary>Elements</summary>
+            <p id="layoutHint"></p>
+            <div id="elements"></div>
+        </details>
         <div id="controls"></div>
-        <div class="group">
+        <div class="group" id="smoothing">
             <h3>Gaussian smoothing</h3>
             <div id="mode" class="switch" role="group" aria-label="Gaussian smoothing">
                 <button data-mode="raw">Raw</button><button data-mode="adaptive" aria-pressed="true">Adaptive</button><button data-mode="fixed">Fixed</button>

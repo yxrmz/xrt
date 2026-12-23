@@ -10,7 +10,7 @@ async function run(browser) {
     page.on('pageerror',e=>errors.push(e.message));
     page.on('console',msg=>{ if(msg.type()==='error') errors.push(msg.text()); });
     await page.route('**/*',route=>{
-        const request=route.request().url();
+        const request=route.request().url().split('?')[0];
         if(!request.startsWith(url)) {
             errors.push(request);
             return route.abort();
@@ -138,6 +138,28 @@ async function run(browser) {
     };
     const mirrorLabel=page.locator('#labels .label').nth(2);
     const label=await mirrorLabel.boundingBox();
+    // Left-click opens the element, right-click keeps Glow's orientation menu.
+    await page.mouse.click(label.x+label.width/2,label.y+label.height/2);
+    const mirrorRow=page.locator('[data-element="mirror"]');
+    assert.ok(await mirrorRow.locator('[data-path="pitch"]').isVisible());
+    assert.equal(await mirrorRow.locator('[data-path="pitch"]').inputValue(),'3');
+    // Compare the optical scene above the scale sliders. Chrome can
+    // rasterize the slider thumbs differently after compositing the axes.
+    const sceneShot=()=>page.screenshot({clip:{...canvas,height:canvas.height-60}});
+    const complete=await sceneShot();
+    for(const layer of ['rays','footprint','surface','label','axes']) {
+        const box=mirrorRow.locator('[data-layer="'+layer+'"]');
+        await box.click();
+        await frame();
+        if(layer==='axes') assert.ok(await page.isVisible('#localAxes'));
+        else if(layer==='label') assert.ok(await mirrorLabel.isHidden());
+        else assert.ok(!(await sceneShot()).equals(complete),layer+' toggle');
+        await box.click();
+        await frame();
+    }
+    assert.ok((await sceneShot()).equals(complete));
+    assert.equal(await page.textContent('#total'),total);
+    assert.deepEqual(await page.locator('#plots').screenshot(),plots);
     await page.mouse.click(label.x+label.width/2,label.y+label.height/2,{button:'right'});
     assert.equal(await page.inputValue('#viewTarget'),'Toroidal mirror');
     await orient('local');
@@ -179,6 +201,7 @@ async function run(browser) {
     await page.waitForFunction(()=>document.querySelector('#bounds').textContent.includes('mrad'));
     assert.equal(await page.textContent('#total'),total);
     assert.equal(await page.getAttribute('[data-palette=xrt]','aria-pressed'),'true');
+    await page.locator('#histogram').scrollIntoViewIfNeeded();
     const histogram=await page.locator('#histogram').boundingBox();
     await page.mouse.move(histogram.x+histogram.width*.5,histogram.y+20);
     await page.mouse.down();
@@ -356,6 +379,27 @@ async function run(browser) {
     await page.press('#width','Enter');
     await page.waitForFunction(()=>parseFloat(document.querySelector('#transmission').textContent)<25);
     assert.equal(await page.textContent('#total'),'16,384 rays');
+    const slitRow=page.locator('[data-element="slit"]');
+    await slitRow.locator('summary').click();
+    const blade=slitRow.locator('[data-path="blades.left"]');
+    assert.equal(await blade.inputValue(),'-0.125');
+    await blade.fill('-0.375');
+    await blade.press('Enter');
+    assert.equal(await page.inputValue('#width'),'0.5');
+    assert.equal(await slitRow.locator('[data-path="blades.right"]').inputValue(),'0.125');
+    await slitRow.locator('.scanOpen').click();
+    const scanFields=slitRow.locator('.interval input');
+    for(const [i,v] of ['-0.5','0.05','4'].entries()) await scanFields.nth(i).fill(v);
+    await slitRow.locator('.scanRun').click();
+    await page.waitForSelector('#elements .scan svg circle:nth-of-type(4)',{state:'visible'});
+    assert.equal(await page.textContent('#total'),'262,144 rays');
+    const curve=await slitRow.locator('circle').evaluateAll(nodes=>nodes.map(n=>+n.getAttribute('cy')));
+    assert.ok(curve[0]<curve[3]);
+    assert.equal(await blade.inputValue(),'0.05');
+    await page.click('#reset');
+    assert.equal(await page.inputValue('#width'),'1.5');
+    assert.equal(await blade.inputValue(),'-0.75');
+    assert.equal(await page.locator('#elements circle').count(),0);
     await page.selectOption('#scene','toroid_focus_lips.xml');
     await page.waitForFunction(()=>document.querySelectorAll('article:not([hidden])').length===3);
     assert.ok(await page.isVisible('#preview'));
@@ -366,9 +410,25 @@ async function run(browser) {
     const samples=await page.evaluate(async()=>{
         const {simulation,batch,shader,target,bindings}=await import('./simulation.js');
         const {pathFloats}=await import('./propagation.js');
-        const scenes=await (await fetch('./scenes.json')).json();
+        const {readQook}=await import('./qook.js');
+        const {scanURL}=await import('./library.js');
+        const catalog=await scanURL('./templates/catalog.json');
+        const projects=await Promise.all(catalog.files.map(async item=>readQook(await item.read(),item.path)));
+        const scenes=['glow_toroid.xml','toroid_focus.xml','toroid_focus_lips.xml','BioXAS_Main.xml']
+            .map(name=>projects.find(s=>s.name===name));
+        for(const project of projects) {
+            if(!project.xml.length) throw Error('Empty '+project.name);
+            if(project.layout && project.layout.length!==project.xml.length) throw Error('Incomplete layout');
+        }
         const device=await (await navigator.gpu.requestAdapter()).requestDevice();
         const sim=await simulation(device);
+        const crystalProjects=projects.filter(p=>p.name.startsWith('1crystal'));
+        for(const p of crystalProjects) {
+            if(!p.singleCrystal || p.energies.join()!=='9990,10010') throw Error('Single crystal XML');
+            await sim.reset(p);
+            const r=await sim.resolve('raw');
+            if(!(r.quality[2].power>0 && r.quality[2].power<r.accepted[2])) throw Error('Single crystal diffraction');
+        }
         async function read(buf) {
             const data=device.createBuffer({size:buf.size,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
             const cmd=device.createCommandEncoder();
@@ -735,7 +795,7 @@ async function run(browser) {
             check(w(7)===(w(6)>0?7:w(4)>0?5:0),'Invalid detector ray segment');
         }
         device.destroy();
-        return {rows,coefficients};
+        return {rows,coefficients,scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the
     // previous beamline's caustic view, anisotropic scale and pause state.
@@ -849,6 +909,20 @@ async function run(browser) {
     assert.equal(await page.textContent('#total'),countAtSample);
     assert.ok(await page.isChecked('#materialMode') && await page.isVisible('#spectrumKey'));
     assert.match(await page.textContent('#transmission'),/screen flux/);
+    const mono=page.locator('[data-element="SSRL_DCM"]');
+    await mono.locator('summary').click();
+    assert.equal(await mono.locator('[data-layer="rays"]').count(),2);
+    const energySetpoint=mono.locator('[data-path="bragg.energy"]');
+    const braggReadback=mono.locator('[data-path="bragg"]');
+    const initialAngle=Number(await braggReadback.textContent());
+    await energySetpoint.fill('8001');
+    await energySetpoint.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
+    assert.ok(+await braggReadback.textContent()<initialAngle);
+    assert.match(await page.textContent('#channel'),/8001 eV/);
+    await energySetpoint.fill('8000');
+    await energySetpoint.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
     await page.uncheck('#materialMode');
     await page.waitForFunction(()=>document.querySelector('#transmission').textContent.includes('screen map'));
     assert.ok(!await page.isVisible('#spectrumKey'));
@@ -871,6 +945,90 @@ async function run(browser) {
     await page.waitForFunction(()=>document.querySelector('progress').value>0);
     assert.equal(await theme(),'light');
     assert.equal(await page.inputValue(paper),'white');
+    // Exercise URL loading through the same controls as an end user. Keep
+    // the fixture independent of network access and of GitHub rate limits.
+    const source=require('node:fs').readFileSync(path.join(process.argv[2],'templates','glow_toroid.xml'),'utf8');
+    const headers={'access-control-allow-origin':'*'};
+    const base='https://templates.invalid/instrument/';
+    const api='https://api.github.com/repos/user/templates/git/trees/stable?recursive=1';
+    const raw='https://raw.githubusercontent.com/user/templates/stable/optics/';
+    const requests=[];
+    await page.route(/https:\/\/(templates\.invalid|api\.github\.com|raw\.githubusercontent\.com)\//,route=>{
+        const u=route.request().url();
+        requests.push(u);
+        if(u===api) return route.fulfill({headers,json:{tree:[
+            {type:'blob',path:'optics/other.xml'},{type:'blob',path:'optics/sub/more.xml'},
+            {type:'blob',path:'optics/readme.md'},{type:'blob',path:'outside.xml'}]}});
+        if(u===base+'catalog.json') return route.fulfill({headers,json:{
+            name:'Test library',templates:['a/beam.xml',{path:'b/beam.xml'}]}});
+        const body=u.endsWith('bad.xml')?'<Project/>':source.replace('[0, 6000, 0]','[0, 6250, 0]');
+        return route.fulfill({headers,body,contentType:'application/xml'});
+    });
+    const loadURL=async value=>{
+        if(!await page.isVisible('#library')) await page.click('#libraries');
+        await page.fill('#libraryURL',value);
+        await page.click('#scanLibrary button');
+        await page.waitForFunction(()=>!document.querySelector('#libraries').hasAttribute('aria-busy'));
+    };
+    const choices=()=>page.locator('#scene optgroup:first-child option').allTextContents();
+    const builtins=await choices();
+    assert.ok(builtins.includes('lens1.xml') && builtins.includes('BioXAS_Main_figerr.xml'));
+    await page.selectOption('#scene','Balder.xml');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
+    assert.equal(await page.locator('#elements details').count(),17);
+    assert.ok(!await page.isVisible('#footprints'));
+    await loadURL(base+'new.xml');
+    assert.equal(await page.inputValue('#scene'),'new.xml');
+    assert.equal(await page.inputValue('#distance'),'3.25');
+    await loadURL(base+'catalog.json');
+    assert.deepEqual(await choices(),['a/beam.xml','b/beam.xml']);
+    assert.ok(requests.includes(base+'a/beam.xml') && !requests.includes(base+'b/beam.xml'));
+    await page.selectOption('#scene','b/beam.xml');
+    await page.waitForFunction(()=>!document.querySelector('#libraries').hasAttribute('aria-busy'));
+    assert.ok(requests.includes(base+'b/beam.xml'));
+    await loadURL('https://github.com/user/templates/tree/stable/optics');
+    assert.deepEqual(await choices(),['other.xml','sub/more.xml']);
+    assert.ok(requests.includes(raw+'other.xml'));
+    await loadURL(base+'bad.xml');
+    assert.match(await page.locator('#libraryMessage').innerText(),/Qook/);
+    assert.equal(await page.inputValue('#scene'),'other.xml');
+    await page.click('#examples');
+    await page.waitForFunction(()=>document.querySelector('#scene').value==='glow_toroid.xml');
+    assert.deepEqual(await choices(),builtins);
+    await page.goto(url+'?xml='+encodeURIComponent(base+'new.xml'));
+    await page.waitForFunction(()=>document.querySelector('#distance')?.value==='3.25');
+    assert.equal(await page.inputValue('#scene'),'new.xml');
+    await page.goto(url+'?catalog='+encodeURIComponent(base+'catalog.json')+'#b/beam.xml');
+    await page.waitForFunction(()=>document.querySelector('#scene').value==='b/beam.xml');
+    await page.goto(url);
+    await page.waitForFunction(()=>document.querySelector('#scene').value==='glow_toroid.xml');
+    assert.deepEqual(await choices(),builtins);
+    // Static exports run the very same commands without a local API. The
+    // route guard above rejects any request leaving the Pages subdirectory.
+    assert.equal(await page.locator('#connection').count(),0);
+    const remote=await page.evaluate(async()=>{
+        const {command,beamline}=window.webGlow;
+        await command({command:'modify',object_type:'oe',uuid:'mirror',kwargs:{pitch:.0032}});
+        const result=await command({command:'run_once',kwargs:{rays:32768}});
+        return [beamline().paused,result.rays,document.querySelector('#pitch').value];
+    });
+    assert.deepEqual(remote,[true,32768,'3.2']);
+    // Exercise a documentation page's same-origin iframe without changing
+    // the manuals. The frame has its own independent GPU state.
+    const framed=await page.evaluate(async()=>{
+        const frame=document.createElement('iframe');
+        frame.src='./index.html#BioXAS_Main.xml';
+        const loaded=new Promise(resolve=>{frame.onload=resolve;});
+        document.body.append(frame);
+        await loaded;
+        const viewer=await frame.contentWindow.webGlowReady;
+        const changed=await viewer.command({command:'modify',object_type:'oe',
+            uuid:'SSRL_DCM',kwargs:{'bragg.energy':8001}});
+        const names=[viewer.beamline().scene,changed.screen.name,window.webGlow.beamline().scene];
+        frame.remove();
+        return names;
+    });
+    assert.deepEqual(framed,['BioXAS_Main.xml','Sample','glow_toroid.xml']);
     assert.deepEqual(errors,[]);
     return samples;
 }

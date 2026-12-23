@@ -10,7 +10,8 @@ export function pick(scene,cam,x,y) {
     function edge(a,b) {
         return (a[0]-x)*(b[1]-y)-(a[1]-y)*(b[0]-x);
     }
-    parts.forEach(({name,start},k)=>{
+    parts.forEach(({name,start,index},k)=>{
+        if(scene.options?.[index]?.surface===false) return;
         const end=parts[k+1]?.start??solidCount;
         for(let i=start*stride;i<end*stride;i+=3*stride) {
             const a=project(i),b=project(i+stride),c=project(i+2*stride);
@@ -99,11 +100,9 @@ export function navigation(canvas,state,redraw) {
         };
         input.onkeydown=e=>{if(e.key==='Enter') input.blur();};
     }
-    canvas.oncontextmenu=e=>{
-        e.preventDefault();
+    function hit(x,y) {
         const {scene,cam,inspecting}=state();
-        if(!scene||!cam) return;
-        const {clientX:x,clientY:y}=e;
+        if(!scene||!cam) return '';
         const r=canvas.getBoundingClientRect();
         const labels=$(inspecting?'sectionLabels':'labels');
         const label=Array.from(labels.children).find(el=>{
@@ -111,8 +110,11 @@ export function navigation(canvas,state,redraw) {
             return x>=box.left&&x<box.right&&y>=box.top&&y<box.bottom&&el.style.visibility!=='hidden';
         });
         const key=label?.dataset.name||label?.textContent;
-        const name=targetsFor(scene,inspecting)[key]?key:inspecting?'':pick(scene,cam,x-r.left,y-r.top);
-        open(x,y,name);
+        return targetsFor(scene,inspecting)[key]?key:inspecting?'':pick(scene,cam,x-r.left,y-r.top);
+    }
+    canvas.oncontextmenu=e=>{
+        e.preventDefault();
+        open(e.clientX,e.clientY,hit(e.clientX,e.clientY));
     };
-    return {close};
+    return {close,hit};
 }

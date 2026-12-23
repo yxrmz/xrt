@@ -71,7 +71,48 @@ function scaleControls(redraw) {
     return {factors,initialize,setProportions,get values(){return values.slice();}};
 }
 
-export async function renderer(device,sim,presets) {
+// Project each physical basis through the same anisotropic transform as the
+// optic. Normalize in screen pixels so a metre-long mirror still has a legible triad.
+function localAxes(canvas,scene,cam,light,inspecting) {
+    const enabled=inspecting?[]:scene.options.flatMap((o,k)=>o.axes?[k]:[]);
+    canvas.hidden=!enabled.length;
+    if(canvas.hidden) return;
+    const ctx=canvas.getContext('2d'),dpr=canvas.width/canvas.clientWidth;
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+    ctx.font='bold 12px system-ui';
+    ctx.textAlign='center';
+    ctx.textBaseline='middle';
+    const palette=light?['#bc2c38','#00713a','#1557b8']:['#ff7977','#65e695','#72baff'];
+    for(const k of enabled) {
+        const center=scene.labels[k],pos=cam.project(center);
+        if(!pos) continue;
+        scene.nodes[k].axes.forEach((axis,i)=>{
+            const step=axis.map((v,j)=>v*scene.scale[j]);
+            const end=cam.project(center.map((v,j)=>v+step[j]/Math.hypot(...step)));
+            if(!end) return;
+            const [x,y]=pos,dx=end[0]-x,dy=end[1]-y,r=Math.hypot(dx,dy);
+            if(r<1e-6) return;
+            const a=dx/r,b=dy/r;
+            ctx.beginPath();
+            ctx.moveTo(x,y);
+            ctx.lineTo(x+37*a,y+37*b);
+            ctx.moveTo(x+30*a+3*b,y+30*b-3*a);
+            ctx.lineTo(x+37*a,y+37*b);
+            ctx.lineTo(x+30*a-3*b,y+30*b+3*a);
+            ctx.strokeStyle=light?'#fffe':'#0a101bdd';
+            ctx.lineWidth=4;
+            ctx.stroke();
+            ctx.strokeText('XYZ'[i],x+47*a,y+47*b);
+            ctx.strokeStyle=ctx.fillStyle=palette[i];
+            ctx.lineWidth=2;
+            ctx.stroke();
+            ctx.fillText('XYZ'[i],x+47*a,y+47*b);
+        });
+    }
+}
+
+export async function renderer(device,sim,presets,reveal) {
     const module=await shader(device,'view.wgsl');
     const format=navigator.gpu.getPreferredCanvasFormat();
     const uniform=device.createBuffer({size:208,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
@@ -121,6 +162,7 @@ export async function renderer(device,sim,presets) {
         pipeline('mesh','surface',solids,{transparent:true})
     ]);
     const canvas=document.querySelector('#world');
+    const axesCanvas=document.querySelector('#localAxes');
     const plots=[...document.querySelectorAll('.plot canvas')];
     const labels=[...document.querySelectorAll('#labels .label')];
     const contexts=[canvas,...plots].map(el=>{
@@ -163,11 +205,16 @@ export async function renderer(device,sim,presets) {
         // At physical scale a whole mounted beam can land on one pixel.
         const opacity=scene.size && !detail ? (light ? .005 : .004) :
             caustic.checked ? (light ? .013 : .008) : (light ? .036 : .023);
-        device.queue.writeBuffer(uniform,0,new Float32Array([
+        const frame=new Float32Array([
             ...cam.right,...cam.up,...cam.depth,...scene.scale,inspecting ? -1 : opacity,
             ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white'),
             0,0,...cam.axes.flatMap(axis=>[...axis,0]),...cam.gridOrigin,scene.labels.length,...(scene.origin||[0,0,0]),0
-        ]));
+        ]);
+        const hidden=new Uint32Array(frame.buffer,120,2);
+        for(const [k,n] of scene.nodes.entries()) n.inputs?.forEach((parent,j)=>{
+            if(scene.options[parent]?.hiddenTargets.has(k)) hidden[j]|=1<<k;
+        });
+        device.queue.writeBuffer(uniform,0,frame);
         const pass=cmd.beginRenderPass({
             colorAttachments:[{view:color.createView(),resolveTarget:contexts[0].getCurrentTexture().createView(),
                 clearValue:light?[1,1,1,1]:[.038,.064,.105,1],loadOp:'clear',storeOp:'discard'}],
@@ -175,8 +222,23 @@ export async function renderer(device,sim,presets) {
         });
         mesh(pass);
         pass.setVertexBuffer(0,vertices);
-        if(!inspecting) pass.draw(scene.solidCount);
-        if(inspecting||caustic.checked) {
+        if(!inspecting) {
+            // The grid precedes all elements. Footprints on hidden surfaces
+            // are drawn last with depth writes disabled.
+            if(scene.parts[0].start) pass.draw(scene.parts[0].start);
+            for(const part of scene.parts) {
+                const options=scene.options[part.index];
+                if(options?.surface===false) continue;
+                pass.draw(part.count,1,part.start,options?.footprint===false?1:0);
+            }
+            sections(pass);
+            for(const part of scene.parts) {
+                const options=scene.options[part.index];
+                if(options && !options.surface && options.footprint)
+                    pass.draw(part.count,1,part.start,2);
+            }
+        }
+        if(!scene.layout && (inspecting||caustic.checked)) {
             sections(pass);
             const start=scene.solidCount+(inspecting?24:0);
             const farX=cam.depth[0]<0 ? 0 : 1;
@@ -184,11 +246,16 @@ export async function renderer(device,sim,presets) {
             pass.draw(12,1,start+12);
             pass.draw(6,1,start+(1-farX)*6);
         }
-        if(drawRays.checked&&!inspecting) {
+        if(!scene.layout && drawRays.checked&&!inspecting) {
             (light?lightRays:rays)(pass);
             pass.draw(2*(scene.labels.length-1),1024);
         }
         pass.end();
+        if(axesCanvas.width!==canvas.width || axesCanvas.height!==canvas.height) {
+            axesCanvas.width=canvas.width;
+            axesCanvas.height=canvas.height;
+        }
+        localAxes(axesCanvas,scene,cam,light,inspecting);
         sectionLabels.hidden=!inspecting;
         document.querySelector('#labels').hidden=inspecting;
         document.querySelector('#scale').hidden=!inspecting;
@@ -207,6 +274,7 @@ export async function renderer(device,sim,presets) {
         const placed=[];
         if(!inspecting) scene.labelOrder.forEach(i=>{
             const label=labels[i];
+            label.hidden=scene.nodes[i].kind==='skip' || scene.options[i]?.label===false;
             if(label.hidden) return;
             const point=(scene.anchors??scene.labels)[i];
             const pos=cam.project(point);
@@ -228,7 +296,7 @@ export async function renderer(device,sim,presets) {
                 else placed.push([x,cy,half]);
             }
         });
-        if(includeMaps) plots.forEach((el,k)=>{
+        if(includeMaps && !scene.layout) plots.forEach((el,k)=>{
             if(!el.clientWidth || (includeMaps!==true && !includeMaps.includes(k))) return;
             resize(el);
             const pass=cmd.beginRenderPass({colorAttachments:[{
@@ -256,12 +324,18 @@ export async function renderer(device,sim,presets) {
     canvas.onpointerdown=e=>{
         if(e.button!==0 && e.button!==1) return;
         canvas.setPointerCapture(e.pointerId);
-        drag={x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button===1};
+        drag={x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button===1,moved:0};
+    };
+    canvas.onpointerup=e=>{
+        if(!drag || drag.pan || drag.moved>3 || inspecting || !scene) return;
+        const name=nav.hit(e.clientX,e.clientY);
+        if(name) reveal?.(scene.nodes.findIndex(n=>n.name===name));
     };
     canvas.onlostpointercapture=()=>{drag=null;};
     canvas.onpointermove=e=>{
         if (!drag || !view) return;
         const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+        drag.moved+=Math.hypot(dx,dy);
         if (drag.pan) { view.dx+=dx; view.dy+=dy; }
         else orbit(view,dx,dy,canvas.clientHeight);
         drag.x=e.clientX;
@@ -311,6 +385,17 @@ export async function renderer(device,sim,presets) {
     };
     function update(p,maps,line) {
         scene=p.parts?assembly(p,materials,line,maps):geometry(p,maps,materials,line);
+        scene.options=p.viewOptions||[];
+        scene.nodes=line.nodes;
+        scene.parts.forEach((part,i)=>{
+            part.count=(scene.parts[i+1]?.start??scene.solidCount)-part.start;
+        });
+        while(labels.length<line.count) {
+            const label=document.createElement('span');
+            label.className='label';
+            document.getElementById('labels').append(label);
+            labels.push(label);
+        }
         if(needsFit && overview) {
             scales.setProportions(overview.values);
             overview=null;
@@ -334,7 +419,7 @@ export async function renderer(device,sim,presets) {
         }
         const span=i=>+maps[4*(count+i)+1].toPrecision(3);
         const length=(nodes[screen].center[1]-start[1])/1000;
-        sectionScale='X ±'+span(0)+' mm   ·   Z ±'+span(1)+' mm   ·   Screen '+(+length.toPrecision(4))+' m';
+        sectionScale=p.layout?'':'X ±'+span(0)+' mm   ·   Z ±'+span(1)+' mm   ·   Screen '+(+length.toPrecision(4))+' m';
         labels.forEach((label,k)=>{
             label.hidden=!nodes[k] || nodes[k].kind==='skip';
             if(!label.hidden) {
@@ -348,16 +433,22 @@ export async function renderer(device,sim,presets) {
                 usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
         }
         device.queue.writeBuffer(vertices,0,scene.data);
-        if(p.parts) {
+        if(p.parts) shadows();
+    }
+    function shadows() {
+        if(scene.size) {
             const cmd=device.createCommandEncoder();
             const pass=cmd.beginRenderPass({colorAttachments:[],depthStencilAttachment:{
                 view:shadowMap,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}});
             pass.setPipeline(shadow);
             pass.setVertexBuffer(0,vertices);
-            pass.draw(scene.hardwareCount);
+            for(const part of scene.parts) {
+                if(part.start<scene.hardwareCount && scene.options[part.index]?.surface!==false)
+                    pass.draw(part.count,1,part.start);
+            }
             pass.end();
             device.queue.submit([cmd.finish()]);
         }
     }
-    return {update,draw,resetView() { nav.close();needsFit=true; }};
+    return {update,draw,redraw,shadows,resetView() { nav.close();needsFit=true; }};
 }

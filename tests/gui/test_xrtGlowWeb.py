@@ -4,11 +4,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import numpy as np
 
-from xrt.gui.xrtGlowWeb.__main__ import build, QOOK, spectrum
+from xrt.gui.xrtGlowWeb.__main__ import build, QOOK
+from xrt.gui.xrtGlowWeb.server import CommandQueue, GlowServer
 
 
 class TestGlowWeb(unittest.TestCase):
@@ -18,26 +22,77 @@ class TestGlowWeb(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.site = Path(folder.name)
         build(cls.site)
-        scenes = json.loads((cls.site / 'scenes.json').read_text())
-        cls.scenes = {s['name']: s for s in scenes}
 
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
                      'propagation.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
-                     'optics.bin', 'interfaces.wgsl', 'response.wgsl',
+                     'qook.js', 'library.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
+                     'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
                      'trace.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
             self.assertTrue((self.site / name).is_file())
         from xrt.backends import raycing
         line = raycing.BeamLine()
         line.load_from_xml(str(QOOK / 'glow_toroid.xml'))
         self.assertEqual(len(line.flowU), 4)
-        self.assertEqual(self.scenes['glow_toroid.xml']['mirrorY'], 6000)
-        self.assertEqual(self.scenes['toroid_focus_lips.xml']['flip'], -1)
-        self.assertEqual(self.scenes['glow_toroid.xml']['energies'], [9000.])
-        self.assertEqual(self.scenes['glow_toroid.xml']['screenZ'], [-3., 3.])
-        self.assertEqual(self.scenes['glow_toroid.xml']['aperture']['apertureBladeWidth'], 3.)
-        self.assertEqual(self.scenes['toroid_focus.xml']['energies'], [9990., 10010.])
+        settings = json.loads((self.site / 'webglow.json').read_text())
+        catalog = self.site / settings['catalog']
+        files = json.loads(catalog.read_text())['templates']
+        self.assertIn(settings['defaultTemplate'], files)
+        self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
+        for name in files:
+            self.assertEqual((catalog.parent / name).read_bytes(), (QOOK / name).read_bytes())
+        self.assertFalse((self.site / 'scenes.json').exists())
+
+    def serve(self, api=True):
+        server = GlowServer(self.site, 0, api=api)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f'http://127.0.0.1:{server.server_port}/'
+
+    def test_local_server(self):
+        url = self.serve()
+        static = self.serve(False)
+        for base, marker in [(url, True), (static, False)]:
+            with urlopen(base, timeout=3) as response:
+                self.assertEqual(b'webglow-api' in response.read(), marker)
+        self.assertNotIn('webglow-api', (self.site / 'index.html').read_text())
+        for base, headers, status in [
+                (static, {}, 404), (url, {}, 503),
+                (url, {'Origin': 'https://example.org'}, 403),
+                (url, {'Host': 'example.org'}, 403),
+                (url, {'Content-Type': 'text/plain'}, 415)]:
+            request = Request(base+'api/commands', b'{"command":"pause"}',
+                              {'Content-Type': 'application/json', **headers})
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(request, timeout=3)
+            self.assertEqual(caught.exception.code, status)
+            caught.exception.close()
+
+    def test_command_disconnect(self):
+        bridge = CommandQueue()
+        bridge.viewer = 'old'
+        bridge.update({'viewer': 'old', 'beamline': {'scene': 'a.xml'}})
+        _, queued = bridge.submit({'command': 'run_once'})
+        bridge.disconnect('old')
+        self.assertFalse(bridge.pending)
+        self.assertEqual(bridge.result(queued['id'], 0)[1]['status'], 'error')
+        bridge.viewer = 'new'
+        self.assertEqual(bridge.update({'viewer': 'old'})[0], 409)
+        self.assertEqual(bridge.viewer, 'new')
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
+    def test_http_commands(self):
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        probe = Path(__file__).with_name('glow_http_probe.cjs')
+        status = subprocess.check_output(['node', str(probe), self.serve()],
+                                         text=True, timeout=80).strip()
+        if status == 'no WebGPU':
+            self.skipTest('No browser WebGPU adapter')
+        self.assertEqual(status, 'ok')
 
     def test_synchrotron(self):
         from scipy.special import kv
@@ -49,7 +104,16 @@ class TestGlowWeb(unittest.TestCase):
         for i, order in enumerate([1./3., 2./3.]):
             interpolated = np.exp2(np.interp(np.log2(eta), grid, table[:, i]))
             np.testing.assert_allclose(interpolated, kv(order, eta), rtol=.00015)
-        bio = self.scenes['BioXAS_Main.xml']
+
+    def check_projects(self, scenes):
+        self.assertEqual(scenes['glow_toroid.xml']['mirrorY'], 6000)
+        self.assertEqual(scenes['toroid_focus_lips.xml']['flip'], -1)
+        self.assertEqual(scenes['glow_toroid.xml']['energies'], [9000.])
+        self.assertEqual(scenes['glow_toroid.xml']['screenZ'], [-3., 3.])
+        self.assertEqual(scenes['glow_toroid.xml']['aperture']['apertureBladeWidth'], 3.)
+        self.assertEqual(scenes['toroid_focus.xml']['energies'], [9990., 10010.])
+
+        bio = scenes['BioXAS_Main.xml']
         self.assertEqual(bio['magnet']['periods'], 11)
         self.assertAlmostEqual(bio['magnet']['field'], 2.49894, places=5)
         self.assertEqual(bio['energies'], [7998., 8002.])
@@ -67,7 +131,7 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(steps[7]['bounds'], [-20, 20, -1.1951, 94.0549])
         self.assertEqual(steps[9]['bounds'], [-12, 12, -550, 550])
         self.assertEqual(steps[9]['flip'], -1)
-        self.assertAlmostEqual(self.scenes['toroid_focus.xml']['magnet']['radius'], 10006.923, places=3)
+        self.assertAlmostEqual(scenes['toroid_focus.xml']['magnet']['radius'], 10006.923, places=3)
 
     def test_kinematic_templates(self):
         data = json.loads((self.site / 'assemblies.json').read_text())
@@ -115,18 +179,13 @@ class TestGlowWeb(unittest.TestCase):
         np.testing.assert_allclose(b[:, 3]-a[:, 3], [60, 0, 0], atol=1e-5)
         self.assertAlmostEqual(a[2, 1]/a[1, 1], 6/1200, places=6)
 
-    def test_spectrum(self):
-        lines = spectrum(dict(distE='lines', energies='(8000, 8500)',
-                              energyWeights='[0.25, 0.75]'))
-        self.assertEqual(lines['energyWeights'], [.25, .75])
-        self.assertEqual(lines['energies'], [8000., 8500.])
-        for dist in ('normal', 'flat'):
-            source = spectrum(dict(distE=dist, energies='(8100, 10)'))
-            self.assertEqual(source['distE'], dist)
-            self.assertEqual(source['energies'], [8100., 10.])
-        self.assertEqual(spectrum(dict(distE='None'))['energies'], [9000.])
-        with self.assertRaises(ValueError):
-            spectrum(dict(distE='unknown'))
+    def test_optical_tables(self):
+        data = json.loads((self.site / 'optics.json').read_text())
+        rows = np.fromfile(self.site / 'optics.bin', '<f4').reshape(-1, 4)
+        self.assertTrue(np.isfinite(rows).all())
+        self.assertTrue(data['materials'])
+        for item in data['materials']:
+            self.assertEqual(rows[item['response'], 0], 4 if 'hkl' in item else 1)
 
     @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
     def test_webgpu(self):
@@ -140,6 +199,8 @@ class TestGlowWeb(unittest.TestCase):
         data = json.loads(result)
         if data == 'no WebGPU':
             self.skipTest('No browser WebGPU adapter')
+        self.scenes = {s['name']: s for s in data['scenes']}
+        self.check_projects(self.scenes)
         self.check_materials(data['coefficients'])
         for name, maps, stride, values in data['rows']:
             with self.subTest(name=name):

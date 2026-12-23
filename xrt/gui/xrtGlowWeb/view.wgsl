@@ -8,6 +8,7 @@ struct View {
     eye: vec4f, // scaled eye position and reciprocal camera distance
     light: f32,
     whitePlots: f32,
+    hiddenSegments: vec2u, // destination bits for the first and second input
     localToWorld: mat3x3f,
     gridOrigin: vec3f, elementCount: f32,
     origin: vec4f,
@@ -121,7 +122,8 @@ fn project(p: vec3f) -> vec4f {
     let a = vec4f(p,1);
     return vec4f(dot(view.right,a),dot(view.up,a),dot(view.depth,a),dot(view.clipW,a));
 }
-@vertex fn mesh(@location(0) p: vec3f, @location(1) color: vec4f,
+@vertex fn mesh(@builtin(instance_index) layer: u32,
+                @location(0) p: vec3f, @location(1) color: vec4f,
                 @location(2) uv: vec2f, @location(3) kind: f32,
                 @location(4) surfaceData: vec4f) -> Vertex {
     var position=project(p);
@@ -134,7 +136,14 @@ fn project(p: vec3f) -> vec4f {
     // Inverse transpose of the camera's change of basis and display scales.
     let normal=transpose(view.localToWorld)*(surfaceData.xyz*view.scale.xyz)
         /(view.scale.xyz*view.gain.xyz);
-    return Vertex(position,color,uv,i32(kind),normal,u32(surfaceData.w),p);
+    // Instance 0 is the complete optic, 1 the solid alone, 2 the footprint alone.
+    var face=i32(kind);
+    if layer==1u { face=-1; }
+    if layer==2u {
+        if kind<0 { position=vec4f(0,0,-1,1); }
+        face=-3-i32(kind);
+    }
+    return Vertex(position,color,uv,face,normal,u32(surfaceData.w),p);
 }
 
 // Static hardware uses a single shadow map in assembly space. Orbiting
@@ -206,6 +215,11 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
         if view.light!=0 { return vec4f(.20,.33,.47,a*(line*.24+.012)); }
         return vec4f(.34,.51,.68,a*(line*0.32+0.018));
     }
+    if v.kind<=-3 {
+        let k=u32(-3-v.kind);
+        let uv=0.5+0.5*(v.uv-maps[MAX_MAPS+k].xy)/maps[k].xy;
+        return footprint(sampleMap(k,uv),vec4f(0));
+    }
     let lit=illuminate(v,contour);
     if v.kind>=0 {
         let k = u32(v.kind);
@@ -234,6 +248,10 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let k = index/2u+1u;
     let endpoint = paths[ray].points[k];
     let parent = u32(max(0.0,abs(endpoint.w)-1.0));
+    let input=select(0u,1u,model.nodes[k].y.w==f32(parent));
+    if (view.hiddenSegments[input] & (1u<<k))!=0u {
+        return Vertex(vec4f(0,0,-1,1),vec4f(0),vec2f(0),-1,vec3f(0),0,vec3f(0));
+    }
     let j = select(parent,k,index%2u==1u && endpoint.w!=0.0);
     let e = model.nodes[j];
     let p = e.center.xyz+mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz)*paths[ray].points[j].xyz;

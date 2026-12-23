@@ -109,7 +109,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
         else disk(part.model,part.material,part.chord,face);
     }
     // Schematic pole pieces. Keep the wiggler's actual longitudinal pitch.
-    function magnet({period,periods}) {
+    function magnet({period,periods},[x0,y0,z0]=[0,0,0]) {
         const [sx,sy,sz]=scale;
         const count=periods?2*periods:1;
         const pitch=periods?period/2:680/sy;
@@ -117,7 +117,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             const y=(i+.5-count/2)*pitch;
             for(const side of [-1,1]) {
                 const red=((i%2)===0)===(side>0);
-                plate(box(0,y,side*225/sz,520/sx,.91*pitch,230/sz),
+                plate(box(x0,y+y0,z0+side*225/sz,520/sx,.91*pitch,230/sz),
                     red?'Aluminum (red anodized)':'Aluminum (blue anodized)');
             }
         }
@@ -125,12 +125,30 @@ export function hardware(data,materials,scale=[1,1,1]) {
     function beamline(p,line,mark) {
         line.nodes.forEach((node,k)=>{
             if(!k || node.kind==='skip') return;
-            mark(node.name);
+            mark(node.name,k);
             const {center,axes}=node;
-            const [,y,z]=center;
-            if(node.kind==='mirror') {
+            const [cx,y,z]=center;
+            if(node.kind==='source') {
+                magnet(node.magnet||{},center);
+            } else if(node.kind==='lens') {
+                // A disk marks the envelope of the compound lens assembly.
+                const diameter=node.bounds[1]-node.bounds[0];
+                disk([diameter,0,0,cx, 0,0,1,y, 0,diameter,0,z],'Si');
+            } else if(node.grid) {
+                const {dx,dz,px,pz,stop}=node.grid;
+                const nx=Math.min(12,node.grid.nx),nz=Math.min(12,node.grid.nz);
+                if(stop) {
+                    for(let i=-nx;i<=nx;i++) for(let j=-nz;j<=nz;j++)
+                        plate(box(cx+i*px,y,z+j*pz,dx,1,dz),'Cu');
+                } else {
+                    for(let i=-nx-1;i<=nx;i++)
+                        plate(box(cx+(i+.5)*px,y,z,px-dx,1,(2*nz+2)*pz-dz),'Cu');
+                    for(let i=-nx;i<=nx;i++) for(let j=-nz-1;j<=nz;j++)
+                        plate(box(cx+i*px,y,z+(j+.5)*pz,dx,1,pz-dz),'Cu');
+                }
+            } else if(node.kind==='mirror') {
                 const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
-                const depth=node.thickness??p.thickness;
+                const depth=p.viewOptions?.[k]?.depth??node.thickness??p.thickness;
                 if(node.r) {
                     toroid({model,material:'Si',x:node.bounds.slice(0,2),y:node.bounds.slice(2),
                         r:node.r,R:node.R,back:-depth},k);
@@ -149,7 +167,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             } else if(node.kind==='screen') {
                 const half=node.half;
                 const [x0,x1]=p.screenX||[-half,half],[z0,z1]=p.screenZ||[-half,half];
-                const screen=emit(box(0,y,z,1,1,1),'Screen');
+                const screen=emit(box(cx,y,z,1,1,1),'Screen');
                 for(const [x,h] of [[x0,z0],[x1,z0],[x1,z1],[x0,z0],[x1,z1],[x0,z1]])
                     screen([x,0,h],[0,-1,0],edges(Number(x===x0),Number(h===z0)),[x,h],k);
             } else if(node.thickness) {
@@ -157,15 +175,16 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 detector(node,node.bounds[1],node.bounds[3],k);
             } else {
                 const {style='mask',apertureBladeWidth=5,slitThicknessFraction=50,
-                       apertureDefaultSpan=10,thickness=1}=p.aperture||{};
+                       apertureDefaultSpan=10,thickness=1}=p.viewOptions?.[k]?.aperture||node.aperture||p.aperture||{};
                 const mask=style==='mask',w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
                 const [l,r,b,t]=node.bounds,width=r-l,height=t-b;
                 const fullX=mask?width+2*w:Math.max(width,apertureDefaultSpan);
                 const fullZ=mask?height:Math.max(height,apertureDefaultSpan);
                 const shift=mask?0:thickness/2;
+                const x0=cx+(l+r)/2,z0=z+(b+t)/2;
                 for(const s of [-1,1]) {
-                    plate(box(s*(width+w)/2,y+shift,z,w,thickness,fullZ),'Cu');
-                    plate(box(0,y-shift,z+s*(height+w)/2,fullX,thickness,w),'Cu');
+                    plate(box(x0+s*(width+w)/2,y+shift,z0,w,thickness,fullZ),'Cu');
+                    plate(box(x0,y-shift,z0+s*(height+w)/2,fullX,thickness,w),'Cu');
                 }
             }
         });

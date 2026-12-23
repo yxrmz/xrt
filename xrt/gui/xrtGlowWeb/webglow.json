@@ -1,0 +1,4 @@
+{
+  "catalog": "./templates/catalog.json",
+  "defaultTemplate": "glow_toroid.xml"
+}

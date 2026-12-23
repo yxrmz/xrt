@@ -1,3 +1,8 @@
+import {library} from './library.js';
+import {inspector} from './elements.js';
+import {commandInterface,summary,validate} from './commands.js';
+import {connect} from './bridge.js';
+import {opticsData} from './qook.js';
 import {batch,target,simulation} from './simulation.js';
 import {maxElements,maxMaps} from './propagation.js';
 import {renderer} from './renderer.js';
@@ -104,18 +109,19 @@ function slider(root,key,title,value,min,max,step,unit,change) {
     for(const el of [field,rail]) Object.assign(el,{min,max,step});
     function show(number) {
         const val=Math.max(min,Math.min(max,number));
-        field.value=+val.toFixed(4);
+        field.value=+number.toPrecision(10);
         rail.value=val;
         rail.style.setProperty('--pct',100*(val-min)/(max-min)+'%');
     }
     rail.oninput=()=>{show(+rail.value);change(+rail.value);};
     field.onchange=()=>{
-        show(field.value===''?Number(rail.value):Number(field.value));
+        show(field.value===''?Number(rail.value):Math.max(min,Math.min(max,Number(field.value))));
         change(+field.value);
     };
     field.onkeydown=e=>{if(e.key==='Enter') field.blur();};
     root.append(pair,rail);
     show(value);
+    return show;
 }
 function jjControls(root,p,update) {
     const bounds=p.steps.at(-2).bounds;
@@ -131,11 +137,12 @@ function jjControls(root,p,update) {
     const fields=[...group.querySelectorAll('input')],preset=$('jjPreset');
     function show() {
         const [x,z]=p.jj||maximum;
-        preset.value=!p.jj?'':x===z && [20,100].includes(x)?String(x):'custom';
-        fields[0].value=x;
-        fields[1].value=z;
+        preset.value=!p.jj?'':!p.jjOffset?.some(Boolean) && x===z && [20,100].includes(x)?String(x):'custom';
+        fields[0].value=+x.toPrecision(10);
+        fields[1].value=+z.toPrecision(10);
     }
     function apply(values) {
+        p.jjOffset=null;
         p.jj=values.every((v,i)=>v===maximum[i])?null:values;
         show();
         update();
@@ -151,9 +158,11 @@ function jjControls(root,p,update) {
         field.onkeydown=e=>{if(e.key==='Enter') field.blur();};
     });
     show();
+    return show;
 }
 
-function parameters(p,update) {
+
+function parameters(p,update,sync) {
     const root=$('controls');
     root.replaceChildren();
     function group(name,fields) {
@@ -161,7 +170,8 @@ function parameters(p,update) {
         section.className='group';
         section.innerHTML='<h3>'+name+'</h3>';
         for(const [key,label,min,max,step,unit] of fields) {
-            slider(section,key,label,p[key],min,max,step,unit,val=>{p[key]=val;update();});
+            const show=slider(section,key,label,p[key],min,max,step,unit,val=>{p[key]=val;update();});
+            sync.push(()=>show(p[key]));
         }
         root.append(section);
     }
@@ -176,18 +186,19 @@ function parameters(p,update) {
     }
     $('materialOption').hidden=!materials.size;
     mode.checked=materials.size>0 && p.materials!==false;
-    $('preview').hidden=!p.parts && !p.magnet;
+    $('preview').hidden=!p.parts && !p.magnet && !p.steps;
     function describe() {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
         if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
-        else if(p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet · Figure errors omitted')+
+        else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
+            (p.figureErrors?' · Figure errors omitted':'')+
             ' · '+p.energies.join('–')+'\u00a0eV';
         if($('channel')) $('channel').textContent='Aligned at '+p.steps.find(n=>n.bragg).energy+' eV · '+
             (mode.checked?'Two symmetric Bragg reflections':'Specular reflections only');
     }
     mode.onchange=()=>{p.materials=mode.checked;describe();update();};
     describe();
-    if(p.parts) {
+    if(p.parts || p.steps && !p.magnet) {
         group('Geometric source',[]);
         const section=root.lastElementChild;
         p.profiles.forEach((profile,i)=>{
@@ -216,12 +227,15 @@ function parameters(p,update) {
         energyControls(root.lastElementChild,p,update);
     }
     if(p.steps) {
-        jjControls(root,p,update);
-        group('Si(220) channel cut',[]);
+        if(p.hasJJ) sync.push(jjControls(root,p,update));
+        const first=p.steps.find(n=>n.bragg);
+        if(!first) return;
+        group('Si('+(first.optical?.hkl||[]).join('')+') channel cut',[]);
         const section=root.lastElementChild;
         const info=document.createElement('p');
         info.id='channel';
         section.append(info);
+        sync.push(describe);
         describe();
         return;
     }
@@ -259,29 +273,22 @@ function ranges(maps,line) {
 }
 
 async function start() {
-    const [traced,{materials,models}]=await Promise.all(['scenes','assemblies'].map(async name=>
-        (await fetch('./'+name+'.json')).json()));
-    const scenes=[...traced,...models];
-    for(const [label,entries] of [['Beamlines',traced],['Kinematics',models]]) {
-        const group=document.createElement('optgroup');
-        group.label=label;
-        for(const s of entries) group.append(new Option(s.name,s.name));
-        $('scene').append(group);
-    }
-    const [initial,options]=location.hash.slice(1).split('?');
-    let opening=Number(new URLSearchParams(options).get('jj'));
-    if(scenes.some(s=>s.name===initial)) $('scene').value=initial;
+    const {materials,models}=await (await fetch('./assemblies.json')).json();
     const adapter=await navigator.gpu?.requestAdapter();
     if(!adapter) throw Error('WebGPU is unavailable. Open this viewer on localhost or HTTPS in a WebGPU browser with hardware acceleration enabled.');
     const device=await adapter.requestDevice();
     device.addEventListener('uncapturederror',e=>failure(e.error));
     device.lost.then(info=>failure(Error('WebGPU device lost. Reload to resume. '+info.message)));
     const sim=await simulation(device);
-    const display=await renderer(device,sim,materials);
+    const {rows}=await opticsData();
+    let tree,currentLine,currentMaps;
+    const display=await renderer(device,sim,materials,k=>tree?.reveal(k));
     let config,mode='adaptive',sigma=1.5,paused=false,revision=0,applied=-1;
-    let dirty=true,busy=false,scheduled=false,changed=0;
+    let dirty=true,busy=false,scheduled=0,changed=0;
+    let latest=null,waiting=null,notify=()=>{},automatic=true,staged=false,launches=0;
     let recolor=false;
-    const colors=colorControls(()=>{recolor=true;request();},()=>{dirty=true;request();});
+    const colors=colorControls(()=>{tree?.scan.stop();recolor=true;request();},
+        ()=>{tree?.scan.stop();dirty=true;request();});
     // Redraw directly from the existing atlas, even when paused or complete.
     theme.addEventListener('click',()=>display.draw());
     background.addEventListener('change',()=>{
@@ -289,46 +296,140 @@ async function start() {
         display.draw(true);
     });
     function request() {
-        if(busy || scheduled || document.hidden || !$('error').hidden) return;
-        scheduled=true;
-        requestAnimationFrame(()=>{
-            scheduled=false;
-            work().catch(failure);
-        });
+        if(!config || config.layout || staged || busy || !$('error').hidden) return;
+        const run=()=>{
+            scheduled=0;
+            if(!config.layout && !staged) work().catch(error=>{
+                cancel(error);
+                failure(error);
+            });
+        };
+        // Animation frames may be suspended in a background tab. An explicit
+        // measurement still needs to complete when the user switches to Python.
+        if(waiting) {
+            if(scheduled) cancelAnimationFrame(scheduled);
+            run();
+        } else if(!scheduled && !document.hidden) scheduled=requestAnimationFrame(run);
     }
-    function change() {
+    function cancel(error=Error('Superseded by a beamline change')) {
+        waiting?.reject(error);
+        waiting=null;
+    }
+    function change(scanning=false,force=false,rays=0) {
+        cancel();
+        if(!scanning) tree.scan.stop();
+        launches=scanning?tree.scan.rays:rays;
+        staged=!automatic && !force && !scanning;
+        latest=null;
         colors.clear(true);
         recolor=false;
         revision++;
-        $('status').textContent='Surveying';
-        $('status').dataset.idle=false;
+        $('status').textContent=staged?'Pending':'Surveying';
+        $('status').dataset.idle=staged;
         $('progress').value=0;
         $('toggle').disabled=true;
         changed=performance.now();
+        notify();
         request();
     }
-    function reset() {
-        config={...scenes[$('scene').selectedIndex]};
+    let original;
+    function reset(scene,opening) {
+        cancel();
+        automatic=true;
+        staged=false;
+        latest=null;
+        tree?.scan.stop();
+        original=scene;
+        config={...scene};
+        if(scene.steps) config.steps=structuredClone(scene.steps);
+        currentLine=currentMaps=null;
+        document.body.classList.toggle('layout',!!config.layout);
+        document.querySelector('aside').scrollTop=0;
         colors.clear();
         if(config.widths) config.widths=config.widths.slice();
-        if(config.name==='BioXAS_Main.xml' && Number.isInteger(opening) && opening>=1 && opening<=400)
+        if(config.hasJJ && Number.isInteger(opening) && opening>=1 && opening<=400)
             config.jj=[opening,opening];
-        opening=0;
-        parameters(config,change);
         plots.forEach(plot=>plot.classList.remove('expanded'));
         $('plots').scrollLeft=0;
         paused=false;
         display.resetView();
+        const sync=[];
+        tree=inspector(config,rows,dispatch,scanning=>{
+            sync.forEach(show=>show());
+            change(scanning);
+        },key=>{
+            notify();
+            if(!currentLine) return;
+            if(key==='mesh') display.update(config,currentMaps,currentLine);
+            if(key==='surface') display.shadows();
+            display.redraw();
+        });
+        if(config.layout) {
+            revision++;
+            const nodes=config.layout;
+            const line={nodes,count:nodes.length,screen:nodes.length-1,start:[0,0,0],serial:true};
+            currentLine=line;
+            display.update(config,null,line);
+            display.draw();
+            $('status').textContent='Layout only';
+            $('status').dataset.idle=true;
+            $('total').textContent=nodes.length+' elements';
+            notify();
+            return;
+        }
+        parameters(config,()=>{tree.sync();change();},sync);
+        $('restart').disabled=false;
         change();
     }
-    $('scene').onchange=$('reset').onclick=reset;
-    $('restart').onclick=()=>{paused=false;change();};
-    $('toggle').onclick=()=>{
-        if(sim.canExtend) {sim.extend();paused=false;request();}
-        else if(sim.done) {paused=false;change();}
-        else {paused=!paused;request();}
-    };
-    $('toggle').disabled=$('restart').disabled=false;
+    function dispatch(message,scanning=false) {
+        validate(message);
+        const {command,kwargs={}}=message;
+        if(command==='modify') return tree.modify({...message,kwargs},scanning);
+        if(command==='reset') return reset(original);
+        if(config.layout) throw Error('Propagation unavailable for a schematic layout');
+        if(command==='run_once') {
+            const {rays=tree.scan.rays,histogram=false}=kwargs;
+            if(!Number.isInteger(rays) || rays<batch || rays>64*batch || rays%batch)
+                throw Error('rays must be a multiple of '+batch+' up to '+64*batch);
+            if(typeof histogram!=='boolean') throw Error('histogram must be boolean');
+            paused=true;
+            return change(false,true,rays);
+        }
+        if(command==='auto_update') {
+            if(![false,true,0,1].includes(kwargs.value)) throw Error('Expected auto_update value 0 or 1');
+            automatic=!!kwargs.value;
+            if(automatic && (staged || kwargs.clear_beams)) return change();
+            notify();
+            return;
+        }
+        tree.scan.stop();
+        paused=command==='pause';
+        if(command==='restart' || (!paused && staged)) return change(false,true);
+        if(!paused && sim.canExtend) sim.extend();
+        else if(!paused && sim.done) return change(false,true);
+        notify();
+        request();
+    }
+    function beamline() {
+        return {scene:config.name,revision,layoutOnly:!!config.layout,paused,
+            auto_update:automatic,staged,scanning:tree.scan.running,elements:tree.describe()};
+    }
+    async function execute(message) {
+        if(!$('error').hidden) throw Error($('error').textContent);
+        const before=revision;
+        dispatch(message);
+        if(revision!==before && !staged && !config.layout) {
+            return new Promise((resolve,reject)=>{
+                waiting={resolve,reject,histogram:message.kwargs?.histogram};
+                request();
+            });
+        }
+        return {revision,paused,staged};
+    }
+    $('reset').onclick=()=>dispatch({command:'reset'});
+    $('restart').onclick=()=>dispatch({command:'restart'});
+    $('toggle').onclick=()=>dispatch({command:sim.done||paused?'resume':'pause'});
+
     document.addEventListener('visibilitychange',request);
     slider($('fixed'),'blur','Kernel σ',sigma,0.1,4,0.1,'bins',val=>{
         sigma=val; dirty=true; request();
@@ -343,9 +444,9 @@ async function start() {
     };
     function status() {
         if(applied!==revision) return;
-        $('toggle').disabled=false;
+        $('toggle').disabled=tree.scan.running;
         const done=sim.done;
-        $('status').textContent=sim.remaining?'Recoloring '+Math.floor(100*(1-sim.remaining/sim.rays))+'%':
+        $('status').textContent=tree.scan.running?'Scanning':sim.remaining?'Recoloring '+Math.floor(100*(1-sim.remaining/sim.rays))+'%':
             sim.converged?'Converged':
             done?'Ray limit':paused?'Paused':'Refining';
         $('status').dataset.idle=paused||done;
@@ -397,7 +498,11 @@ async function start() {
         const current=revision;
         if(applied!==current) {
             const maps=await sim.reset(config,colors.axis,colors.selection);
+            if(current===revision && launches>sim.rays) await sim.advance(launches-sim.rays);
             if(current===revision) {
+                currentLine=sim.line;
+                currentMaps=maps;
+                tree.sync(sim.line);
                 display.update(config,maps,sim.line);
                 ranges(maps,sim.line);
                 if(config.jj && applied<0) bar.scrollLeft=bar.scrollWidth;
@@ -426,14 +531,31 @@ async function start() {
             if(current===revision && !dirty && !recolor) {
                 metrics(result);
                 display.draw(result.changed);
+                latest=summary(result,sim.line,revision);
+                notify();
+                if(waiting) {
+                    const measured=structuredClone(latest);
+                    if(waiting.histogram) measured.histogram=await sim.screenHistogram();
+                    if(current===revision) {
+                        waiting.resolve(measured);
+                        waiting=null;
+                    }
+                }
+                const k=sim.line.screen;
+                if(current===revision) tree.scan.sample(100*result.quality[k].visiblePower/result.launches[k]);
             }
         }
         status();
         busy=false;
-        if(applied!==revision || dirty || recolor || sim.remaining) request();
+        if(waiting || applied!==revision || dirty || recolor || sim.remaining) request();
         else if(!paused && !sim.done) setTimeout(request,85);
     }
-    reset();
+    await library(models,reset,preference);
+    if(tree) {
+        window.webGlow=commandInterface(beamline,()=>latest,execute);
+        notify=connect(window.webGlow);
+        return window.webGlow;
+    }
 }
 
 function failure(e) {
@@ -443,4 +565,6 @@ function failure(e) {
     $('toggle').disabled=$('restart').disabled=true;
     console.error(e);
 }
-start().catch(failure);
+// A same-origin manual can await readiness after its iframe's load event.
+window.webGlowReady=start();
+window.webGlowReady.catch(failure);

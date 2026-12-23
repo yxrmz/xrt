@@ -1,0 +1,258 @@
+import {braggAngle} from './qook.js';
+import {compileLine} from './propagation.js';
+import {scanPanel} from './scan.js';
+import {editCommand,elementCommands} from './commands.js';
+
+const $=id=>document.getElementById(id);
+const fmt=v=>String(+v.toPrecision(10));
+const xyz=['x','y','z'];
+const blades=['left','right','bottom','top'];
+
+// The inspector addresses xrt properties by their EPICS property_path. Keep
+// positions in mm, and convert angles to mrad only at the UI boundary.
+function properties(p,element,rows) {
+    const {index:k,node,xml}=element,step=p.steps?.[k];
+    const serial=!!step && !p.parts, simple=!p.steps && !p.layout;
+    const fields=[];
+    function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span) {
+        fields.push({path,label,unit,get,set,limits,span});
+    }
+    const origin=p.xml?.[0].center||p.steps?.[0].center||[0,0,0];
+    xyz.forEach((axis,j)=>{
+        let get=()=>element.live.center[j]+origin[j],set,limits;
+        const auto=j===2 && (xml?.autoZ || node.autoZ);
+        if(serial && k && !auto) {
+            get=()=>step.center[j];
+            set=v=>{step.center[j]=v;};
+            if(j===1) limits=()=>{
+                const prev=p.steps[k-1].gap!==undefined?k-2:k-1;
+                const next=p.steps[k+(node.bragg?2:1)];
+                return [p.steps[prev].center[1]+.001,next?next.center[1]-.001:1e6];
+            };
+        } else if(simple && k && j===1) {
+            if(node.kind==='screen') {
+                get=()=>p.mirrorY+p.distance*1000;
+                set=v=>{p.distance=(v-p.mirrorY)/1000;};
+                limits=()=>[p.mirrorY+1,p.mirrorY+1e6];
+            } else if(node.kind==='slit') {
+                get=()=>p.slitY;
+                set=v=>{p.slitY=v;};
+                limits=()=>[1,p.mirrorY-1];
+            } else if(node.kind==='mirror') {
+                get=()=>p.mirrorY;
+                set=v=>{p.distance+=(p.mirrorY-v)/1000;p.mirrorY=v;};
+                limits=()=>[p.slitY+1,p.mirrorY+p.distance*1000-1];
+            }
+        }
+        add('center.'+axis,'Center '+axis.toUpperCase()+(auto?' · auto':''),'mm',get,set,limits,j===1?100:.1);
+    });
+    if(node.kind==='slit' && !node.thickness && !node.grid && (simple || serial)) {
+        const jj=p.hasJJ && k===p.steps.length-2;
+        const opening=()=>{
+            if(serial && !(jj && p.jj)) return step.bounds.slice();
+            const [x,z]=(simple?p.slitOffset:p.jjOffset)||[0,0];
+            const [w,h]=simple?[p.width/2,p.height/2]:p.jj.map(v=>v/2000);
+            return [x-w,x+w,z-h,z+h];
+        };
+        blades.forEach((blade,i)=>{
+            const limits=()=>{
+                const other=opening()[i^1];
+                return i%2?[other+.000001,1e4]:[-1e4,other-.000001];
+            };
+            const set=v=>{
+                const b=opening();
+                b[i]=v;
+                const offset=[(b[1]+b[0])/2,(b[3]+b[2])/2];
+                if(simple) {
+                    p.width=b[1]-b[0];
+                    p.height=b[3]-b[2];
+                    p.slitOffset=offset;
+                } else if(jj) {
+                    p.jj=[(b[1]-b[0])*1000,(b[3]-b[2])*1000];
+                    p.jjOffset=offset;
+                } else step.bounds=b;
+            };
+            add('blades.'+blade,'Blade '+blade,'mm',()=>opening()[i],set,limits);
+        });
+    }
+    if(node.bragg && serial) {
+        const base=4*step.response,low=rows[base+4],high=rows[base+4+8*(rows[base+1]-1)];
+        add('bragg.energy','Energy','eV',()=>step.energy,v=>{
+            step.bragg=braggAngle(rows,step,v);
+            step.energy=v;
+        },()=>[Math.max(low,step.braggEnergy*1.001),high],2);
+        add('bragg','Bragg angle','mrad',()=>step.bragg*1000);
+    } else if(node.kind==='mirror' && (simple || serial)) {
+        add('pitch','Pitch','mrad',()=>simple?p.pitch:step.pitch*1000,
+            v=>{if(simple) p.pitch=v;else step.pitch=v/1000;},
+            ()=>simple?(p.slitY?[1,6]:[60,110]):[-780,780],step?.crystal ? .01 : .1);
+        if(node.r) {
+            const radius=Math.max(...node.bounds.slice(0,2).map(Math.abs));
+            add('r','Sagittal r','mm',()=>simple?p.sagittal:step.r,
+                v=>{if(simple) p.sagittal=v;else step.r=v;},()=>[radius+.0001,1e7]);
+            add('R','Meridional R','m',()=>simple?p.meridional:step.R/1000,
+                v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>[.01,1e7]);
+        }
+    }
+    return fields;
+}
+
+function create(tag,parent,text) {
+    const el=document.createElement(tag);
+    if(text!==undefined) el.textContent=text;
+    parent.append(el);
+    return el;
+}
+
+function sceneControls(root,p,element,line,dispatch) {
+    const {node,indices,index}=element;
+    const group=create('div',root);
+    group.className='layers';
+    const options=p.viewOptions[index];
+    function bind(key,control,attr,initial,accepts,change,mesh=false) {
+        const option={value:initial,accepts,mesh,set(value) {
+            option.value=control[attr]=value;
+            change(value);
+        }};
+        element.scene.set(key,option);
+        control[attr]=initial;
+        control.onchange=()=>{
+            const value=control.type==='number'?control.valueAsNumber:control[attr];
+            if(!accepts(value)) {control[attr]=option.value;return;}
+            dispatch({command:'modify',object_type:'scene',uuid:element.id,kwargs:{[key]:value}});
+        };
+    }
+    function check(title,key,on,change) {
+        const label=create('label',group);
+        const box=create('input',label);
+        box.type='checkbox';
+        box.dataset.layer=key.split('.')[0];
+        bind(key,box,'checked',on,v=>typeof v==='boolean',change);
+        label.append(title);
+    }
+    const layer=(title,key)=>check(title,key,options[key],value=>{
+        for(const k of indices) p.viewOptions[k][key]=value;
+    });
+    layer('Surface','surface');
+    if(options.footprint) layer('Footprint','footprint');
+    layer('Label','label');
+    layer('Local axes','axes');
+    for(const from of indices) line.nodes.forEach((to,k)=>{
+        if(to.kind==='skip' || !to.inputs?.includes(from)) return;
+        check('Rays → '+to.name,'rays.'+k,true,show=>{
+            const hidden=p.viewOptions[from].hiddenTargets;
+            if(show) hidden.delete(k);else hidden.add(k);
+        });
+        group.lastElementChild.className='segment';
+    });
+    function size(key,label,value,set) {
+        const row=create('label',root,label);
+        row.className='property';
+        const input=create('input',row);
+        Object.assign(input,{type:'number',min:.001,max:10000,step:'any',value});
+        bind(key,input,'value',value,v=>Number.isFinite(v) && v>=.001 && v<=10000,set,true);
+        create('small',row,'mm');
+    }
+    if(!p.parts && node.kind==='mirror') {
+        size('depth','Body depth',node.thickness??p.thickness,v=>{
+            for(const k of indices) p.viewOptions[k].depth=v;
+        });
+    }
+    if(!p.parts && node.kind==='slit' && !node.grid && !node.thickness) {
+        const aperture=options.aperture={...(node.aperture||p.aperture)};
+        const label=create('label',root,'Render style');
+        label.className='pair';
+        const style=create('select',label);
+        style.add(new Option('Mask','mask'));
+        style.add(new Option('Blades','blades'));
+        bind('style',style,'value',!aperture.style || aperture.style==='mask'?'mask':'blades',
+            v=>['mask','blades'].includes(v),v=>{aperture.style=v;},true);
+        size('bladeWidth','Blade width',aperture.apertureBladeWidth??5,v=>{aperture.apertureBladeWidth=v;});
+        size('thickness','Thickness',aperture.thickness??1,v=>{aperture.thickness=v;});
+    }
+}
+
+// One XML element can have two optical faces (DCM). Conversely a missing
+// slit in the compact toroid model occupies an unused GPU slot.
+export function inspector(p,rows,dispatch,edit,redraw) {
+    const line=p.layout?{nodes:p.layout}:compileLine(p);
+    const project=$('project'),tree=$('elements');
+    tree.replaceChildren();
+    project.hidden=false;
+    project.open=true;
+    $('layoutHint').textContent=p.layout?'Schematic layout only. Propagation unavailable for '+p.reason+'.':'';
+    const elements=[],byStep=[];
+    p.viewOptions=line.nodes.map(node=>({
+        surface:true,label:true,axes:false,hiddenTargets:new Set(),
+        footprint:!p.layout && (['mirror','screen'].includes(node.kind) || !!node.thickness)
+    }));
+    for(const [index,node] of line.nodes.entries()) {
+        if(node.kind==='skip') continue;
+        if(node.gap!==undefined && line.nodes[index-1]?.bragg) {
+            byStep[index]=elements.at(-1);
+            elements.at(-1).indices.push(index);
+            continue;
+        }
+        const xml=p.xml?.[elements.length];
+        const id=xml?.id||node.name;
+        const element={id,index,node,xml,live:node,indices:[index],scene:new Map()};
+        byStep[index]=element;
+        elements.push(element);
+    }
+    project.querySelector('summary').textContent='Elements · '+elements.length;
+    const refresh=[];
+    const scan=scanPanel();
+    for(const element of elements) {
+        const {node,xml}=element;
+        const apply=(field,v,scanning=false)=>dispatch(editCommand(element,field,v),scanning);
+        const details=element.details=create('details',tree);
+        details.dataset.element=element.id;
+        const summary=create('summary',details);
+        create('span',summary,xml?.name||node.name);
+        create('small',summary,xml?.type||node.kind);
+        sceneControls(details,p,element,line,dispatch);
+        const fields=element.fields=properties(p,element,rows);
+        for(const field of fields) {
+            const row=create('label',details,field.label);
+            row.className='property';
+            row.title=field.path;
+            const control=create(field.set?'input':'output',row);
+            control.dataset.path=field.path;
+            if(field.set) {
+                Object.assign(control,{type:'number',step:'any',required:true});
+                control.onchange=()=>{
+                    const v=control.valueAsNumber;
+                    if(!control.checkValidity()) {control.reportValidity();control.value=fmt(field.get());return;}
+                    if(control.value!==fmt(field.get())) apply(field,v);
+                };
+                control.onkeydown=e=>{
+                    if(e.key==='Escape') control.value=fmt(field.get());
+                    if(e.key==='Enter'||e.key==='Escape') control.blur();
+                };
+            }
+            refresh.push(()=>{
+                if(field.set) [control.min,control.max]=field.limits();
+                if(document.activeElement!==control) control.value=fmt(field.get());
+            });
+            create('small',row,field.unit);
+        }
+        const adjustable=fields.filter(f=>f.set);
+        if(adjustable.length) scan.attach(details,adjustable,apply);
+    }
+    function sync(line) {
+        if(line) for(const e of elements) e.live=line.nodes[e.index];
+        refresh.forEach(update=>update());
+    }
+    sync();
+    function reveal(k) {
+        const details=byStep[k]?.details;
+        if(!details) return;
+        project.open=details.open=true;
+        details.querySelector('summary').focus({preventScroll:true});
+        details.scrollIntoView({block:'nearest'});
+    }
+    return {sync,scan,reveal,...elementCommands(elements,scanning=>{
+        sync();
+        edit(scanning);
+    },redraw)};
+}
