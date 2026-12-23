@@ -554,7 +554,7 @@ async function run(browser) {
             // Pilot bounds can exclude later outliers in a footprint. The
             // axis histogram includes those rays in its outermost bins.
             let reflected;
-            for(const key of ['zp','x','z','mx','my','sx','sz']) {
+            for(const key of ['zp','x','z','mx','my','xzprime','sx','sz']) {
                 const result=await recolor(key);
                 if(key==='mx') {
                     reflected=result.selected;
@@ -824,17 +824,49 @@ async function run(browser) {
             const p=projects.find(s=>s.name===kind)||
                 await readQook(prescription.replaceAll('DoubleParaboloidLens',kind),kind);
             check(!p.layout,kind+' fell back to layout');
-            await sim.reset(p,'mx');
+            const lensMaps=await sim.reset(p,'mx');
             const {screen,nodes}=sim.line;
             const r=await sim.resolve('raw');
             check(screen===(kind==='lens3.xml'?7:3) && r.accepted[screen]>16000,kind+' exit footprints');
             check(nodes[1].lens.count===(kind==='lens3.xml'?1:kind.includes('Flat')?24:12),kind+' lens count');
             const rays=await read(sim.paths);
+            const divergence=4+5*maxElements;
+            if(kind.endsWith('.xml')) {
+                const axial=await recolor('xzprime');
+                const [lo,hi]=sim.limits;
+                check(lo===0 && hi>0 && hi<1 && axial.histogram.filter(n=>n).length>100,
+                    'CRL divergence collapsed to the parallel source');
+                const threshold=hi/4;
+                const band=await recolor('xzprime',[threshold,hi]);
+                const colors=await read(sim.rayColors);
+                let selected=0;
+                for(let i=0;i<batch;i++) {
+                    const j=i*pathFloats;
+                    for(let k=0;k<=screen;k++) {
+                        if(rays[j+4*(k+1)+3]<=0) continue;
+                        const visible=rays[j+divergence+k]>=threshold;
+                        check(colors[4*(k*batch+i)+3]===Number(visible),'Wrong divergence segment');
+                        if(k===screen && visible) selected++;
+                    }
+                }
+                check(selected>0 && selected<batch && selected===band.selected &&
+                    band.accepted[0]===0 && band.accepted[screen]>0,'CRL angular selection');
+                const restored=await recolor('xzprime');
+                check(restored.accepted.every((n,k)=>n===axial.accepted[k]) && sim.rays===batch &&
+                    sum(await screenMap(lensMaps,1))>0,'CRL divergence replay');
+                if(kind==='lens3.xml') {
+                    await sim.reset({...p,materials:false});
+                    const straight=await sim.resolve('raw');
+                    check(sim.limits[0]===0 && sim.limits[1]>0 && straight.histogram[0]===straight.selected &&
+                        straight.selected>0,'Parallel CRL rays need a finite color domain');
+                }
+            }
             const samples=[];
             for(let i=0;i<128;i++) {
                 const j=i*pathFloats,end=j+4+4*screen;
                 check(rays[end+3]===screen && rays[end-1]===screen-1,kind+' ray links');
-                samples.push([rays[j+4],rays[j+6],rays[end],rays[end+2],rays[j+4+4*maxElements+screen]]);
+                samples.push([rays[j+4],rays[j+6],rays[end],rays[end+2],rays[j+4+4*maxElements+screen],
+                    ...rays.slice(j+divergence,j+divergence+screen+1)]);
             }
             lensRays.push([kind,samples]);
         }
@@ -1227,18 +1259,23 @@ async function run(browser) {
         assert.equal(await page.locator('#elements details').count(),single?3:5);
         assert.equal(await page.locator('article:not([hidden])').count(),single?4:8);
         const original=await scales(),total=await page.textContent('#total');
+        assert.equal(await page.inputValue('#colorAxis'),'xzprime');
+        await page.waitForFunction(()=>document.querySelector('#population').textContent.includes('segment') &&
+            Number(document.querySelector('#colorMax').value)>0);
         await page.click('#hardware');
         const [a,b,c]=await scales();
         assert.ok(a===b && b===c);
         await page.click('#hardware');
         assert.deepEqual(await scales(),original);
         assert.equal(await page.textContent('#total'),total);
+        if(single) await page.selectOption('#colorAxis','xp');
     }
     assert.equal(await compatibilityOf('mask_tests.xml'),'trace');
     await page.selectOption('#scene','mask_tests.xml');
     await page.waitForFunction(()=>window.webGlow.beamline().scene==='mask_tests.xml' &&
         document.querySelector('#status').textContent==='Refining');
     assert.equal(await page.locator('article:not([hidden])').count(),4);
+    assert.equal(await page.inputValue('#colorAxis'),'energy');
     assert.match(await page.textContent('#colorAxis option[value=my]'),/Aperture Z/);
     const grid=page.locator('[data-element="gridAperture01"]');
     await grid.locator('summary').click();

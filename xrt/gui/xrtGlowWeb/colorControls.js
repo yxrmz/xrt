@@ -6,7 +6,7 @@ const format=x=>String(+x.toPrecision(12));
 export function colorControls(recolor,redraw) {
     const axis=$('colorAxis'), canvas=$('histogram'), ctx=canvas.getContext('2d');
     for(const [key,name,unit] of axes) axis.add(new Option(name+' · '+unit,key));
-    axis.value=defaultAxis;
+    axis.value=defaultAxis();
     const inputs=[$('colorMin'),$('colorMax')];
     const key=document.querySelector('.key');
     const buttons=[...$('palette').children];
@@ -22,7 +22,7 @@ export function colorControls(recolor,redraw) {
             const coordinate=key==='mx'?'X':transverse?'Z':'Y';
             option.textContent=(name==='Lens'?'Lens exit':name)+' '+coordinate+' · mm';
             option.hidden=option.disabled=name==='Source';
-            if(option.disabled && option.selected) axis.value=defaultAxis;
+            if(option.disabled && option.selected) axis.value=defaultAxis();
         }
     }
     function legend() {
@@ -149,6 +149,10 @@ export function colorControls(recolor,redraw) {
         redraw();
     };
     new ResizeObserver(draw).observe(canvas);
+    function reset(name) {
+        axis.value=defaultAxis(name);
+        clear();
+    }
     function clear(keepSelection=false) {
         if(!keepSelection)selection=null;
         limits=distribution=null;
@@ -168,12 +172,17 @@ export function colorControls(recolor,redraw) {
         const atPlane=referencePlane==='Lens'?'refracted':referencePlane==='Mirror'?'reflected':
             referencePlane==='Grating'?'diffracted':'transmitted';
         const population=axis.selectedIndex>=7?'detected':axis.selectedIndex>=5?atPlane:'launched';
-        $('population').textContent=selection ?
-            percentage.toFixed(2)+'% of '+population+' rays selected' :
-            'All '+population+' rays · Drag to select';
+        const message=$('population');
+        if(axis.value==='xzprime') {
+            message.textContent=(selection?percentage.toFixed(2)+'% of detected rays':'Detector histogram')+
+                ' · Color per segment';
+        } else {
+            message.textContent=selection ? percentage.toFixed(2)+'% of '+population+' rays selected' :
+                'All '+population+' rays · Drag to select';
+        }
         draw();
     }
-    return {clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
+    return {reset,clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
         get selection(){return selection;},get intensity(){return intensity;}};
 }
 

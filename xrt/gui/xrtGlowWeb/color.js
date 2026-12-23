@@ -1,15 +1,20 @@
 import {maxMaps} from './propagation.js';
 
-export const defaultAxis='energy';
+export function defaultAxis(name='') {
+    const file=name.split('/').at(-1);
+    return file==='lens1.xml' || file==='lens3.xml'?'xzprime':'energy';
+}
 
-// Axis order and units match colorValue() in trace.wgsl. Each ray carries
-// its value at one reference surface through the entire beamline.
+// Axial divergence varies along a path. The other axes use one reference
+// value per ray. Order and units match colorValue() in trace.wgsl.
 export const axes=[
     ['xp','Source X′','mrad'],['zp','Source Z′','mrad'],
     ['x','Source X','µm'],['z','Source Z','µm'],['energy','Energy','eV'],
     ['mx','Mirror X','mm'],['my','Mirror Y','mm'],
+    ['xzprime','xzprime (axial)','mrad'],
     ['sx','Screen X','mm'],['sz','Screen Z','mm']
 ];
+export const xzprimeIndex=axes.findIndex(([key])=>key==='xzprime');
 
 // First pair identifies the distribution and filament mode. The remaining
 // pairs are either an inverse CDF for lines or two distribution parameters.
@@ -58,6 +63,7 @@ export function spectrum(p) {
 
 export function domain(p,maps,axis,line) {
     if(axis==='energy') return spectrum(p).range;
+    if(axis==='xzprime') return line.divergence;
     const k={xp:2,zp:3,x:0,z:1}[axis];
     if(k!==undefined) {
         if(p.magnet && k>=2) {

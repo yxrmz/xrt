@@ -20,8 +20,8 @@ const SUMMARY=263u;
 
 fn population() -> u32 {
     if style.w!=0u {return 0u;}
-    if style.y!=0u {return 1u;}
-    return select(select(1u,2u,style.z>=5u),3u,style.z>=7u);
+    if style.y!=0u || style.z==XZPRIME {return 1u;}
+    return select(select(1u,2u,style.z>=5u),3u,style.z>XZPRIME);
 }
 fn hits(index:u32,group:u32) -> u32 {
     if group==0u {return bins[4u*index+3u];}
@@ -38,11 +38,11 @@ fn sampleBin(index:u32, weighted:bool) -> vec4f {
         if group==0u {
             let b=4u*index;
             rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
-        } else if style.z>=AXES-2u {
-            let b=12u*MAP_BINS+3u*(2u*index+style.z-(AXES-2u));
+        } else if style.z>=XZPRIME {
+            let b=12u*MAP_BINS+3u*((AXES-XZPRIME)*index+style.z-XZPRIME);
             rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
         } else {
-            let b=3u*(index*(AXES-2u)+style.z);
+            let b=3u*(index*XZPRIME+style.z);
             rgb=vec3u(sums[b],sums[b+1u],sums[b+2u]);
         }
     }

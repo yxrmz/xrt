@@ -2,6 +2,7 @@
 // Positions are relative to the current face vertex, even inside a CRL.
 struct LensPath {
     front:vec4f,
+    frontDivergence:f32,
     back:vec3f,
     direction:vec3f,
     state:Polarization,
@@ -55,7 +56,10 @@ fn throughLens(e:Element, ray:Ray, offset:f32, initial:Polarization) -> LensPath
         if exitFace {distance+=length(q-p);}
         p=q;
         if e.curve.w==0. {
-            if i==0u {path.front=vec4f(p,initial.j.x+initial.j.y);}
+            if i==0u {
+                path.front=vec4f(p,initial.j.x+initial.j.y);
+                path.frontDivergence=axialDivergence(ray.direction);
+            }
             continue;
         }
         // Snell in wave-vector form. Keep the small change in n² separate:
@@ -75,7 +79,10 @@ fn throughLens(e:Element, ray:Ray, offset:f32, initial:Polarization) -> LensPath
         state=applyPair(state,rotation*wave,rotation*normal,vec4f(transmission.x,0,transmission.y,0));
         wave+=jump*normal;
         if wave.z>=-1e-7 {return path;}
-        if i==0u {path.front=vec4f(p,clamp(state.j.x+state.j.y,0.,1.));}
+        if i==0u {
+            path.front=vec4f(p,clamp(state.j.x+state.j.y,0.,1.));
+            path.frontDivergence=axialDivergence(rotation*wave);
+        }
     }
     state.j*=exp(-mu*distance);
     path.back=p;

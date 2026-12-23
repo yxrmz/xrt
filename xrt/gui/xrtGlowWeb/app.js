@@ -354,7 +354,7 @@ async function start() {
         currentLine=currentMaps=null;
         document.body.classList.toggle('layout',!!config.layout);
         document.querySelector('aside').scrollTop=0;
-        colors.clear();
+        colors.reset(config.name);
         const outputs=detectors(config.steps||[]),detector=$('detector');
         detector.parentElement.hidden=outputs.length<2;
         detector.replaceChildren(...outputs.map(k=>new Option(config.steps[k].name,String(k))));
