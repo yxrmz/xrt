@@ -4,7 +4,7 @@ import {commandInterface,summary,validate} from './commands.js';
 import {connect} from './bridge.js';
 import {opticsData} from './qook.js';
 import {batch,target,simulation} from './simulation.js';
-import {maxElements,maxMaps} from './propagation.js';
+import {maxElements,maxMaps,referenceIndex,referenceName} from './propagation.js';
 import {renderer} from './renderer.js';
 import {colorControls,energyControls} from './colorControls.js';
 
@@ -177,10 +177,12 @@ function parameters(p,update,sync) {
     }
     const mode=$('materialMode');
     const materials=new Set();
-    for(const {kind,optical:o,thickness} of p.steps||[]) {
+    let lenslets=0;
+    for(const {kind,optical:o,thickness,lens} of p.steps||[]) {
         if(!o) continue;
         if(o.coating) materials.add(o.coating.element+'/'+o.substrate.element);
         else if(o.hkl) materials.add('Si('+o.hkl.join('')+')');
+        else if(lens) {materials.add(o.element);lenslets+=lens.count;}
         else if(kind==='slit') materials.add(o.element+' '+thickness*1000+' µm');
         else materials.add(o.element);
     }
@@ -191,10 +193,15 @@ function parameters(p,update,sync) {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
         if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
+            (lenslets?' · '+lenslets+(lenslets===1?' lenslet':' lenslets'):'')+
             (p.figureErrors?' · Figure errors omitted':'')+
             ' · '+p.energies.join('–')+'\u00a0eV';
-        if($('channel')) $('channel').textContent='Aligned at '+p.steps.find(n=>n.bragg).energy+' eV · '+
-            (mode.checked?'Two symmetric Bragg reflections':'Specular reflections only');
+        if($('channel')) {
+            const first=p.steps.find(n=>n.bragg);
+            const mrad=+(1000*first.bragg).toPrecision(10);
+            $('channel').textContent=(first.absolute?'Fixed at '+mrad+' mrad':'Aligned at '+first.energy+' eV')+
+                (mode.checked?' · Two symmetric Bragg reflections':' · Specular reflections only');
+        }
     }
     mode.onchange=()=>{p.materials=mode.checked;describe();update();};
     describe();
@@ -215,7 +222,7 @@ function parameters(p,update,sync) {
     if(p.magnet) {
         const m=p.magnet;
         group(m.K?'Wiggler · '+m.periods+' × '+m.period+' mm':'Bending magnet',[
-            m.K?['strength','K',10,60,.1,'']:['strength','Field',.4,2.5,.01,'T'],
+            m.K?['strength','K',.001,60,.001,'']:['strength','Field',.4,2.5,.01,'T'],
             ['xPrimeMax','X′ half-angle',.02,1.5,.001,'mrad'],
             ['zPrimeMax','Z′ half-angle',.02,1,.001,'mrad']
         ]);
@@ -230,7 +237,7 @@ function parameters(p,update,sync) {
         if(p.hasJJ) sync.push(jjControls(root,p,update));
         const first=p.steps.find(n=>n.bragg);
         if(!first) return;
-        group('Si('+(first.optical?.hkl||[]).join('')+') channel cut',[]);
+        group('Si('+(first.optical?.hkl||[]).join('')+') DCM',[]);
         const section=root.lastElementChild;
         const info=document.createElement('p');
         info.id='channel';
@@ -266,7 +273,7 @@ function ranges(maps,line) {
         const text=plot.querySelector('.meta span');
         text.textContent=length(2*x)+' × '+length(2*y);
         const [cx,cy]=maps.subarray(4*(maxMaps+k));
-        text.title=(node.kind==='mirror'?'Y × X':'X × Z')+' · full span, centered at '+
+        text.title=(node.kind==='mirror'?'Y × X':node.lens?'X × Y':'X × Z')+' · full span, centered at '+
             (+cx.toPrecision(4))+', '+(+cy.toPrecision(4))+' mm';
     });
     sizeStrip();
@@ -346,6 +353,7 @@ async function start() {
         document.body.classList.toggle('layout',!!config.layout);
         document.querySelector('aside').scrollTop=0;
         colors.clear();
+        colors.reference(referenceName(config.steps?.[referenceIndex(config.steps||[])]));
         if(config.widths) config.widths=config.widths.slice();
         if(config.hasJJ && Number.isInteger(opening) && opening>=1 && opening<=400)
             config.jj=[opening,opening];

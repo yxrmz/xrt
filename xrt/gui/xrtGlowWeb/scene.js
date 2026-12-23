@@ -1,5 +1,5 @@
-import {maxMaps} from './propagation.js';
-import {hardware,stride} from './optics.js';
+import {maxMaps,referenceName} from './propagation.js';
+import {bladeBoxes,gridFrame,hardware,stride} from './optics.js';
 
 const globalAxes=[[1,0,0],[0,1,0],[0,0,1]];
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -121,15 +121,25 @@ export function assembly(model,materials,line,maps) {
 }
 
 // Optical faces, footprint UVs and rays share one display transform.
-export function geometry(p,maps,materials,line) {
+export function geometry(p,maps,materials,line,cutaway=false) {
     // Keep exaggeration fixed during pitch edits so deflection remains visible.
     const layout=!!p.layout;
     const span=axis=>Math.max(1,...line.nodes.map(n=>Math.abs(n.center[axis])));
-    const sy=layout?9000/span(1):6000/(line.nodes.find(n=>n.kind==='mirror').center[1]||1);
+    const mirror=line.nodes.find(n=>n.kind==='mirror');
+    const lensIndex=line.nodes.findIndex(n=>n.lens);
+    const sy=layout||!mirror?9000/span(1):6000/(mirror.center[1]||1);
+    // Size a transmissive line by the lens aperture. Keep the short
+    // downstream cone visible even when the screen spot is only a few µm.
+    const straight=!layout && !mirror && lensIndex<0;
+    const ref=line.nodes[line.reference];
+    const transverse=straight?Math.max(sy,800/Math.max(.1,...(ref.bounds||[]).map(Math.abs),
+        ...[0,1].map(j=>maps[4*line.screen+j]+Math.abs(maps[4*(maxMaps+line.screen)+j])))):
+        lensIndex>=0 && !mirror?800/Math.max(.1,...line.nodes[lensIndex].bounds.map(Math.abs)):0;
     const small=layout && line.nodes.some(n=>n.grid || n.kind==='lens');
-    const sx=layout?Math.max(sy,Math.min(small?490:36,1150/span(0))):p.singleCrystal?4*sy:line.serial?48*sy:990/p.halfX;
+    const sx=layout?Math.max(sy,Math.min(small?490:36,1150/span(0))):
+        transverse||(p.singleCrystal?4*sy:line.serial?48*sy:990/p.halfX);
     const sz=layout?Math.max(sy,Math.min(small?490:42,1600/span(2))):
-        (p.singleCrystal?3:line.serial?55:p.slitY?90:3)*sy;
+        transverse||(p.singleCrystal?3:line.serial?55:p.slitY?90:3)*sy;
     const scale=[sx,sy,sz];
     const labels=line.nodes.map(n=>n.center.map((v,i)=>v*scale[i]));
     const data=[];
@@ -144,10 +154,10 @@ export function geometry(p,maps,materials,line) {
     else source(data,labels[0],1);
     line.nodes.forEach((node,k)=>{
         if(layout && node.kind==='screen') node.half=small?1.4:12;
-        else if(node.kind==='screen') node.half=Math.max(...[0,1].map(i=>
+        else if(node.kind==='screen') node.half=Math.max(transverse?300/transverse:0,...[0,1].map(i=>
             maps[4*k+i]+Math.abs(maps[4*(maxMaps+k)+i])));
     });
-    mesh.beamline(p,line,mark);
+    mesh.beamline(p,line,mark,cutaway);
     const solidCount=data.length/stride;
     if(layout) {
         // Unbind all footprint indices so a previous trace cannot show through.
@@ -170,8 +180,13 @@ export function geometry(p,maps,materials,line) {
         }
         targets[n.name]=target;
         if(!k || n.kind==='source') return [370,520,370];
+        if(n.lens) {
+            const [l,r,b,t]=n.bounds;
+            return scale.map((v,j)=>v*(Math.abs(n.axes[0][j])*Math.max(-l,r)+
+                Math.abs(n.axes[1][j])*Math.max(-b,t)+Math.abs(n.axes[2][j])*n.lens.zmax));
+        }
         if(n.kind==='mirror') {
-            const [l,r,b,t]=n.bounds,depth=p.viewOptions?.[k]?.depth??n.thickness??p.thickness;
+            const [l,r,b,t]=n.physical||n.bounds,depth=p.viewOptions?.[k]?.depth??n.thickness??p.thickness;
             // Asymmetric crystals have their optical origin near one end.
             // Anchor the label to the solid without moving the orbit target.
             anchors[k]=scale.map((v,j)=>labels[k][j]+v*(n.axes[0][j]*(l+r)+
@@ -183,9 +198,13 @@ export function geometry(p,maps,materials,line) {
             const half=limits=>limits?Math.max(...limits.map(Math.abs)):n.half;
             return [half(p.screenX)*sx,0,half(p.screenZ)*sz];
         }
-        const aperture=p.viewOptions?.[k]?.aperture||n.aperture||p.aperture;
-        const margin=n.thickness?0:aperture?.apertureBladeWidth??5;
-        return [(n.bounds[1]+margin)*sx,sy,(n.bounds[3]+margin)*sz];
+        if(n.grid) {
+            const {x,z,rimX,rimZ}=gridFrame(n.grid);
+            return [(x+rimX)*sx,sy,(z+rimZ)*sz];
+        }
+        if(n.thickness) return [n.bounds[1]*sx,sy,n.bounds[3]*sz];
+        const boxes=bladeBoxes(n.bounds,p.viewOptions?.[k]?.aperture||n.aperture||p.aperture);
+        return scale.map((s,j)=>s*Math.max(0,...boxes.map(box=>Math.abs(box[j])+box[j+3]/2)));
     });
     const dcm=line.nodes.findIndex(n=>n.bragg);
     let channel;
@@ -198,19 +217,30 @@ export function geometry(p,maps,materials,line) {
         channel={center:lo.map((v,j)=>(hi[j]+v)/2),half:lo.map((v,j)=>(hi[j]-v)/2),index:dcm,
             slope:line.nodes[dcm].axes[1][2]/line.nodes[dcm].axes[1][1]};
     }
-    return {data:new Float32Array(data),scale,labels,layout,anchors,solidCount,extents,parts,targets,channel,
-        elevation:p.slitY || line.serial ? .33 : p.flip*.53};
+    let lenses;
+    if(lensIndex>=0 && !channel) {
+        const lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
+        line.nodes.forEach((n,k)=>{
+            if(!n.lens) return;
+            labels[k].forEach((v,j)=>{
+                lo[j]=Math.min(lo[j],v-extents[k][j]);
+                hi[j]=Math.max(hi[j],v+extents[k][j]);
+            });
+        });
+        lenses={center:lo.map((v,j)=>(v+hi[j])/2),half:lo.map((v,j)=>(hi[j]-v)/2),index:lensIndex};
+    }
+    return {data:new Float32Array(data),scale,labels,layout,anchors,solidCount,extents,parts,targets,channel,lenses,
+        straight,referenceName:referenceName(ref),elevation:p.slitY || line.serial ? .33 : p.flip*.53};
 }
 
-const causticTargets={Mirror:{center:[0,0,0]},Screen:{center:[0,6400,0]}};
 export function targetsFor(scene,inspecting) {
-    return inspecting?causticTargets:scene.targets;
+    return inspecting?{[scene.referenceName||'Mirror']:{center:[0,0,0]},Screen:{center:[0,6400,0]}}:scene.targets;
 }
 
 function center(scene,inspecting,name,detail) {
     if(name) return targetsFor(scene,inspecting)[name].center;
     if(inspecting) return [0,4000,0];
-    if(detail && scene.channel) return scene.channel.center;
+    if(detail && (scene.channel||scene.lenses)) return (scene.channel||scene.lenses).center;
     return scene.size?(detail?[0,0,0]:scene.mid):scene.labels.at(-1).map(v=>v/2);
 }
 
@@ -263,8 +293,8 @@ function frame(scene,factors,inspecting,az,el,width,height,detail=false) {
     if(inspecting) {
         corners(pivot,[1350,4000,0],include);
         corners(pivot,[0,4000,1350],include);
-    } else if(detail && scene.channel) {
-        corners(pivot,scene.channel.half,include);
+    } else if(detail && (scene.channel||scene.lenses)) {
+        corners(pivot,(scene.channel||scene.lenses).half,include);
     } else if(!detail) {
         scene.labels.forEach((pt,i)=>{
             if(pt && (scene.size || i!==1 || pt[1])) corners(scene.anchors?.[i]??pt,scene.extents?.[i]||[0,0,0],include);
@@ -274,8 +304,11 @@ function frame(scene,factors,inspecting,az,el,width,height,detail=false) {
 }
 
 export function home(scene,factors,inspecting,detail=false) {
-    if(scene.channel && !inspecting) {
+    if(scene.straight && !inspecting) return frame(scene,factors,false,-.48,.29,0,0);
+    if((scene.channel||scene.lenses) && !inspecting) {
+        if(scene.lenses && !detail) return frame(scene,factors,false,.38,.22,0,0);
         if(!detail) return frame(scene,factors,false,-.48,.29,0,0);
+        if(scene.lenses) return frame(scene,factors,false,-.32,.24,0,0,true);
         // Look along the gap so neither face obscures the short reflected path.
         const az=.13,el=Math.atan(Math.sin(az)*scene.channel.slope);
         return frame(scene,factors,false,az,el,0,0,true);

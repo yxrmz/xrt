@@ -6,10 +6,10 @@ function native(field) {
     return [field.unit,1];
 }
 
-function optical(field) {
+function optical(field,changes) {
     const [unit,factor]=native(field);
     const property={value:field.get()*factor,unit,writable:!!field.set};
-    if(field.set) [property.min,property.max]=field.limits().map(v=>v*factor);
+    if(field.set) [property.min,property.max]=field.limits(changes).map(v=>v*factor);
     return property;
 }
 
@@ -41,7 +41,8 @@ export function elementCommands(elements,edit,redraw) {
             }
             const field=element.fields.find(f=>f.path===key);
             if(!field?.set) throw Error('Unknown or read-only property '+key);
-            const {min,max,unit}=optical(field);
+            const {min,max,unit}=optical(field,kwargs);
+            if(field.integer && !Number.isInteger(value)) throw Error(key+' must be an integer');
             if(!Number.isFinite(value) || value<min || value>max)
                 throw Error(key+' must be between '+min+' and '+max+' '+unit);
             return ()=>field.set(value/native(field)[1]);

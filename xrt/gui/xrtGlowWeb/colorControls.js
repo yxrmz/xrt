@@ -13,11 +13,22 @@ export function colorControls(recolor,redraw) {
     const background=$('histogramBackground');
     // xrt's negative + invertColorMap preserves hue and mirrors lightness.
     const hue=t=>'hsl('+306*t+' 100% '+(background.value==='white'?42.5:57.5)+'%)';
-    let limits,selection=null,intensity=false,drag,distribution;
+    let limits,selection=null,intensity=false,drag,distribution,referencePlane;
+    function reference(name) {
+        referencePlane=name;
+        const transverse=name!=='Lens' && name!=='Mirror';
+        for(const key of ['mx','my']) {
+            const option=axis.querySelector('[value="'+key+'"]');
+            const coordinate=key==='mx'?'X':transverse?'Z':'Y';
+            option.textContent=(name==='Lens'?'Lens exit':name)+' '+coordinate+' · mm';
+            option.hidden=option.disabled=name==='Source';
+            if(option.disabled && option.selected) axis.value=defaultAxis;
+        }
+    }
     function legend() {
         if(!limits) return;
         const [lo,hi]=limits;
-        const [,name,unit]=axes[axis.selectedIndex];
+        const [name,unit]=axis.selectedOptions[0].textContent.split(' · ');
         const stops=Array.from({length:52},(_,i)=>hue(i/51));
         const label=x=>format(+x.toFixed(digits()));
         key.children[0].textContent=intensity?'0':label(lo);
@@ -154,13 +165,14 @@ export function colorControls(recolor,redraw) {
         if(!distribution || result.colored>=distribution.colored) distribution=result;
         const eligible=result.histogram.reduce((a,b)=>a+b,0);
         const percentage=eligible?100*result.selected/eligible:0;
-        const population=axis.selectedIndex>=7?'detected':axis.selectedIndex>=5?'reflected':'launched';
+        const atPlane=referencePlane==='Lens'?'refracted':referencePlane==='Mirror'?'reflected':'transmitted';
+        const population=axis.selectedIndex>=7?'detected':axis.selectedIndex>=5?atPlane:'launched';
         $('population').textContent=selection ?
             percentage.toFixed(2)+'% of '+population+' rays selected' :
             'All '+population+' rays · Drag to select';
         draw();
     }
-    return {clear,update,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
+    return {clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
         get selection(){return selection;},get intensity(){return intensity;}};
 }
 

@@ -247,7 +247,7 @@ scene. No EPICS connection or write access to the XML is required.
   **Fixed** on the same counts. Click a footprint to enlarge it. Click
   again or press Escape to return. The labels show the plotted spans and
   Gaussian standard deviation in bins. Screen and source axes are X and Z.
-  The slit map shows transmitted rays in X and Z. The mirror map uses
+  Aperture maps show transmitted rays in X and Z. The mirror map uses
   longitudinal Y horizontally and sagittal X vertically. Each image uses
   its own peak and a square-root intensity scale. When the strip overflows,
   use the arrows, wheel or trackpad to scroll through the plots. The screen
@@ -258,9 +258,11 @@ scene. No EPICS connection or write access to the XML is required.
   and a line marking the screen. Try increasing the sagittal radius or
   moving the screen through the waist. Each slice accepts rays within
   5% of the other coordinate's half-range about the chief ray. Eight
-  stratified longitudinal samples per reflected ray span the mirror
-  centre to 1.25 times the screen distance, excluding points before
-  reflection. Each plane uses a logarithmic display scale.
+  stratified longitudinal samples per detected ray span 1.25 times the
+  distance from the reference plane to the screen. The reference plane is
+  the last mirror or lens exit. On an unfocused line it is the last
+  aperture or plate, or the source for a direct beam. Each plane uses
+  a logarithmic display scale.
 
 ## Centering and orientation
 
@@ -326,7 +328,9 @@ This can give a different center from desktop auto-alignment.
 **xrt** starts on Energy in eV. One reference value colors the whole
 ray, including its footprints and both caustic slices. Choose source X′,
 Z′, X, Z or energy to include all launched rays. Local mirror X or Y uses
-each ray's last successful reflection. Screen X or Z follows only rays
+each ray's last successful reflection. Lens lines offer exit X and Y,
+and unfocused lines offer X and Z at the last aperture or plate.
+Screen X or Z follows only rays
 that reached the detector back through the system.
 **Intensity** shows the original density palette and amber rays. With no
 selection it shows the full beam regardless of the reference surface.
@@ -404,12 +408,13 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled XMLs open in the browser. Eight currently support tracing,
-including the three single-crystal layouts, two BioXAS variants and three
-toroid examples. Figure errors are omitted. **Layout only** shows schematic
-hardware with approximate placement and element properties for the other
-projects. Unsupported emission, lens, grating, grid, bent mirror and
-off-plane models do not produce ray statistics in this mode.
+All 16 bundled XMLs open in the browser. Twelve currently support tracing,
+including the three single-crystal layouts, two BioXAS variants, Balder,
+three toroid examples, two lens examples and `mask_tests.xml`. Figure errors
+are omitted. For the other projects, **Layout only** shows schematic
+hardware with approximate placement and element properties. Unsupported
+emission, grating, bent mirror and off-plane models do not produce ray
+statistics in this mode.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
@@ -417,17 +422,55 @@ preserve the XML's vertical-to-horizontal ratios. The screen follows the
 chief ray. The bending magnet and wiggler examples are described below.
 
 All traceable templates compile into the same WebGPU propagation model. It
-supports one source, rectangular apertures, flat and toroidal reflectors,
-intermediate screens and a terminal detector in up to 16 steps. Each DCM
-reflection occupies one step. Intermediate screens record footprints and
-pass the original beam to the next element. Apertures update their input
-beam in place. Rays outside a finite mask bypass it. A shared screen takes
-up to two disjoint inputs. Arbitrary Qook flows, absolute flux and
-coherent propagation between elements are outside this prototype.
+supports one source, rectangular apertures, grid apertures and grid beam
+stops, flat, bent flat and toroidal mirrors, parabolic lenses, intermediate
+screens and a terminal detector in up to 20 steps. Each DCM reflection occupies
+one step. Intermediate screens record footprints and pass the original
+beam to the next element. Apertures update their input beam in place.
+A shared screen takes up to two disjoint inputs. Arbitrary Qook flows,
+absolute flux and coherent propagation between elements are outside this
+prototype.
+
+### Apertures and beam stops
+
+In `mask_tests.xml` the first grid passes rays inside any of its nine
+openings. The second grid blocks rays inside its nine rectangles and
+passes everything else, including rays beyond the outermost cells.
+Use **Elements** to change the width and pitch on each axis. Width can
+equal the pitch. The cell count on each side of the central cell ranges
+from 0 to 32, so `nx=1` and `nz=1` give a 3 × 3 grid.
+
+Rectangular apertures accept a `blades` dictionary or the older
+`kind` and `opening` lists. Only defined edges clip rays and appear
+in the controls. A lone `bottom` blade, for example, passes every ray
+at or above that height. The drawing has finite dimensions and the
+pilot rays set the histogram limits on open sides.
+
+### Compound refractive lenses
+
+Open **lens1.xml** for a beryllium stack designed for a 2 m focal distance
+at 9 keV. The material table gives 12 lenslets. **lens3.xml** has three
+separate lenses spaced 3 mm apart. **Lens section** opens a cutaway at
+equal X, Y and Z scales. **Full beamline** restores the previous view.
+Neither action disturbs the accumulating histograms. Use **View caustic**
+to inspect the waist or clear **Apply material properties** to compare
+with straight rays through the same apertures.
+
+WebGlow accepts `ParaboloidFlatLens`, `DoubleParaboloidLens`,
+`ParabolicCylinderFlatLens` and `DoubleParabolicCylinderLens` normal to the
+beamline, including roll around the beam. Either `focus` or `nCRL` may be
+a (focal distance in mm, energy in eV) pair. A stack needs a finite
+`zmax` for spacing and is limited to 64 lenslets. Each stack occupies two
+steps, with footprints on the entrance and exit faces. The GPU traces
+every intervening surface, using Snell's law and Fresnel transmission with
+the real refractive index and absorption along the actual material path.
+The displayed rays connect the two stored footprints across each stack.
 
 Propagation and histogramming run on one WebGPU device. Each footprint has
-65,536 bins. The first batch sets fixed limits with a margin, using the
-projected mirror length to choose its aspect ratio. Later out-of-range
+65,536 bins. A pilot batch sets fixed limits with a margin, using the
+projected mirror length for grazing surfaces. If fewer than 128 rays
+reach the screen on an aperture line, an additional survey helps size
+the downstream maps. Later out-of-range
 hits are excluded. Each map uses the number of launches that contributed
 to its own run as the denominator for its in-range fraction.
 
@@ -481,6 +524,21 @@ The GPU computes its Gaussian width in bins before either filter pass as `min(4,
 `toroid_focus.xml` and `toroid_focus_lips.xml` use a 3 GeV bending magnet.
 Change the field or angular acceptance to see how the source changes.
 Figure errors are omitted. The second example rolls the mirror by 180°.
+
+`Balder.xml` follows the 3 GeV wiggler through the diamond filter, the
+silicon collimator (VCM), two Si(111) reflections at 102.15 K and 133.15 K,
+the beam stop and the SiO₂ focusing mirror (VFM) to the sample. Open
+**VCM** in the element tree to change the pitch or meridional radius.
+The `BentFlatMirror` surface is flat across X and parabolic along Y.
+It is pinned to the blank at ±680 mm, with a 10.056 µm central sag.
+Only the polished stripe out to ±670 mm along Y accepts rays.
+
+Balder sets the DCM angle directly in the beamline frame. The incident
+beam is already tilted by about 4.4 mrad after the VCM. Balder exposes
+the fixed DCM angle in mrad. BioXAS uses an energy setpoint in eV relative
+to the incoming direction. Both models trace the gap in the first
+crystal's frame and preserve the incoming direction after two parallel
+reflections. Each crystal has its own diffraction response.
 
 `BioXAS_Main.xml` follows the 2.9 GeV wiggler through the front-end mask,
 diamond filter, white beam slits, M1, CM slits, both Si(220) crystals,
@@ -545,7 +603,9 @@ beamlines against desktop geometric transmission and spot sizes, tests
 both branches of the twin toroids and exercises footprint scrolling.
 A separate 128-point scan compares σ and π intensities with desktop xrt
 at identical input energies and incidence angles for diamond, Rh/Si,
-Si(220) and carbon.
+Si(220), carbon, Si, both cryogenic Si(111) crystals and SiO₂.
+The Balder test also replays 512 accepted rays from the VCM through the
+sample in desktop xrt and compares all five local footprints.
 The narrow JJ test checks frozen counts, textures, recoloring cutoffs,
 continued sample refinement and extension beyond the first launch limit.
 It also checks that switching full color axes requires no replay and restores

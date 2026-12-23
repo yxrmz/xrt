@@ -315,6 +315,8 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 #elements details[open] summary,#elements summary:hover{color:var(--accent)}
 #elements small{color:var(--muted);font-weight:400;font-size:11px}
 #elements summary small{margin-left:auto;flex:none;max-width:58%;text-align:right}
+#elements summary.lensRow{display:grid;grid-template-columns:auto 1fr;gap:0 6px}
+#elements summary.lensRow small{grid-column:2;margin:0;max-width:none;text-align:left}
 #elements .layers{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--field);padding:8px;border-radius:5px;margin:4px 0 7px}
 .layers label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--secondary)}
 .layers input{margin:0}

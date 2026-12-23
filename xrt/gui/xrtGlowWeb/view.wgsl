@@ -24,7 +24,7 @@ struct Element {
 }
 struct Optics {
     widths:vec4f, profile:vec4f,
-    info:vec4f, // element count, reference mirror, terminal screen, horizontal steering
+    info:vec4f, // element count, reference plane, terminal screen, horizontal steering
     start:vec4f, // caustic origin
     nodes:array<Element,MAX_ELEMENTS>,
 }

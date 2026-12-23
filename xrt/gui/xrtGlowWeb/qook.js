@@ -1,6 +1,6 @@
 // Read the data subset of Qook XML. Never import _object paths, run Python,
 // or insert project markup into the viewer.
-import {maxElements} from './propagation.js';
+import {maxElements,maxGridIndex} from './propagation.js';
 import {spectrum} from './color.js';
 
 let tables;
@@ -177,9 +177,12 @@ function materialReader(specs,{materials,rows}) {
             extra.push(3,film.response,substrate.response,optical.cThickness,
                 optical.surfaceRoughness**2,optical.substRoughness**2,0,0);
         } else {
-            const element=items(p.elements).map(x=>x.replace(/['"]/g,'')).join('');
+            const elements=items(p.elements).map(x=>x.replace(/['"]/g,''));
+            const amounts=vector(p.quantities);
             const hkl=vector(p.hkl);
-            const data=materials.find(m=>m.element===element && m.table===p.table &&
+            const data=materials.find(m=>m.table===p.table &&
+                (m.elements ? m.elements.join()===elements.join() && m.quantities.join()===amounts.join() :
+                    elements.length===1 && elements[0]===m.element) &&
                 (m.hkl||[]).join()===hkl.join() && (!hkl.length || m.tK===number(p.tK,297.15)));
             if(!data) throw Error('No optical coefficients for '+key);
             if(hkl.length) {
@@ -189,7 +192,7 @@ function materialReader(specs,{materials,rows}) {
                 info={optical,response,braggEnergy};
             } else {
                 const rho=positive(number(p.rho),'density');
-                info={optical:{element,rho,table:p.table},response:(rows.length+extra.length)/4};
+                info={optical:{element:data.element,rho,table:p.table},response:(rows.length+extra.length)/4};
                 const start=4*data.response,count=rows[start+1];
                 extra.push(thickness?2:1,count,thickness,0);
                 for(let i=start+4;i<=start+4*count;i+=4)
@@ -199,7 +202,48 @@ function materialReader(specs,{materials,rows}) {
         cache.set(id,info);
         return info;
     }
-    return {resolve,bragg:(info,energy)=>braggAngle(rows,info,energy),extra};
+    // The browser material rows store (n - 1) E². Use the same linear
+    // interpolation as indexDelta() when sizing an automatic CRL.
+    function decrement(info,energy) {
+        const base=4*info.response-rows.length;
+        const end=base+4*extra[base+1];
+        if(energy<extra[base+4] || energy>extra[end]) throw Error('Lens energy outside material table');
+        let i=base+4;
+        while(i+4<end && extra[i+4]<energy) i+=4;
+        const t=(energy-extra[i])/(extra[i+4]-extra[i]);
+        return -(extra[i+1]+t*(extra[i+5]-extra[i+1]))/energy**2;
+    }
+    return {resolve,decrement,bragg:(info,energy)=>braggAngle(rows,info,energy),extra};
+}
+
+const lensTypes=['ParaboloidFlatLens','DoubleParaboloidLens',
+    'ParabolicCylinderFlatLens','DoubleParabolicCylinderLens'];
+
+function lensParameters(type,p,method,reader,info) {
+    if(!info.optical?.element || info.braggEnergy) throw Error('Expected a bulk lens material');
+    if(!['double_refract','multiple_refract'].includes(method) ||
+        (!missing(p.pitch) && Math.abs(angle(p.pitch)-Math.PI/2)>1e-7) ||
+        angle(p.yaw) || angle(p.extraPitch) || angle(p.extraYaw) || angle(p.extraRoll))
+        throw Error('Tilted or unsupported lens');
+    if(!missing(p.shape) && !['rect','round'].includes(p.shape)) throw Error('Unsupported lens aperture');
+    const double=type.startsWith('Double'),cylinder=type.includes('Cylinder');
+    const f=missing(p.focus)?[1]:vector(p.focus),n=missing(p.nCRL)?[1]:vector(p.nCRL);
+    if(!f.length || !n.length || f.length+n.length>3 || f[0]<=0 || n[0]<=0)
+        throw Error('Invalid lens prescription');
+    // raycing allows either focus or nCRL to be a (distance, energy) pair.
+    const design=([distance,energy])=>positive(distance,'focal distance')*
+        positive(reader.decrement(info,energy),'index decrement')*(double?1:.5);
+    let count=Math.max(1,Math.round(n.length===2?f[0]/design(n):n[0]));
+    const focus=positive(f.length===2?design(f)*count:f[0],'lens focus');
+    if(method==='double_refract') count=1;
+    if(count>64) throw Error('More than 64 lenslets in a stack');
+    const t=number(p.t,0);
+    if(t<0 || count>1 && missing(p.zmax)) throw Error('Invalid lens thickness or stack spacing');
+    const [l,r,b,u]=bounds(p);
+    const sag=((cylinder?0:Math.max(l*l,r*r))+Math.max(b*b,u*u))/(4*focus);
+    const zmax=positive(number(p.zmax,sag),'lens depth');
+    const spacing=t+(double?2:1)*zmax;
+    return {focus,t,zmax,count,spacing,length:(count-1)*spacing+t,double,cylinder};
 }
 
 // Use the same refraction correction for a live energy change and an XML setpoint.
@@ -214,12 +258,63 @@ export function braggAngle(rows,info,energy) {
     return theta-chi/Math.sin(2*theta);
 }
 
+// Missing sides stay null until GPU packing. Neither display limits nor
+// the histogram range should behave like additional blades.
 function opening(p) {
-    const blades=Object.fromEntries(Array.from((p.blades||'').matchAll(/['"](left|right|bottom|top)['"]\s*:\s*([^,}]+)/g),
-        ([,k,v])=>[k,number(v)]));
-    const a=missing(p.opening)?['left','right','bottom','top'].map(k=>blades[k]):vector(p.opening);
-    if(a.length!==4 || !a.every(Number.isFinite) || a[0]>=a[1] || a[2]>=a[3]) throw Error('Non-rectangular slit opening');
-    return a;
+    const order=['left','right','bottom','top'];
+    const sides=new Map();
+    function add(key,value) {
+        const name=key.trim().replace(/^['"]|['"]$/g,'');
+        if(!order.includes(name) || sides.has(name)) throw Error('Invalid slit blade '+name);
+        sides.set(name,missing(value)?null:number(value));
+    }
+    if(!missing(p.opening)) {
+        const values=items(p.opening);
+        const names=missing(p.kind)?order.slice(0,values.length):items(p.kind);
+        if(names.length!==values.length) throw Error('Slit blade and opening counts differ');
+        names.forEach((name,i)=>add(name,values[i]));
+    } else if(!missing(p.blades)) {
+        if(!/^\{.*\}$/s.test(p.blades)) throw Error('Invalid slit blades');
+        for(const item of items(p.blades.slice(1,-1))) {
+            const pair=item.split(':');
+            if(pair.length!==2) throw Error('Invalid slit blade');
+            add(pair[0],pair[1].trim());
+        }
+    } else if(p.blades===undefined) return [-10,10,-10,10];
+    const bounds=order.map(k=>sides.get(k)??null);
+    for(const i of [0,2]) {
+        if(bounds[i]!=null && bounds[i+1]!=null && bounds[i]>=bounds[i+1])
+            throw Error('Crossed slit blades');
+    }
+    return bounds;
+}
+
+function gridSpec(type,p) {
+    const grid={stop:type==='GridBeamStop'};
+    for(const axis of ['x','z']) {
+        const d='d'+axis,period='p'+axis,n='n'+axis;
+        grid[d]=positive(number(p[d],.5),'grid width');
+        grid[period]=positive(number(p[period],1),'grid pitch');
+        grid[n]=number(p[n],7);
+        if(grid[d]>grid[period]) throw Error('Grid cells overlap');
+        if(!Number.isInteger(grid[n]) || grid[n]<0 || grid[n]>maxGridIndex)
+            throw Error('Grid half-count must be an integer from 0 to '+maxGridIndex);
+    }
+    return grid;
+}
+
+function bentFlat(p,pitch) {
+    if(p.R==='None') return {}; // Infinite radius in raycing.
+    const y=limits(p.limPhysY);
+    if(!y) throw Error('BentFlatMirror needs physical Y limits');
+    const radii=missing(p.R)?[5e6]:vector(p.R);
+    if(!radii.length || radii.length>2) throw Error('Expected R or (p, q) for BentFlatMirror');
+    const [a,b]=radii;
+    const R=b===undefined?a:2*a*b/((a+b)*Math.sin(Math.abs(pitch)));
+    // raycing pins the parabola at limPhysY[0], even when the polished
+    // stripe is shorter than the blank.
+    if(!R || !Number.isFinite(R)) throw Error('Invalid meridional radius');
+    return {R,physical:[...(limits(p.limPhysX)||bounds(p).slice(0,2)),...y]};
 }
 
 // Preserve the existing linked width and pitch sliders on the simple
@@ -233,7 +328,7 @@ function toroid(nodes,src) {
     const p=mirror.p;
     const [left,right,bottom,top]=slit?opening(slit.p):[0,0,0,0];
     const [x0,x1,y0,y1]=bounds(p);
-    if(left!==-right || bottom!==-top || x0!==-x1 || y0!==-y1 ||
+    if([left,right,bottom,top].includes(null) || left!==-right || bottom!==-top || x0!==-x1 || y0!==-y1 ||
         (slit && (src.profiles.some(d=>d!=='normal') || !src.widths[0] || !src.widths[2]))) return;
     const roll=angle(p.roll);
     if(Math.abs(Math.sin(roll))>1e-6) return;
@@ -264,13 +359,26 @@ function traceable(project,data) {
     const steps=[{kind:'source',center:first.center,name:first.type==='Wiggler'?'Wiggler':first.name}];
     const energy=missing(alignE)||auto(alignE)?(src.energies[0]+(src.distE==='flat'?src.energies[1]:src.energies[0]))/2:number(alignE);
     let beam=first.output;
-    for(const {type,name,center,autoZ,p,input,output} of nodes.slice(1)) {
+    for(const {type,name,center,autoZ,p,input,output,method} of nodes.slice(1)) {
         if(input && input!==beam) throw Error('Multiple beam paths');
         if(output) beam=output;
         const step={name,center,autoZ,inputs:[steps.length-1]};
         const roll=angle(p.positionRoll)+angle(p.roll);
+        if(lensTypes.includes(type)) {
+            const info=reader.resolve(p.material);
+            const lens=lensParameters(type,p,method,reader,info);
+            const c=Math.cos(roll),s=Math.sin(roll);
+            const axes=[[c,0,-s],[s,0,c],[0,-1,0]];
+            const face={kind:'lens',bounds:bounds(p),round:p.shape==='round',axes,lens};
+            steps.push({...step,...face,...info,name:name+' in'});
+            steps.push({...face,exit:true,inputs:[steps.length-1],name:name+' out',
+                center:[center[0],center[1]+lens.length,center[2]]});
+            continue;
+        }
         if(Math.abs(Math.sin(roll))>1e-6 || angle(p.yaw)) throw Error('Off-plane element rotations');
-        if(type==='RectangularAperture') {
+        if(type==='GridAperture' || type==='GridBeamStop') {
+            Object.assign(step,{kind:'slit',grid:gridSpec(type,p)});
+        } else if(type==='RectangularAperture') {
             Object.assign(step,{kind:'slit',bounds:opening(p),
                 aperture:{style:p.renderStyle||'mask',...renderOptions(p)}});
         } else if(type==='Plate') {
@@ -280,20 +388,26 @@ function traceable(project,data) {
         } else if(type==='Screen') {
             step.kind='screen';
         } else if(type==='DCM') {
+            if([p.cryst1roll,p.cryst2roll,p.cryst2pitch,p.cryst2finePitch].some(v=>angle(v)))
+                throw Error('Nonparallel DCM crystals');
             const info=reader.resolve(p.material);
             const e=/eV$/i.test(p.bragg)?number(p.bragg.slice(0,-2)):energy;
-            const bragg=auto(p.bragg)||/eV$/i.test(p.bragg)?reader.bragg(info,e):angle(p.bragg);
+            const absolute=!auto(p.bragg) && !/eV$/i.test(p.bragg);
+            const bragg=absolute?angle(p.bragg):reader.bragg(info,e);
+            if(!bragg) throw Error('Zero DCM angle');
             steps.push({...step,...info,name:'DCM 1',kind:'mirror',crystal:true,bragg,energy:e,
+                absolute,mountPitch:angle(p.pitch),
                 thickness:8,bounds:bounds(p)});
             Object.assign(step,{kind:'mirror',crystal:true,name:'DCM 2',autoZ:false,inputs:[steps.length-1],
                 bounds:bounds(p,'2'),thickness:8,gap:number(p.cryst2perpTransl),along:number(p.cryst2longTransl,0)},
-                reader.resolve(p.material2||p.material));
-        } else if(['OE','ToroidMirror'].includes(type)) {
+                reader.resolve(missing(p.material2)?p.material:p.material2));
+        } else if(['OE','ToroidMirror','BentFlatMirror'].includes(type)) {
             if(!missing(p.order) && p.order!=='1') throw Error('Grating orders');
             const info=reader.resolve(p.material);
             const pitch=auto(p.pitch)?reader.bragg(info,energy):angle(p.pitch);
             Object.assign(step,info,{kind:'mirror',bounds:bounds(p),pitch,flip:Math.cos(roll)<0?-1:1,
-                crystal:!!info.braggEnergy,thickness:type==='ToroidMirror'?20:6});
+                crystal:!!info.braggEnergy,thickness:type==='OE'?6:20});
+            if(type==='BentFlatMirror') Object.assign(step,bentFlat(p,pitch));
             if(type==='ToroidMirror') {
                 step.r=positive(number(p.r),'sagittal radius');
                 step.R=positive(number(p.R),'meridional radius');
@@ -303,14 +417,22 @@ function traceable(project,data) {
         } else throw Error(type);
         steps.push(step);
     }
-    if(steps.some(s=>s.kind==='mirror' && s.center[1]<=first.center[1])) throw Error('Non-forward beamline');
+    if(steps.some(s=>(s.kind==='mirror'||s.lens) && s.center[1]<=first.center[1])) throw Error('Non-forward beamline');
+    for(const [i,s] of steps.entries()) {
+        if(!s.lens || s.exit) continue;
+        const next=steps[i+2];
+        const end=s.center[1]+s.lens.length+(s.lens.double?s.lens.zmax:0);
+        if(next && end>next.center[1]-(next.lens?.zmax||0)) throw Error('Lens extends into the next element');
+    }
     const simple=toroid(nodes,src);
     if(simple) return simple;
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
-    if(!steps.some(s=>s.kind==='mirror')) throw Error('No supported reflecting surface');
+    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some((s,k)=>k && s.center[1]<=steps[k-1].center[1]))
+        throw Error('Expected forward aperture and screen positions');
     const coefficients=new Float32Array(reader.extra);
     if(!coefficients.every(Number.isFinite)) throw Error('Invalid material coefficients');
-    return {...src,steps,coefficients,hasJJ:/^JJ\s*slits$/i.test(steps.at(-2).name),
+    const lastOptic=steps.at(-2);
+    return {...src,steps,coefficients,hasJJ:!!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
         singleCrystal:steps.length===3 && steps[1].crystal};
 }
 
@@ -355,10 +477,14 @@ function layout({nodes,alignE,materials},data) {
             placement.bounds=bounds(p);
         } else if(type.includes('Aperture') || type.includes('BeamStop')) {
             placement.kind='slit';
-            try {placement.bounds=opening(p);}
-            catch {placement.bounds=[-2,2,-2,2];}
-            if(type.startsWith('Grid')) placement.grid={stop:type==='GridBeamStop',
-                dx:rad(p.dx),dz:rad(p.dz),px:rad(p.px),pz:rad(p.pz),nx:rad(p.nx),nz:rad(p.nz)};
+            try {
+                if(type==='GridAperture'||type==='GridBeamStop') placement.grid=gridSpec(type,p);
+                else if(type==='RectangularAperture') {
+                    placement.bounds=opening(p);
+                    placement.aperture={style:p.renderStyle||'mask',...renderOptions(p)};
+                }
+            } catch { /* Keep a schematic marker for unsupported apertures. */ }
+            placement.bounds??=[-2,2,-2,2];
         } else if(!type.includes('Screen')) {
             const flip=Math.cos(rad(p.positionRoll)+rad(p.roll))<0?-1:1;
             let pitch=rad(type==='DCM'?p.bragg:p.pitch);
@@ -373,6 +499,9 @@ function layout({nodes,alignE,materials},data) {
                 axes:[[flip,0,0],[0,c,flip*s],[0,-s,flip*c]]});
             if(type==='ToroidMirror' && rad(p.r)>Math.max(-box[0],box[1]) && rad(p.R)>0)
                 Object.assign(placement,{r:rad(p.r),R:rad(p.R)});
+            if(type==='BentFlatMirror') {
+                try {Object.assign(placement,bentFlat(p,pitch));} catch { /* Flat schematic. */ }
+            }
             if(type!=='DCM') slope=2*pitch*flip-incoming;
         }
         objects.push(placement);

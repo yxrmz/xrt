@@ -70,12 +70,17 @@ export function domain(p,maps,axis,line) {
         const half=line.widths[k]*1000*(line.profiles[k]==='flat' ? .5 : 3)||1;
         return [center-half,center+half];
     }
-    if(axis==='sx'||axis==='sz') {
-        const i=4*line.screen+Number(axis==='sz');
+    const ref=line.nodes[line.reference];
+    const screen=axis==='sx'||axis==='sz';
+    if(screen || ref.kind==='slit' || ref.kind==='source') {
+        const i=4*(screen?line.screen:line.reference)+Number(axis==='sz'||axis==='my');
         const mid=maps[4*maxMaps+i];
         return [mid-maps[i],mid+maps[i]];
     }
-    const half=Math.max(...line.nodes.map((e,i)=>e.kind==='mirror'?
-        maps[4*i+Number(axis==='mx')]+Math.abs(maps[4*maxMaps+4*i+Number(axis==='mx')]):0));
+    const half=Math.max(...line.nodes.map((e,i)=>{
+        if(e.kind!=='mirror' && !e.exit) return 0;
+        const j=4*i+Number(e.exit?axis==='my':axis==='mx');
+        return maps[j]+Math.abs(maps[4*maxMaps+j]);
+    }));
     return [-half,half];
 }
