@@ -188,6 +188,10 @@ async function grating(catalog, cfg, energies) {
         throw new RangeError('Blaze and antiblaze must each be greater than 0° and less than 90°.');
     if (!blazed && !(aspect > 0 && aspect <= 1))
         throw new RangeError('Land / period must be greater than 0 and at most 1.');
+    const rcwa = blazed && cfg.rcwa;
+    if (rcwa && (![8,12,16,25].includes(rcwa.orders) || Math.abs(order)>rcwa.orders ||
+            ![48,96,192].includes(rcwa.slices)))
+        throw new RangeError('Choose an RCWA width covering the order and 48, 96 or 192 slices.');
     let geometry, table;
     const symmetric = cfg.blazeTruncation;
     if (blazed && symmetric != null && (![12,16,25].includes(symmetric) || Math.abs(order)>symmetric))
@@ -196,12 +200,16 @@ async function grating(catalog, cfg, energies) {
         symmetric == null && sizes.angles.includes(blaze) &&
             (sizes.backs.includes(antiblaze) || antiblaze === 90-blaze) :
         sizes.aspects.includes(aspect);
-    const projected = cfg.predict && !stacked;
-    const select = cfg.predict ? (stacked ? stackSelector(cfg) : reducedSelector(cfg)) :
-        cfg.adaptive && !blazed ? (column,angle) => scanBasis(cfg,column,angle) : null;
-    const build = select && await import('./gratingGeometry.js');
+    const projected = cfg.predict && !stacked && !rcwa;
+    let select;
+    if (!rcwa && cfg.predict) select = stacked ? stackSelector(cfg) : reducedSelector(cfg);
+    else if (cfg.adaptive && !blazed) select = (column,angle) => scanBasis(cfg,column,angle);
+    const build = (select || rcwa) && await import('./gratingGeometry.js');
     // Build predicted projections on first use. Other modes can use presets.
-    if (!projected && preset) {
+    if (rcwa) {
+        geometry = build.blazeRCWA(cfg);
+        table = geometry.table;
+    } else if (!projected && preset) {
         const shape = blazed ? `${blaze}-${antiblaze}` : aspect;
         geometry = await (await readAsset(`data/${optic}-${shape}.json`)).json();
         table = Float32Array.from(geometry.table);
@@ -242,20 +250,23 @@ async function grating(catalog, cfg, energies) {
         }
         const shape = blazed && limit ? tables.get(limit) : geometry;
         const activeTable = !limit ? table : blazed ? shape.table : tables.get(limit);
-        const {pack, ...job} = limit && !projected ?
-            stack(count, cfg, {stack:limit}, shape, activeTable) :
+        const width = rcwa ? rcwa.orders : !projected && limit;
+        const {pack, ...job} = width ?
+            stack(count, cfg, {stack:width}, shape, activeTable) :
             solver(count, cfg, profile, shape, activeTable);
         function write(j, {k, chi, step}, angle) {
             const z = Math.sin(angle*pi/180), t = Math.cos(angle*pi/180);
             const shift = order*step;
             const beta = Math.sqrt(Math.max(0, z*z - shift*(2*t + shift)));
-            // Positive orders use the mirrored reduced basis. Evanescent
-            // exits have zero flux and never divide by beta at the cutoff.
-            const signed = !stacked && (projected || !limit) && order > 0 ? -step : step;
+            // Only the reduced and C-method kernels mirror positive orders.
+            // The slab kernel reads the signed column in the original frame.
+            const signed = !stacked && !width && order > 0 ? -step : step;
             pack(j, z, t, signed, k, chi, beta);
             if (!beta || (aspect === 1 && order !== 0)) return [0, 0];
             let phase = pi*aspect*order;
-            if (blazed) phase = pi*(shape.height*(z+beta) - shape.a*shift)/step;
+            // The top RCWA slice is centred half a step from the crest.
+            if (rcwa) phase = pi*order*shape.shift;
+            else if (blazed) phase = pi*(shape.height*(z+beta) - shape.a*shift)/step;
             if (transmit) phase -= k*z*(geometry.height+geometry.relief+10*cfg.base);
             else if (stacked) phase -= k*geometry.height*(z+beta);
             return scale([Math.cos(phase), Math.sin(phase)], Math.sqrt(beta/z));
@@ -399,9 +410,11 @@ function stack(count, cfg, {stack:center}, {plan}, table) {
         }
     }
     const s = center+cfg.order;
+    const blocks = cfg.rcwa ? 1 : transmit ? 5 : 4;
     return {pack, kernel:'grating_multilayer', inputs:[params, waves, boundary, table, media, plan],
-            scratch:8*((transmit ? 5 : 4)*n*n+(workspace === 1 ? local : 0))*count,
+            ...(cfg.rcwa && {shared:table}),
+            scratch:8*(blocks*n*n+(workspace === 1 ? local : 0))*count,
             constants:{...matrix(n), center, transmit,
-                track_exit:transmit, workspace, spill:true},
+                ...(cfg.rcwa && {rcwa:true}), track_exit:transmit, workspace, spill:true},
             layout:{stride:2*n+1, s, p:n+s, flag:2*n, grating:true, transmit}};
 }

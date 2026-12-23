@@ -176,15 +176,30 @@
             <option value="fixed">Reduced 8+4+4</option>
           </select>
         </label>
-        <label id="blazeBasisLabel" hidden>Scan basis
+        <label id="blazeBasisLabel" hidden>Scan solver
           <select id="blazeBasis">
-            <option value="predict" selected>Bethe predictor</option>
-            <option value="">Reduced 8+4+4</option>
-            <option value="12">Symmetric ±12</option>
-            <option value="16">Symmetric ±16</option>
-            <option value="25">Symmetric ±25</option>
+            <option value="rcwa" selected>RCWA</option>
+            <optgroup label="C-method">
+              <option value="predict">Bethe predictor</option>
+              <option value="">Reduced 8+4+4</option>
+              <option value="12">Symmetric ±12</option>
+              <option value="16">Symmetric ±16</option>
+              <option value="25">Symmetric ±25</option>
+            </optgroup>
           </select>
         </label>
+        <div class="row" id="rcwaSettings" hidden>
+          <label>Fourier orders ±
+            <select id="rcwaOrders">
+              <option selected>8</option><option>12</option><option>16</option><option>25</option>
+            </select>
+          </label>
+          <label>Depth slices
+            <select id="rcwaSlices">
+              <option>48</option><option selected>96</option><option>192</option>
+            </select>
+          </label>
+        </div>
         <p id="profile"></p>
       </div>
       <div class="layer-grid" id="layerHeader">

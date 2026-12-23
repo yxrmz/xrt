@@ -51,7 +51,8 @@ async function calculate({id, config, view, detail, restore}) {
     let plan;
     if (['laminar','blazed','mlGrating','zonePlate'].includes(config.optic)) {
         let key = config.optic;
-        if (key === 'blazed' && config.blazeTruncation) key += config.blazeTruncation;
+        if (key === 'blazed' && config.rcwa) key = 'rcwa'+config.rcwa.orders;
+        else if (key === 'blazed' && config.blazeTruncation) key += config.blazeTruncation;
         if (key === 'mlGrating' && config.geometry === 'transmitted') key = 'mlTransmission';
         if (key === 'zonePlate' && (config.full || y || config.axis === 'angle' ||
             (config.axis === 'energy' && !config.whole && config.fixed !== 90))) key = 'zoneTilt';
@@ -73,8 +74,15 @@ async function calculate({id, config, view, detail, restore}) {
     let fields = accelerated ? null : new Float64Array(4 * count);
     const pairs = config.optic === 'multilayer' ? config.pairs : 1;
     // At 1024² cells the resident result binding is 24 MiB.
-    const size = plan ? plan.size : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
+    let size = plan ? plan.size : accelerated ? Math.min(16384, 256 * Math.floor(2000000 / pairs / 256))
                              : Math.min(8192, Math.floor(50000 / pairs));
+    // Bound long cubic solves so that a refinement can be cancelled between
+    // dispatches. A full ±25 batch can run for seconds on integrated GPUs.
+    if (config.rcwa) {
+        const {orders,slices} = config.rcwa;
+        const cost = (orders/12)**3 * slices/96;
+        size = Math.max(1, Math.floor(size/Math.max(1,cost)));
+    }
     let lastUpdate = started;
     for (let first = 0; first < count;) {
         if (id!==latest) return;

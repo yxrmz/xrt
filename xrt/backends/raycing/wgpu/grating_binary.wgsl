@@ -10,6 +10,8 @@ struct Wave {
 var<private> r: Ray;
 var<private> face: u32;
 var<private> dest: u32;
+// One centred mask for a binary grating, one per slice for a blaze.
+var<private> mask_offset: u32;
 
 fn beta(i: u32) -> vec2f {
     let value = waves[ray*n+i].beta2;
@@ -20,7 +22,7 @@ fn beta(i: u32) -> vec2f {
 // Form the TM differences from the eigenvalues without subtracting ones.
 fn operators(tm: bool, forward: bool, land: vec2f, groove: vec2f) {
     let delta = land-groove;
-    let even = nn;
+    let even = mask_offset+nn;
     let odd = select(even, even+n+nn, center == 0);
     if (tm) {
         for (var i = lane; i < n; i += workgroup_size_x) {
@@ -48,7 +50,7 @@ fn operators(tm: bool, forward: bool, land: vec2f, groove: vec2f) {
             value += wave.x*waves[ray*n+j].x*s;
             put(u+p, v+select(identity(p), zero, forward));
         } else {
-            value += table[p]*delta + select(zero, groove, i == j);
+            value += table[mask_offset+p]*delta + select(zero, groove, i == j);
             put(u+p, select(identity(p), zero, forward));
         }
         put(h+p, value);

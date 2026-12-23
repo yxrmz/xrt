@@ -173,6 +173,12 @@ export function zoneBasis(n, aspect, count) {
     return {modes,center:count === 0 ? 0 : (modes.length-1)/2,table:Float32Array.from(table)};
 }
 
+function binaryMask(n, aspect) {
+    const land = fourierMask(n,aspect);
+    const {values,vectors} = eigen(land);
+    return [...land.flat(), ...values, ...vectors.flat()];
+}
+
 export function landTable(sizes, optic, aspect) {
     const stacked = optic === 'mlGrating';
     // The adaptive scan reuses several widths at the same land fraction.
@@ -180,13 +186,43 @@ export function landTable(sizes, optic, aspect) {
     const key = stacked ? optic+sizes.stack : optic+sizes.physical;
     const previous = cache.get(key);
     if (previous?.aspect === aspect && (stacked || previous.sizes === sizes)) return previous.table;
-    const land = fourierMask(2*(stacked ? sizes.stack : sizes.truncation)+1,aspect);
-    const modes = eigen(land);
-    const table = Float32Array.from(stacked ?
-        [...land.flat(), ...modes.values, ...modes.vectors.flat()] :
-        reducedTable(land,modes,sizes));
+    let table;
+    if (stacked) table = Float32Array.from(binaryMask(2*sizes.stack+1,aspect));
+    else {
+        const land = fourierMask(2*sizes.truncation+1,aspect);
+        table = Float32Array.from(reducedTable(land,eigen(land),sizes));
+    }
     cache.set(key,{sizes,aspect,table});
     return table;
+}
+
+// Midpoint slices, bottom to top. At fractional depth u from the crest
+// the land has width u and centre (valley - 1/2) u in units of the pitch.
+// The masks depend only on resolution. All rays share their eigensystems.
+export function blazeRCWA({blaze, antiblaze, density, rcwa:{orders,slices}}) {
+    const n = 2*orders+1, prefix = 2*(2*n-1), stride = 2*n*n+n;
+    const cot = 1/Math.tan(blaze*Math.PI/180), back = 1/Math.tan(antiblaze*Math.PI/180);
+    const height = 1e7/density/(cot+back); // Å
+    const shift = (.5-back/(cot+back))/slices;
+    let geometry = cache.get('rcwa');
+    if (geometry?.orders !== orders || geometry.slices !== slices) {
+        const table = new Float32Array(prefix+slices*stride);
+        for (let j = 0; j < slices; ++j)
+            table.set(binaryMask(n,1-(j+.5)/slices),prefix+j*stride);
+        geometry = {orders,slices,table};
+        cache.set('rcwa',geometry);
+    }
+    const table = geometry.table.slice();
+    for (let q = 1-n; q < n; ++q) {
+        const phase = 2*Math.PI*q*shift;
+        table.set([Math.cos(phase),Math.sin(phase)],2*(n-1+q));
+    }
+    const plan = new Uint32Array(4*slices), widths = new Float32Array(plan.buffer);
+    for (let j = 0; j < slices; ++j) {
+        widths[4*j] = height/slices;
+        plan.set([1,0,1],4*j+1); // substrate and vacuum
+    }
+    return {table,plan,shift};
 }
 
 function reducedBlaze(sizes, a) {

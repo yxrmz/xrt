@@ -339,8 +339,8 @@ order has zero efficiency. Thickness and groove depth are in nm.
   greater than zero and at most one. At one the surface is continuous and
   only order zero propagates. The worker loads precomputed Fourier tables for
   common fractions and computes other tables locally in FP64.
-- **Scan basis** defaults to **Bethe predictor** for laminar, blazed and
-  multilayer gratings. It chooses a basis independently for each ray
+- **Scan basis** defaults to **Bethe predictor** for laminar and multilayer
+  gratings. It chooses a basis independently for each ray
   before batching. The status shows the widths used in curves and maps.
   Real-space field maps keep their own **Orders ±** setting.
 - For laminar and blazed gratings the predictor starts from the 8+4+4
@@ -364,13 +364,22 @@ order has zero efficiency. Thickness and groove depth are in nm.
 - Blazed gratings use a bare semi-infinite substrate.
   **Blaze angle** and **Antiblaze** accept
   decimal degrees strictly between 0° and 90°. Optionally link antiblaze
-  to 90° minus blaze. The worker computes custom geometry in FP64. The
-  FP32 solver can lose accuracy when either facet angle exceeds 6°.
-- For blazed gratings, **Scan basis** also offers symmetric Fourier orders
-  ±12, ±16 and ±25. These retain both signs of every order through the
-  chosen limit. Try them when the reduced basis leaves gaps. Check how
-  much the curve changes as you increase the limit, especially around
-  minima. A complete curve can still have truncation error.
+  to 90° minus blaze. **Scan solver** defaults to **RCWA** (rigorous
+  coupled-wave analysis) for both curves and energy–angle maps. It starts
+  with 17 Fourier orders (−8 through +8) and 96 horizontal slices. **Order**
+  selects the outgoing beam. Increase **Fourier orders ±** and **Depth
+  slices** separately to check convergence. The real-space map has its own
+  resolution controls.
+- Each RCWA slice samples the triangular profile at its midpoint. The worker
+  prepares the width-dependent Fourier masks once per resolution in FP64.
+  The WebGPU multilayer solver propagates each slice with the Padé slab
+  solver and shifts the accumulated reflection into the next slice's frame.
+  The final phase refers to the groove crest. Both polarizations use the
+  same geometry.
+- The **C-method** group offers the Bethe predictor, fixed 8+4+4 and
+  symmetric ±12, ±16 and ±25 bases. These can be faster for shallow
+  profiles. Check steep facets against RCWA. A nearly vertical antiblaze
+  can give a smooth but inaccurate C-method curve even in a wide basis.
 - Multilayer gratings use sharp interfaces.
   **Etched** leaves bilayers only on the lands of a flat substrate.
   **Coated** deposits the same bilayers on the lands and in the grooves,
@@ -382,13 +391,14 @@ order has zero efficiency. Thickness and groove depth are in nm.
   zero thickness in transmission. A finite base in nm works for either
   output beam. Reflection also accepts `inf`.
 - The browser retains the WGSL convergence checks, including the conditional
-  second Newton pass for blazed gratings. There is no desktop FP64 or RK45
+  second Newton pass for the C-method. There is no desktop FP64 or RK45
   retry in the browser. Failed samples leave gaps in curves, appear magenta
   on maps and have `NaN` amplitudes and intensities in CSV.
 
 Each grating kernel uses 64 lanes per ray. On a Galaxy Tab S7 FE, larger
 workgroups compiled but returned incorrect fields. The first use of each
-solver checks two propagating rays against stored NumPy FP64 amplitudes.
+solver checks two propagating rays against stored FP64 amplitudes. The
+RCWA checks use the field solver at the same width and 96 slices.
 If the check fails, the worker tries a more compact layout where available
 and caches the first configuration that passes. Symmetric ±16 and ±25
 already store both matrix iterates in storage buffers.
