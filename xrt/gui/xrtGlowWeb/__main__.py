@@ -47,7 +47,11 @@ def build(target):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
         paths.append(relative.as_posix())
-    catalog = dict(name=templates.name, templates=paths)
+    # The browser probe checks these hints against readQook on every template.
+    # Keep the path list usable by clients that don't consume status metadata.
+    hints = json.loads((SOURCE / 'compatibility.json').read_text(encoding='utf-8'))
+    catalog = dict(name=templates.name, templates=paths,
+                   compatibility={p: hints[p] for p in paths if p in hints})
     (target / 'templates' / 'catalog.json').write_text(json.dumps(catalog, indent=2), encoding='utf-8')
     bessel_table(target / 'bessel.bin')
     from .optical_data import export_optics

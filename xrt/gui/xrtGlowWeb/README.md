@@ -143,6 +143,23 @@ the configured catalog. The browser remembers a manually loaded library.
 The scene selector includes the four bundled kinematic assemblies as a
 separate group. Only the selected XML is downloaded.
 
+The dot beside each template describes the viewer's support for it.
+
+| Dot | Meaning |
+| --- | --- |
+| Green | Ray tracing available. Mounted examples have fixed stages. |
+| Amber | Ray tracing with figure errors omitted. |
+| Blue | Schematic layout only. |
+| Gray | Unchecked. Open the file to determine compatibility. |
+| Red | The file could not be loaded. The previous scene stays active. |
+
+An optional `compatibility` object in a catalog maps relative XML paths to
+`trace`, `idealized` or `layout`. For example, use
+`"compatibility": {"BioXAS/Main.xml": "trace"}` alongside `templates`.
+The viewer replaces the hint with the XML reader's result when opened.
+The bundled catalog takes its hints from [compatibility.json](compatibility.json).
+The browser tests compare each entry with the reader.
+
 * A direct XML URL opens one project. Public GitHub file links work too.
 * A public GitHub repository or folder link such as
   [the example folder](https://github.com/yxrmz/xrt/tree/GlowWebGPU/examples/withRaycing/_QookBeamlines)
