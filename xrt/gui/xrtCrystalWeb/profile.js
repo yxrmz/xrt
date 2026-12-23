@@ -6,9 +6,14 @@ export function profileData(m,row) {
     const center=m.center+m.drift*t;
     const impulse=m.laue && m.sigma===0;
     const lo=impulse ? v0*t : left, hi=impulse ? vh*t : right;
+    // The two-phase shader stores each half from its edge to the centre
+    // with a quadratic spacing. Mirror the coordinate used by view.wgsl.
+    const half=row.length/2, span=(hi-lo)/2;
     const at=x=>{
         if(x<lo || x>hi)return 0;
-        const f=(x-center)/dx+row.length/2;
+        const edge=Math.min(x-lo,hi-x);
+        const jEdge=m.fan ? (half-1)*Math.sqrt(edge/span) : 0;
+        const f=m.fan ? (x<center?jEdge:row.length-1-jEdge) : (x-center)/dx+half;
         if(f<0 || f>row.length-1)return 0;
         const j=Math.min(row.length-2,Math.floor(f));
         return row[j]+(row[j+1]-row[j])*(f-j);
@@ -17,7 +22,8 @@ export function profileData(m,row) {
     if(lo>left)points.push([left,0],[lo,0]);
     points.push([lo,at(lo)]);
     for(let i=0;i<row.length;i++) {
-        const x=center+(i-row.length/2)*dx;
+        const r=Math.min(i,row.length-1-i)/(half-1);
+        const x=m.fan ? (i<half ? lo+span*r*r : hi-span*r*r) : center+(i-half)*dx;
         if(x>lo && x<hi)points.push([x,row[i]]);
     }
     points.push([hi,at(hi)]);

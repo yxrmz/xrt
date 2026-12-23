@@ -68,18 +68,35 @@ export async function prepare(catalog, cfg) {
     const halfSweep = gradient*t/2;
     const undersampled = sigma ? Math.PI**2*real/dx**2 < 8 :
         Math.abs(halfSweep)+2*coupling > bandwidth;
+    // For a point excitation a single normalized kernel covers the whole
+    // diffracted Laue section. Use it where the FFT misses the strain sweep.
+    // Outside the tested two-envelope range retain the FFT and its warning.
+    const sweep = Math.abs(gradient)*t*t/4;
+    let fan = null;
+    if (laue && !sigma && !cfg.forward && undersampled && sweep>0 && sweep<=catalog.fanLimit) {
+        const factor = coeff*coeff/Math.abs(gradient);
+        const re = factor*(B[0]*H[0]-B[1]*H[1]);
+        // Reversing the gradient and conjugating BH conjugates the kernel.
+        const im = -Math.sign(gradient)*factor*(B[0]*H[1]+B[1]*H[0]);
+        if (re<0 && Math.hypot(re,im)<=4 && Math.abs(im)<.1) {
+            const scale = (coeff*Math.hypot(...H)/(vh-v0))**2;
+            fan = {coefficients:catalog.coefficients, coupling:[re,im], sweep, scale,
+                attenuation:t*(d0[1]-2*g0[1]), imbalance:t*d0[1]};
+        }
+    }
     const detuning = sigma ? d0[0] : (!laue && undersampled ? 0 : halfSweep);
     const dz = t/STEPS;
     const substeps = Math.max(1, Math.ceil(dz*Math.max(
         Math.sqrt(70*Math.abs(gradient)), Math.sqrt(Math.hypot(...B)*Math.hypot(...H))/1.5,
         Math.abs(d0[1])/8)));
-    if (substeps > 192) throw Error('This bend needs too many depth steps. Reduce curvature, thickness or asymmetry.');
+    if (!fan && substeps > 192) throw Error('This bend needs too many depth steps. Reduce curvature, thickness or asymmetry.');
     const params = new Float32Array([
         detuning, d0[1], ...g0, ...B.map(v=>v*coeff), ...H.map(v=>v*coeff),
         gradient, v0, vh, dz, real, imag, center, dx,
-        laue ? 1 : 0, substeps, sigma === 0 ? 1 : 0, cfg.forward ? 1 : 0,
+        laue ? 1 : 0, substeps, fan ? 2 : sigma === 0 ? 1 : 0, cfg.forward ? 1 : 0,
         left, right, t, drift
     ]);
     return {...cfg, crystal:name, cut, extinct, params, left, right, width, dx, center, strain, phi, theta, thetaB, v0, vh,
-        along, incidence, meridian, sagittal, drift, chirp, offset, gradient, undersampled};
+        along, incidence, meridian, sagittal, drift, chirp, offset, gradient, fan,
+        undersampled:undersampled && !fan};
 }

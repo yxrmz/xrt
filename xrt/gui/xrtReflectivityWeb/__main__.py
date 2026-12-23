@@ -16,6 +16,7 @@ from xrt.backends.raycing.physconsts import AVOGADRO, CH, CHBAR, PI2, R0
 from xrt.backends.raycing.pyTTE_x.crystal_vectors import crystal_vectors
 from xrt.backends.raycing.pyTTE_x.elastic_tensors import CRYSTALS, elastic_matrices
 from xrt.gui.commons.opticalmaterials import CATALOGUE, medium
+from xrt.gui.xrtCrystalWeb import fan
 from xrt.version import __version__
 
 SOURCE = Path(__file__).resolve().parent
@@ -158,8 +159,10 @@ def build(target, revision=None, measurement_id=None):
     # The crystal workspace shares the calculator's catalog and ES modules.
     viewer = SOURCE.parent / 'xrtCrystalWeb'
     for name in ('viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
-                 'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl'):
+                 'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl',
+                 'fan.wgsl'):
         shutil.copyfile(viewer / name, target / name)
+    write_json(data / 'fan.json', fan.projection())
     shutil.copyfile(viewer / 'style.css', target / 'volume.css')
     for shader in ('fresnel', 'planar', 'multilayer', 'pytte_reduced', 'grating_reduced',
                    'grating_blazed', 'grating_slab', 'grating_binary', 'grating_multilayer',
@@ -177,7 +180,8 @@ def build(target, revision=None, measurement_id=None):
 
     presets, groups = material_catalog()
     write_json(data / 'catalog.json', dict(
-        crystals=crystal_catalog(), coefficients=pytte_reduced._packed_coefficients(np.float32).tolist(),
+        crystals=crystal_catalog(), fanLimit=fan.LIMIT,
+        coefficients=pytte_reduced._packed_coefficients(np.float32).tolist(),
         gratings=grating_tables(data),
         materials=presets, materialGroups=groups, ch=CH, chbar=CHBAR,
         factor=1e-24 * AVOGADRO * R0 / PI2))

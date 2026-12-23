@@ -179,8 +179,9 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 $('shift').textContent=m.offset.toFixed(1)+' µrad';
                 $('peak').textContent='Map peak '+peak.toPrecision(4)+(m.sigma?' × incident':' µm⁻²');
                 $('peak').title=m.sigma?'Unit peak incident intensity. Colors are relative to the map maximum.':
-                    'Unit-area impulse sampled on the Fourier grid. Colors are relative to the map maximum.';
-                $('grid').textContent=(m.sigma?'Gaussian':'Point source')+' · '+N+' × '+(STEPS+1);
+                    'Unit-area impulse. Colors are relative to the map maximum.';
+                $('grid').textContent=(m.sigma?'Gaussian':m.fan?'Point source · 64 probes':'Point source')+
+                    ' · '+N+' × '+(STEPS+1);
                 ticks('xaxis',m.along*m.left,m.along*m.right);
                 ticks('zaxis',0,m.thickness,true);
                 exitProfile(m,exit,$);

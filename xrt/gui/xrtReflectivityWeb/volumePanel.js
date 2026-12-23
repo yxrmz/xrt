@@ -347,7 +347,7 @@ function editScan($,state,change,shapeValues) {
         parameter('position','fixed',fixedAngle ? axes.grazing :
             cfg.axis==='energyOffset' ? 'Reference (eV)' : axes.energy,range[0],range[1],cfg.fixed);
     }
-    parameter('cut','thickness','Thickness (µm)',5,2000,cfg.thickness*1000,v=>v/1000);
+    parameter('cut','thickness','Thickness (µm)',5,5000,cfg.thickness*1000,v=>v/1000);
     if(cfg.rotation!=null)parameter('cut','rotation','In-plane (°)',0,360,cfg.rotation);
     return ()=>{
         const values=shapeValues();

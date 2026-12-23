@@ -38,7 +38,7 @@ async function test(browser) {
     assert.match(await page.locator('#faceLabel').innerText(),/ΔY/);
     await page.mouse.move(5,5);
     assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
-    for(const [id,max] of [['energy',50000],['thickness',2000],['rock',1000]])
+    for(const [id,max] of [['energy',50000],['thickness',5000],['rock',1000]])
         assert.equal(Number(await page.locator('#'+id).getAttribute('max')),max);
     await page.locator('#sizeX').fill('400');
     await page.locator('#sizeY').fill('600');
@@ -128,6 +128,12 @@ async function test(browser) {
         const view={az:.59,el:.36,zoom:1,bend:true,perspective:true};
         const initial={laue:true,sigma:0,forward:false,energy:10000,thickness:100,
             entry:30,entryX:12,km:.33,ks:-.5,rock:0,rotation:0,sizeX:60,sizeY:100};
+        const thick={...initial,energy:50000,thickness:5000,alpha:44,km:.1,ks:0,entry:0,entryX:0};
+        for (const change of [{forward:true},{sigma:3},{km:.2}]) {
+            const m=await prepare(catalog,{...thick,...change});
+            if (m.fan || (change.km && !m.undersampled))
+                throw Error('Unsupported point response must keep the FFT and resolution check');
+        }
         const dot=async cfg=>scene(document.querySelector('#volume'),await prepare(catalog,cfg),view).dot;
         const point=await dot({...initial,alpha:8});
         view.perspective=false;
@@ -201,6 +207,9 @@ async function test(browser) {
             [false,2,false,10,.2,8,1,12,10,false,800],
             [true,0,false,0,.33,-.5,8,2000,0,false,0,50000,1000],
             [true,0,false,0,.33,-.5,8,2000],
+            [true,0,false,0,.1,0,44,5000,0,false,0,50000,0],
+            [true,0,false,0,.1,0,44,5000,0,true,0,50000,471.1],
+            [true,0,false,0,-.1,0,44,5000,0,false,0,50000,0],
             [true,3,true,0,0,0,0,2000,0,false,0,50000,-1000],
             [false,0,false,0,.33,-.5,0,30,0,false,0,50000,1000],
             [true,2,false,28,.12,-.2,3,60,4,false,0,12000,7,'Ge','220'],
@@ -212,6 +221,8 @@ async function test(browser) {
             const cfg = {laue,sigma,forward,energy,thickness,rock,crystal,hkl,
                 pi,km,ks,entry,entryX,rotation,alpha};
             const model=await prepare(catalog,cfg);
+            if(thickness===5000 && !model.fan)
+                throw Error('Unexpected point-response solver at '+thickness+' µm');
             const {exit}=await solver.solve(model);
             const cmd=device.createCommandEncoder();
             cmd.copyBufferToBuffer(solver.image,0,copy,0,copy.size);
@@ -223,6 +234,15 @@ async function test(browser) {
                 samples.push(Array.from(raw.subarray(i*N,(i+1)*N)));
             const face=samples[laue||forward ? 16 : 0];
             const profile=profileData(model,exit);
+            if(model.fan) {
+                for (const i of [0,1,16,90,510,1023]) {
+                    const span=(model.vh-model.v0)*thickness/2;
+                    const offset=span*(i/1023)**2;
+                    if (Math.abs(profile.at(model.v0*thickness+offset)-exit[i])>1e-6*profile.peak ||
+                        Math.abs(profile.at(model.vh*thickness-offset)-exit[N-1-i])>1e-6*profile.peak)
+                        throw Error('Incorrect fan coordinate in the exit curve');
+                }
+            }
             if(!exit.every((v,i)=>v===face[i]) || !(profile.peak>0) || profile.path.includes('NaN'))
                 throw Error('Exit profile does not match the selected surface');
             const mid=laue ? (model.v0+model.vh)*thickness/2 : model.center;
