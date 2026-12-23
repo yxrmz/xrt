@@ -39,7 +39,7 @@ function configure() {
     slider('beam','entry','Entry Y (µm)',-500,500,.5,0);
     slider('cut','sizeX','Width X (µm)',10,100000,1,500,true);
     slider('cut','sizeY','Length Y (µm)',10,100000,1,1000,true);
-    slider('cut','thickness','Thickness (µm)',5,2000,1,100);
+    slider('cut','thickness','Thickness (µm)',5,5000,1,100);
     slider('cut','alpha','Asymmetry (°)',-55,55,.1,8);
     slider('cut','rotation','In-plane (°)',0,360,1,0);
     slider('bend','km','Meridional',-20,20,.01,.33);

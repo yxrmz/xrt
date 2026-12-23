@@ -74,6 +74,7 @@ class TestCrystalWeb(unittest.TestCase):
 
     def test_export(self):
         for path in ('index.html', 'app.js', 'profile.js', 'view.wgsl', 'field.wgsl',
+                     'fan.wgsl', 'pytte_reduced.wgsl', 'data/fan.json',
                      'data/Chantler-Si.json', 'data/palettes.json'):
             self.assertGreater((self.site / path).stat().st_size, 0)
         catalog = json.loads((self.site / 'data/catalog.json').read_text())
@@ -84,6 +85,30 @@ class TestCrystalWeb(unittest.TestCase):
             for symbol in cell['atoms']:
                 self.assertTrue((self.site / 'data' / f'Chantler-{symbol}.json').is_file())
         self.assertEqual(np.shape(catalog['crystals']['Si']['compliance']), (6, 6))
+
+    def test_fan_projection(self):
+        # In the weak-coupling limit the normalized kernel is exp(-iu/2).
+        # Its Fourier probes are Fresnel integrals. Test the exported FP32
+        # phases and projection even when no WebGPU device is available.
+        from scipy.special import fresnel
+        from xrt.gui.xrtCrystalWeb import fan
+        data = json.loads((self.site/'data/fan.json').read_text())
+        table = np.asarray(data['table'], np.float32)
+        limit = data['limit']
+        d, front, rear, _ = table[:256].reshape(64, 4).astype(float).T
+        # Recover the exact half-pi frequency grid from the FP32 deviation.
+        omega = np.rint((d*np.sqrt(limit)+limit)*2/np.pi)*(np.pi/2)
+        bounds = (omega + np.array([[-limit], [limit]]))/np.sqrt(np.pi*limit)
+        s, c = fresnel(bounds)
+        probes = (0.5*np.sqrt(np.pi/limit)*np.exp(1j*(front+rear)) *
+                  np.diff(c+1j*s, axis=0)[0])
+        factors = table[256:].view(np.complex64)
+        first = factors[:64*66].reshape(64, 66)
+        second = factors[64*66:].reshape(64, 64)
+        coeff = second @ (first @ np.r_[probes, 1, -0.5j].astype(np.complex64))
+        t = np.linspace(0, 1, 2049)
+        np.testing.assert_allclose(fan._basis(t) @ coeff, np.exp(-0.5j*limit*(1-t*t)),
+                                   atol=1e-4, rtol=0)
 
     @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
     def test_browser_fields(self):
@@ -104,6 +129,9 @@ class TestCrystalWeb(unittest.TestCase):
                 self.assertTrue(np.isfinite(actual).all())
                 self.assertLess(model['left'], 0)
                 self.assertGreater(model['right'], 0)
+                if model.get('fan'):
+                    self.check_two_phase(cfg, model, actual)
+                    continue
                 ref = reference(cfg, model)
                 self.assertLess(np.linalg.norm(actual-ref)/np.linalg.norm(ref), 5e-4)
                 self.assertLess(abs(actual-ref).max()/ref.max(), 1e-3)
@@ -124,6 +152,26 @@ class TestCrystalWeb(unittest.TestCase):
                     exact = abs(kummer(slab, eta, 'p' if cfg['pi'] else 's'))**2
                     self.assertLess(np.linalg.norm(actual[-1, j+1024]-exact) /
                                     np.linalg.norm(exact), 1e-3)
+
+    def check_two_phase(self, cfg, model, actual):
+        from tests.raycing.test_pytte_fourier import kummer
+        slab = local_slab(cfg)
+        self.assertFalse(model['undersampled'])
+        self.assertEqual(actual[0].max(), 0.)
+        pol = 'p' if cfg['pi'] else 's'
+        # Compare against the independent 90-digit product series at both
+        # edges, and throughout the early fan where it still converges.
+        for depth in [1, 4, 8, 16]:
+            local = replace(slab, thickness=slab.thickness*depth/16)
+            j = np.array([0, 1, 3, 8, 12, 20, 29, 53, 100, 289, 512, 900, 1023])
+            eta = .5*(j/1023.)**2
+            p = local.thickness**2*eta*(1-eta)
+            valid = abs(local.gradient)*p < 120
+            j, eta = j[valid], eta[valid]
+            for sign in (1, -1):
+                ref = abs(kummer(local, eta if sign==1 else 1-eta, pol))**2
+                values = actual[depth, j if sign==1 else 2047-j]
+                self.assertLess(abs(values-ref).max()/ref[0], 3e-4)
 
     @unittest.skipUnless(shutil.which('node'), 'Needs Node')
     def test_miller_indices_match_qt(self):

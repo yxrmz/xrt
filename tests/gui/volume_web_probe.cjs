@@ -202,6 +202,23 @@ async function test(browser) {
     await page.reload();
     await wait('sample','Laue');
     assert.equal(await main('family'),'bent');
+    // The live calculator and standalone viewer share the same fan solver.
+    await page.fill('#fixed','50000');
+    await page.locator('#fixed').press('Tab');
+    await wait('location','50000 eV');
+    await v('expand').click();
+    if (!await v('controls').isVisible())await v('toggle').click();
+    await set('rm','0.1');
+    await set('rs','0');
+    await set('asymmetry','44');
+    await set('sigma','0');
+    await set('thickness','5000');
+    await wait('grid','64 probes');
+    assert.ok(!await v('notice').isVisible());
+    await v('pol').selectOption('p');
+    await set('sigma','3');
+    await wait('grid','Gaussian');
+    assert.equal(assets.filter(a=>a.endsWith('/fan.json')).length,1);
     assert.deepEqual(errors,[]);
 }
 

@@ -7,9 +7,11 @@ import shutil
 import webbrowser
 
 from matplotlib import colormaps
+import numpy as np
 
+from . import fan
 from xrt.gui.xrtReflectivityWeb.__main__ import (
-    CH, SOURCE as CALCULATOR, crystal_catalog, element, write_json)
+    CH, SHADERS, SOURCE as CALCULATOR, crystal_catalog, element, pytte_reduced, write_json)
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -28,7 +30,10 @@ def build(target):
     for name in ('materials', 'crystal', 'diffraction', 'gratingBasis', 'gratingStack'):
         shutil.copyfile(CALCULATOR / (name + '.js'), target / (name + '.js'))
     crystals = crystal_catalog()
-    write_json(data / 'catalog.json', dict(ch=CH, coefficients=[], crystals=crystals))
+    shutil.copyfile(SHADERS / 'pytte_reduced.wgsl', target / 'pytte_reduced.wgsl')
+    write_json(data / 'fan.json', fan.projection())
+    write_json(data / 'catalog.json', dict(ch=CH, fanLimit=fan.LIMIT, crystals=crystals,
+               coefficients=pytte_reduced._packed_coefficients(np.float32).tolist()))
     write_json(data / 'palettes.json', {
         name: colormaps[name].resampled(256)(range(256), bytes=True).ravel().tolist()
         for name in ('jet', 'inferno', 'viridis', 'turbo', 'gnuplot', 'gray')})

@@ -1,8 +1,10 @@
 import {N, STEPS} from './model.js';
 import {readAsset} from './materials.js';
 
-export async function shader(device, file) {
-    const module = device.createShaderModule({label:file, code:await (await readAsset(file)).text()});
+export async function shader(device, ...files) {
+    const file = files.join(' + ');
+    const source = await Promise.all(files.map(async name=>(await readAsset(name)).text()));
+    const module = device.createShaderModule({label:file, code:source.join('\n')});
     const report = await module.getCompilationInfo();
     const errors = report.messages.filter(m=>m.type==='error');
     if (errors.length) throw Error(errors.map(m=>file+':'+m.lineNum+' '+m.message).join(' '));
@@ -12,6 +14,42 @@ export async function shader(device, file) {
 export function bind(device, pipeline, buffers) {
     return device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
         entries:buffers.flatMap((buffer,binding)=>buffer ? [{binding,resource:{buffer}}] : [])});
+}
+
+// Load only when a point-source sweep exceeds the FFT bandwidth. The
+// reference slab and both projection factors are shared across all edits.
+async function fanSolver(device, coefficients, image, peak) {
+    const [module, basis] = await Promise.all([
+        shader(device,'pytte_reduced.wgsl','fan.wgsl'),
+        readAsset('data/fan.json').then(r=>r.json())
+    ]);
+    const [fit, draw] = await Promise.all(['fitFan','fanImage'].map(entryPoint=>
+        device.createComputePipelineAsync({layout:'auto',
+            compute:{module,entryPoint,constants:{laue:true}}})));
+    function fixed(values) {
+        const buffer=device.createBuffer({size:4*values.length,
+            usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+        device.queue.writeBuffer(buffer,0,new Float32Array(values));
+        return buffer;
+    }
+    const reference = fixed([2*Math.sqrt(basis.limit), ...coefficients]);
+    const table = fixed(basis.table);
+    const input = device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    const envelopes = device.createBuffer({size:32*16,usage:GPUBufferUsage.STORAGE});
+    const probes = bind(device,fit,[null,reference,null,input,table,envelopes,null,peak]);
+    const pixels = bind(device,draw,[null,null,null,input,null,envelopes,image,peak]);
+    const logRange = Math.log1p(basis.limit/basis.scale);
+    return (pass,{coupling,sweep,scale,attenuation,imbalance})=>{
+        const args = new Float32Array([...coupling,sweep,scale,attenuation,imbalance,
+            basis.scale,logRange]);
+        device.queue.writeBuffer(input,0,args);
+        pass.setPipeline(fit);
+        pass.setBindGroup(0,probes);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(draw);
+        pass.setBindGroup(0,pixels);
+        pass.dispatchWorkgroups(N/128,STEPS+1);
+    };
 }
 
 export async function fieldSolver(device) {
@@ -36,17 +74,23 @@ export async function fieldSolver(device) {
     device.queue.writeBuffer(roots,0,table);
     const forward = bind(device,propagate,[params,modes,factors]);
     const fft = bind(device,transform,[params,modes,null,image,peak,roots]);
+    let fan;
     async function solve(model) {
+        if (model.fan && !fan) fan = await fanSolver(device,model.fan.coefficients,image,peak);
         device.queue.writeBuffer(params,0,model.params);
         const cmd = device.createCommandEncoder();
         cmd.clearBuffer(peak);
         const pass = cmd.beginComputePass();
-        pass.setPipeline(propagate);
-        pass.setBindGroup(0,forward);
-        pass.dispatchWorkgroups(N/64);
-        pass.setPipeline(transform);
-        pass.setBindGroup(0,fft);
-        pass.dispatchWorkgroups(STEPS+1);
+        if (model.fan) {
+            fan(pass,model.fan);
+        } else {
+            pass.setPipeline(propagate);
+            pass.setBindGroup(0,forward);
+            pass.dispatchWorkgroups(N/64);
+            pass.setPipeline(transform);
+            pass.setBindGroup(0,fft);
+            pass.dispatchWorkgroups(STEPS+1);
+        }
         pass.end();
         cmd.copyBufferToBuffer(peak,0,readback,0,4);
         // Only the selected exit row and the scalar legend leave the GPU.

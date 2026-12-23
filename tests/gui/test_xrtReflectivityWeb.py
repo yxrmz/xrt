@@ -704,6 +704,7 @@ class TestWebReflectivity(unittest.TestCase):
                      'gratingBasis.js', 'volumePanel.js', 'volumePanel.css', 'volume.css',
                      'viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
                      'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl',
+                     'fan.wgsl', 'data/fan.json',
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
                      'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())

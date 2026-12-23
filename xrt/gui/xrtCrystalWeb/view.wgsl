@@ -21,7 +21,15 @@ fn fragment(in:Vertex) -> @location(0) vec4f {
     if (in.uv.x<0.) { return in.color; }
     let x = mix(p[5].x,p[5].y,in.uv.x);
     let z = p[5].z*in.uv.y;
-    let sampleX = (x-p[3].z-p[5].w*z)/p[3].w+1024.;
+    var sampleX = (x-p[3].z-p[5].w*z)/p[3].w+1024.;
+    if (p[4].z==2.) {
+        // Map physical coordinates into the same edge-refined grid at
+        // both interpolated depths. t is constant along each fan radius.
+        if (z<=0.) { return vec4f(0); }
+        let t = 2.*(x/z-p[5].w)/(p[2].z-p[2].y);
+        let edge = 1023.*sqrt(max(0.,1.-abs(t)));
+        sampleX = select(edge,2047.-edge,t>=0.);
+    }
     let pix = clamp(vec2f(sampleX,256.*in.uv.y),
                     vec2f(0),vec2f(2046.999,255.999));
     let i = u32(pix.x)+2048u*u32(pix.y);

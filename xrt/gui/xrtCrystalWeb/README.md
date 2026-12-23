@@ -48,7 +48,7 @@ local file does not serve the ES modules and data tables.
   incidence. ΔY decreases to the right in Laue and increases in Bragg.
 * **Width X** and **Length Y** set the lateral dimensions from 10 µm to
   100 mm on logarithmic sliders. Numeric entries are in µm. Thickness runs
-  from 5 to 2000 µm. Entry X and Y are measured from the centre of the
+  from 5 to 5000 µm. Entry X and Y are measured from the centre of the
   entrance face, with limits at the wafer edges. Altering the cut rotates
   the incident ray about the chosen point. **Fit field** resizes the wafer
   around its centre to show the section, up to the size limits.
@@ -104,7 +104,7 @@ the two characteristics to preserve sampling across oblique fans. Depth
 rows are transformed by an inverse FFT.
 The endpoint phase of unit modulus is unnecessary for intensity.
 
-Zero σ uses a constant spectrum with a smooth taper in the last quarter of
+For zero σ the FFT uses a constant spectrum with a smooth taper in the last quarter of
 the band. The band is centred on the midpoint of the detuning sweep.
 For unresolved Bragg sweeps it covers the entrance condition instead.
 This shift only changes a phase in the
@@ -116,6 +116,35 @@ The map and 3D cutaway share the same WebGPU intensity buffer. The timer
 covers geometry/material preparation and GPU field calculation including
 the peak and one exit row readback. It excludes drawing.
 
+### Thick Laue point responses
+
+For Si(111), select Laue diffraction, 50 000 eV, 5000 µm thickness,
+44° asymmetry, zero rotation, meridional curvature 0.1 m⁻¹, zero sagittal
+curvature and σ = 0. Choose the diffracted component. The grid label
+shows **64 probes** when the two-phase solver is active. Use **Fit field**
+to see the entire section in the 3D view.
+
+For a point input the normalized diffracted kernel depends on depth z
+and fan coordinate t in [−1, 1] through u = |g| z² (1−t²)/4.
+Here g is the derivative of the deviation parameter. We solve 64
+plane-wave problems for one reference slab with |g| T²/4 = 32768.
+Its interval in u covers every smaller depth. The static build selects
+the Fourier probes, reduces their surface phases in double precision,
+and factors the projection onto two degree-31 Chebyshev envelopes.
+These data are independent of the material and load on first use.
+
+The first WebGPU pass reconstructs the envelopes for the selected
+polarization, imposing the value and slope at the edge. The second
+evaluates their interference with relative phase u, restores absorption
+on both sides and samples each half more finely toward its edge.
+The plot, hover readout and cutaway use this same nonuniform grid.
+
+This path applies when an otherwise undersampled Laue impulse has
+0 < |g| T²/4 ≤ 32768, Re(BH) < 0, |BH/g| ≤ 4 and |Im(BH/g)| < 0.1,
+with polarization included in the couplings. These are numerical limits
+of this basis. Other cases retain the FFT and its resolution warning.
+Finite-width beams and forward fields always use the FFT.
+
 ## Checks
 
 ```sh
@@ -126,6 +155,5 @@ The browser comparison uses optional Node.js, Playwright and Chrome with
 WebGPU. It serves the exported files through Playwright routing under a
 nested path, exercises the controls, and compares sampled intensities
 against the NumPy FP64 Fourier solver at 17 depths and separately at the
-selected exit face. Cases include displaced beams, 2 mm Laue plates and
-50 keV. This checks agreement on the same grid. It does not establish
-grid convergence.
+selected exit face. For the two-phase solver the test uses a 90-digit
+Kummer series at selected points on both sides of the 5 mm fan.

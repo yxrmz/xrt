@@ -282,7 +282,10 @@ The field is a two-beam, 2D Takagi–Taupin section through a local tangent
 slab with constant strain gradient. Wafer edges clip the drawing only.
 The viewer loads on demand and uses a separate WebGPU device from the
 scan worker. The [standalone viewer](../xrtCrystalWeb/README.md) uses
-the same renderer and Fourier solver, including its resolution warnings.
+the same renderer and solvers. For a thick Laue plate, setting σ to zero
+can select the [two-phase reconstruction](../xrtCrystalWeb/README.md#thick-laue-point-responses)
+of the diffracted field. The **64 probes** label indicates that this path
+is active. Finite-width beams retain the Fourier solver.
 
 ### Crystals
 
