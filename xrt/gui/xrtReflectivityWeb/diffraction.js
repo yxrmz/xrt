@@ -53,9 +53,8 @@ function strain(S, rm, rs) {
         const D = 2*(v*(b-a)+u*(b-d));
         alpha = .5*Math.atan2(D*sum-B*diff, A*diff-C*sum);
     }
-    // Match the desktop call to inplane_rotation(alpha), which accepts
-    // degrees. The torque and displacement formulas use alpha in radians.
-    const c = Math.cos(alpha*pi/180), s = Math.sin(alpha*pi/180);
+    // Rotate the compliance into the torque frame. alpha is in radians.
+    const c = Math.cos(alpha), s = Math.sin(alpha);
     const rotation = [
         [c*c,s*s,0,0,0,-s*c], [s*s,c*c,0,0,0,s*c], [0,0,1,0,0,0],
         [0,0,0,c,s,0], [0,0,0,-s,c,0]
@@ -70,9 +69,9 @@ function strain(S, rm, rs) {
     const mx = ((m[1]-n[1])*sum + (m[1]+n[1])*delta)/denom;
     const my = ((m[1]-m[0])*sum - (m[1]+m[0])*delta)/denom;
     const coeff = i => m[i]*mx + n[i]*my;
-    // Same ordering as pyTTE's djparams, including the sagittal terms.
-    return [coeff(2), coeff(4)*Math.cos(alpha)-coeff(3)*Math.sin(alpha), x,
-            coeff(4)*Math.sin(alpha)+coeff(3)*Math.cos(alpha), y];
+    // Rotate both shears back into the fixed wafer axes, in djparams order.
+    const xz = coeff(4), yz = coeff(3);
+    return [coeff(2), xz*c+yz*s, x, yz*c-xz*s, y];
 }
 
 // Return the angle to the planes in radians. Energy-offset scans keep
