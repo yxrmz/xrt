@@ -8,7 +8,7 @@ const scale = ([x,y],s) => [x*s,y*s];
 const timesI = ([x,y],s) => [-y*s,x*s];
 const norm = ([x,y]) => x*x+y*y;
 
-// The reduced TT interval expansion (materials/pytte_reduced.py). Recurse
+// Strain-Gradient Expansion (SGE) for one TT interval (materials/pytte_reduced.py). Recurse
 // backwards near zero to avoid subtracting nearly equal hyperbolic functions.
 function interval(d,g,B,H,h,laue) {
     const a = timesI(d,-h/2), b = scale(mul(B,H),h*h), q = add(b,mul(a,a));

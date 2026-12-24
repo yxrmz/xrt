@@ -1,10 +1,10 @@
 # Fourier reduction of the two-dimensional Takagi–Taupin equations
 
-This opt-in experiment uses the existing sixth-order reduced TT propagator.
+This experiment uses the sixth-order strain-gradient expansion (SGE).
 The plate has parallel faces, constant two-beam directions and a quadratic
 displacement phase in the diffraction plane. Both the asymmetry and the
 anisotropic bending coefficients enter the calculation. The reference
-lattice is tangent at the entrance origin, as in xrt's reduced solver.
+lattice is tangent at the entrance origin, as in xrt's SGE solver.
 
 ## Working with the fields
 
@@ -39,7 +39,7 @@ pass it as `gpu=` to `diffracted`, `laue_fan` or `sample_laue`. The shader
 computes both polarizations together. Preparation, phase restoration, FFTs
 and sampling run on the host. The full internal map from `field` uses NumPy.
 
-## What is reduced
+## Fourier separation
 
 For a quadratic displacement phase Φ, an entrance phase correction makes
 the projected detuning linear in depth alone. A transverse Fourier transform
@@ -55,7 +55,7 @@ from 0 at the forward edge to 1 at the diffracted edge of the fan. With
 thickness t and projected gradient g, remove the known phase and expand
 the remaining symmetric response in even Legendre polynomials. Their
 Fourier transforms are spherical Bessel functions. A cached pivoted QR
-selects frequencies for the reduced solver. This avoids ringing across
+selects frequencies for the SGE solver. This avoids ringing across
 the abrupt fan edges and handles g = 0 without a division by g.
 
 The initial probe count is a heuristic for the whole batch. The endpoint

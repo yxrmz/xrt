@@ -304,8 +304,9 @@ incident grazing angle is θ + α in Bragg geometry and 90° − θ − α in La
 geometry. Both incident and outgoing directions must remain consistent
 with the selected geometry throughout the scan.
 
-Bragg reflection and both Laue beams use the shared `pytte_reduced.wgsl`
-solver. Flat crystals use zero strain gradient and the analytical phase
+Bent crystals use the **Strain-Gradient Expansion (SGE)** for Bragg
+reflection and both Laue beams. Flat crystals use the same shader
+(`pytte_reduced.wgsl`) at zero strain gradient with the analytical phase
 convention. Flat Bragg transmission uses `bragg_transmit.wgsl` with a
 scaled denominator. Bent Bragg transmission requires desktop pyTTE.
 

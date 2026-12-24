@@ -221,7 +221,7 @@ export async function mountVolume(ui,options) {
     function onResult(m,ms) {
         $('location').textContent=+m.energy.toPrecision(9)+' eV · Δθ '+(+m.rock.toFixed(4))+' µrad';
         $('sample').textContent=m.crystal+' ('+m.hkl+') · '+(m.laue?'Laue':'Bragg');
-        $('timing').textContent='WebGPU · '+ms.toFixed(1)+' ms';
+        $('timing').textContent=(m.km || m.ks ? 'WebGPU · SGE · ' : 'WebGPU · ')+ms.toFixed(1)+' ms';
         const radius=k=>k ? +(1/k).toPrecision(5)+' m' : 'flat';
         $('radii').textContent='Rₘ '+radius(m.km)+' · Rₛ '+radius(m.ks);
     }

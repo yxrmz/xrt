@@ -85,8 +85,9 @@ local file does not serve the ES modules and data tables.
 
 ## Numerical scope
 
-The solver follows the Fourier reduction in
-`xrt/backends/raycing/materials/pytte_fourier.py`. It computes a local
+The solver uses the Fourier reduction in
+`xrt/backends/raycing/materials/pytte_fourier.py` and the **Strain-Gradient
+Expansion (SGE)** to propagate each component in depth. It computes a local
 two-beam section for a parallel tangent slab and a quadratic displacement
 phase. The sagittal curvature changes the deformation and the effective
 strain gradient. The viewer draws the section in material coordinates
