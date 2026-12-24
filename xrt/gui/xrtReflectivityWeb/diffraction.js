@@ -119,26 +119,30 @@ export async function crystal(catalog, cfg, energies) {
         if (sinB >= 1) throw new Error('Energy below the Bragg cutoff for this reflection.');
         return {k, sinB, thetaB: Math.asin(sinB), ...factors(energy, wavelength)};
     });
-    // The field probe needs the same geometry and strain before FP32 packing.
-    function ray({k, sinB, thetaB, chi0, ch, cb}, angle) {
+    // Signed cosines to the outward normal also cover skew incidence in
+    // the volume viewer. Keep the angular difference in double precision.
+    function coefficients({k, sinB, chi0, ch, cb}, theta, incident, outgoing) {
+        const g0 = scale(chi0, -5000*k/incident);
+        const d0 = scale(chi0, 5000*k*(-1/incident+1/outgoing));
+        d0[0] += 1e4*h/outgoing*(Math.sin(theta)-sinB);
+        return {incident, outgoing, g0, d0, pol:1-2*sinB*sinB,
+                B:scale(cb,-5000*k/incident), H:scale(ch,5000*k/outgoing)};
+    }
+    function ray(column, angle) {
+        const {thetaB} = column;
         const theta = incidence(thetaB, angle);
         if (!(theta > 0 && theta <= pi/2))
             throw new Error('Check grazing angle and asymmetry. The angle to the planes must be in (0°, 90°].');
         const limit = laue ? pi/2-theta : theta;
         if (Math.abs(alpha) >= limit - Number.EPSILON)
             throw new Error(`${cfg.geometry} requires |asymmetry| below ${(limit*180/pi).toFixed(5)}° at this sample. Adjust the cut or scan range.`);
-        const sin = Math.sin(theta);
         const incident = laue ? -Math.cos(theta+alpha) : -Math.sin(theta+alpha);
         const outgoing = laue ? -Math.cos(theta-alpha) : Math.sin(theta-alpha);
-        const g0 = scale(chi0, -5000*k/incident);
-        const hgh = 1e4*h/outgoing;
-        const d0 = scale(chi0, 5000*k*(-1/incident+1/outgoing));
-        d0[0] += hgh*(sin-sinB);
+        const result = coefficients(column, theta, incident, outgoing);
         const sh = Math.sin(theta-phi), chCos = Math.cos(theta-phi);
-        const gradient = flat ? 0 : hgh*(sp*sh*c2 - sp*chCos*invR + cp*sh*c1 +
+        result.gradient = flat ? 0 : 1e4*h/outgoing*(sp*sh*c2 - sp*chCos*invR + cp*sh*c1 +
             invR/Math.tan(theta+phi)*(sp*sh-cp*chCos));
-        return {incident, outgoing, g0, d0, gradient, pol:1-2*sinB*sinB,
-                B:scale(cb,-5000*k/incident), H:scale(ch,5000*k/outgoing)};
+        return result;
     }
     function allocate(count) {
         const rays = floats(10*count);
@@ -170,7 +174,7 @@ export async function crystal(catalog, cfg, energies) {
                 constants:!laue && transmitted ? {} : {laue, transmitted}, groups:Math.ceil(count/64),
                 layout:{stride:3, s:0, p:1, flag:2, grating:false}};
     }
-    return {columns, allocate, ray, strain: {c1, c2, invR, c3, invS}};
+    return {columns, allocate, ray, coefficients, strain: {c1, c2, invR, c3, invS}};
 }
 
 export function susceptibility([dr,di]) {

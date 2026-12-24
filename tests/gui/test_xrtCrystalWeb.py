@@ -28,11 +28,40 @@ def local_slab(cfg):
     v = -along*cfg['entryX']*cfg['ks']*1e-6
     h = np.array([np.sin(phi)-u*np.cos(phi), -v*np.cos(phi), np.cos(phi)+u*np.sin(phi)])
     k = np.array([np.cos(theta+phi), 0., -np.sin(theta+phi)])
+    azimuth = np.radians(cfg.get('azimuth', 0))
+    normal = np.array([np.sin(phi), 0., np.cos(phi)])
+    if azimuth:
+        from scipy.spatial.transform import Rotation
+        k = Rotation.from_rotvec(azimuth*normal).apply(k)
     local = np.arcsin(-k.dot(h)/np.linalg.norm(h))
-    return tt.prepare(crystal, energy, local,
+    slab = tt.prepare(crystal, energy, local,
                       alpha=np.radians(cfg['alpha']), rotation=np.radians(cfg['rotation']),
                       rm=1000/cfg['km'] if cfg['km'] else None,
                       rs=1000/cfg['ks'] if cfg['ks'] else None)
+    if not azimuth:
+        return slab
+
+    # Independent construction: rotate the wafer into the diffraction plane,
+    # use the ordinary NumPy solver at the apparent cut, then express its
+    # velocities and rates per unit normal depth instead of slant depth.
+    plane = np.cross(normal, k)
+    plane /= np.linalg.norm(plane)
+    trace = np.cross(plane, [0, 0, 1])
+    trace /= np.linalg.norm(trace)
+    inward = np.cross(plane, trace)
+    scale = -1/inward[2]
+    cut = np.arctan2(normal @ trace, -normal @ inward)
+    flat = tt.prepare(crystal, energy, local,
+                      alpha=cut-(np.pi/2 if cfg['laue'] else 0))
+    yy = 2*np.pi/crystal.d*1e4*np.cos(phi)*cfg['ks']*1e-6
+    hessian = np.array([[slab.xx, 0, -slab.xz], [0, yy, 0],
+                        [-slab.xz, 0, slab.zz]])
+    basis = np.array([trace, scale*inward])
+    projected = basis @ hessian @ basis.T
+    return replace(flat, v0=scale*flat.v0, vh=scale*flat.vh,
+                   d0=scale*flat.d0, g0=scale*flat.g0,
+                   B=scale*flat.B, H=scale*flat.H,
+                   xx=projected[0, 0], xz=projected[0, 1], zz=projected[1, 1])
 
 
 def reference(cfg, model):
@@ -124,6 +153,13 @@ class TestCrystalWeb(unittest.TestCase):
         self.assertGreaterEqual(len(cases), 24)
         for cfg, model, samples in cases:
             with self.subTest(cfg=cfg):
+                if cfg.get('azimuth'):
+                    slab = local_slab(cfg)
+                    np.testing.assert_allclose([model['v0'], model['vh'], model['gradient'],
+                                                model['chirp']],
+                                               [slab.v0, slab.vh, slab.gradient,
+                                                2*slab.entrance_phase(1.).item()],
+                                               rtol=2e-10, atol=1e-11)
                 actual = np.asarray(samples, dtype=float)
                 self.assertEqual(actual.shape, (17, 2048))
                 self.assertTrue(np.isfinite(actual).all())

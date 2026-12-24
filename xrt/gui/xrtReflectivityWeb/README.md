@@ -251,6 +251,15 @@ of the plotted spectrum. The color scale is relative to the visible
 maximum and the profile is normalized to its own peak. These are field
 intensities without the flux correction used for reflectivity.
 
+**Beam azimuth** rotates the incident direction around the reference
+reciprocal vector H while keeping the rocking angle fixed. It affects
+the diffraction volume only. The spectrum and energy–angle map remain
+coplanar. **In-plane** changes the crystal orientation before cutting.
+For nonzero azimuth, Δs runs along the intersection of the diffraction
+plane with each constant-depth plane. Hover over the map or exit curve
+to read both ΔX and ΔY at the exit. Use **Fit field** if the skew section
+extends beyond the displayed wafer.
+
 **Beam σ** is the RMS intensity width along the entrance surface. The
 initial 3 µm Gaussian has unit peak intensity. Zero gives a unit-area point
 excitation with a broad angular spectrum. Move **Entry X** or **Entry Y**

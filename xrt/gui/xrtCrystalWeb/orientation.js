@@ -55,7 +55,7 @@ function canvas(el) {
     return {ctx,line,w,h};
 }
 
-export function orientation({rotation,phi,cut},cell,$) {
+export function orientation({rotation,azimuth,phi,cut},cell,$) {
     const a=rotation*Math.PI/180, c=Math.cos(phi),s=Math.sin(phi);
     const teal='#007f78',navy='#3b5db8';
     {
@@ -91,6 +91,7 @@ export function orientation({rotation,phi,cut},cell,$) {
         ctx.fillStyle='#edf5f6';ctx.strokeStyle='#abcecc';
         ctx.beginPath();ctx.arc(0,0,r,0,2*Math.PI);ctx.fill();ctx.stroke();
         ctx.setLineDash([4,4]);line(-r-9,0,r+9,0,navy,1.4);ctx.setLineDash([]);
+        ctx.save();
         ctx.rotate(-a);
         for(const {x,y} of points) {
             const marked=Math.abs(x*Math.sin(angle)-y*Math.cos(angle))<1e-5;
@@ -101,6 +102,14 @@ export function orientation({rotation,phi,cut},cell,$) {
         line(-.9*r,0,.95*r,0,teal,2);
         ctx.fillStyle=teal;
         ctx.beginPath();ctx.moveTo(r+6,0);ctx.lineTo(r-2,-4);ctx.lineTo(r-2,4);ctx.fill();
+        ctx.restore();
+        // Looking along H removes the rocking angle from the beam projection.
+        ctx.rotate(-azimuth*Math.PI/180);
+        line(-r-4,0,-.26*r,0,'white',4);
+        line(-r-4,0,-.26*r,0,'#e95812',2);
+        ctx.translate(-.16*r,0);
+        ctx.fillStyle='#e95812';
+        ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-9,-4);ctx.lineTo(-9,4);ctx.fill();
     }
     const modulus=$('modulus');
     modulus.textContent=cell.compliance ?

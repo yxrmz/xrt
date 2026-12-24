@@ -12,8 +12,8 @@
         <div class="stage">
           <canvas id="volume" aria-label="Orbit the cutaway by dragging, scroll to zoom"></canvas>
           <svg id="guide" viewBox="-52 -52 104 104" role="img"
-               aria-label="X sagittal, Y along the beam projection at symmetric cut, Z out of the top surface">
-            <title>X sagittal · Y along the beam projection at symmetric cut · Z out of the top surface</title>
+               aria-label="X sagittal, Y meridional, Z out of the top surface">
+            <title>X sagittal · Y meridional · Z out of the top surface</title>
             <circle r="50" fill="#ffffff" opacity=".82"/>
             <g id="axisX" color="#c04439"><line/><circle r="9"/><text>X</text></g>
             <g id="axisY" color="#098065"><line/><circle r="9"/><text>Y</text></g>
@@ -62,7 +62,7 @@
             <div id="xaxis"></div>
           </div>
           <div id="cursor" hidden></div>
-          <div class="xlabel">ΔY from entry (µm)</div>
+          <div class="xlabel" id="sectionLabel">ΔY from entry (µm)</div>
         </div>
         <div class="color">
           <div class="row"><span id="peak">Relative to peak</span><label><input type="checkbox" id="log" checked>Log scale</label></div>
@@ -74,7 +74,7 @@
         <div class="heading row"><h2>Crystal orientation</h2><span id="elastic"></span></div>
         <div class="diagrams">
           <figure><canvas id="side"></canvas><figcaption>Meridional section</figcaption></figure>
-          <figure><canvas id="face"></canvas><figcaption>Along H · <b id="rowLabel"></b></figcaption></figure>
+          <figure><canvas id="face" title="Orange shows the incident beam projected onto the lattice plane. Teal marks a crystal row."></canvas><figcaption>Along H · <b id="rowLabel"></b></figcaption></figure>
           <dl>
             <div><dt>Bragg angle</dt><dd id="braggAngle"></dd></div>
             <div><dt>Local offset</dt><dd id="shift"></dd></div>

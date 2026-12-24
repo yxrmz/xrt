@@ -750,7 +750,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {cutLimits,volumePoint} from './volumePanel.js';
-import {prepare} from './model.js';
+import {prepare,sectionPoint} from './model.js';
 import {reflection} from './crystal.js';
 const catalog = JSON.parse(await readFile('data/catalog.json'));
 globalThis.fetch = async url => new Response(await readFile(fileURLToPath(url)));
@@ -758,10 +758,25 @@ const crystal = 'Si', hkl = '111', energy = 9500, alpha = 3;
 const cutoff = catalog.ch/(2*reflection(catalog.crystals[crystal],hkl).d);
 const angle = Math.asin(cutoff/energy), rock = 16.25;
 const fixed = cutoff/Math.sin(angle + rock*1e-6);
+const flat={crystal,hkl,laue:true,energy:25000,thickness:500,alpha:2,rock:0,
+    entry:0,entryX:0,km:0,ks:0,rotation:0,sigma:0};
+await assert.rejects(prepare(catalog,{...flat,azimuth:90}),/azimuth/);
+for(const sign of [-1,1]) {
+    const m=await prepare(catalog,{...flat,azimuth:sign});
+    const [x,y]=sectionPoint(m,m.v0*500,500);
+    assert.ok(Math.abs(x+500*m.beam[0]/m.beam[2])<1e-9);
+    assert.ok(Math.abs(y-sign*8.75712)<1e-4 && Math.abs(m.offset)<1e-8);
+}
+// A symmetric flat Bragg plate is invariant under rotation around H.
+const bragg={...flat,laue:false,alpha:0,thickness:10,sigma:2};
+const baseline=await prepare(catalog,bragg);
+const rotated=await prepare(catalog,{...bragg,azimuth:90});
+assert.deepEqual(rotated.params,baseline.params);
+assert.ok(Math.abs(rotated.ex)<1e-12 && rotated.ey===1);
 for (const laue of [true,false]) {
     const theta = (angle+rock*1e-6)*180/Math.PI+alpha;
     const grazing = laue ? 90-theta : theta;
-    const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000};
+    const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000,azimuth:22};
     // The most restrictive corner of a map combines opposite endpoints
     // on the two axes. Include sufficient rocking to expose a wrong corner.
     const base = {crystal,hkl,geometry:laue?'Laue reflected':'Bragg reflected',

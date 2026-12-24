@@ -1,4 +1,4 @@
-import {prepare,N,STEPS} from './model.js';
+import {prepare,sectionCorners,N,STEPS} from './model.js';
 import {fieldSolver} from './volumeGPU.js';
 import {renderer,section} from './renderer.js';
 import {homeView,scene} from './scene.js';
@@ -64,6 +64,23 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
     };
     number.onchange=()=>{update(number.value==='' ? value : number.valueAsNumber);notify(true);};
     return {number,range,initial,update,get value(){return value;}};
+}
+
+export function beamAzimuth(group,notify) {
+    const c=slider(group,'azimuth','Beam azimuth (°)',-180,180,'any',0,notify,{digits:2});
+    c.range.title=c.number.title='Rotate the incident beam around H at fixed angle to the planes. Applies to the diffraction volume only.';
+    c.setLimits=(laue,alpha,theta)=>{
+        // In Laue both characteristics must enter the plate. Keep a
+        // selected angle visible if a probe change crosses the limit.
+        const cosLimit=Math.abs(Math.tan(theta)*Math.tan(alpha*Math.PI/180));
+        const limit=Math.acos(Math.min(1,cosLimit))*180/Math.PI;
+        const span=laue ? Math.max(.01,Math.abs(c.value),Math.floor(100*limit-1)/100) : 180;
+        for(const el of [c.range,c.number]) {
+            el.min=-span;
+            el.max=span;
+        }
+    };
+    return c;
 }
 
 // Both hosts keep the same camera, TT solver, canvases and exit profile.
@@ -134,8 +151,8 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 const {data,amp,zScale,axes,clipped}=scene(volume,model,view);
                 draw3d(data,palette);
                 $('clipped').hidden=!clipped;
-                $('clipped').textContent=model.sizeY>=100000 ?
-                    'Section clipped · At length limit' : 'Section clipped · Try Fit field';
+                $('clipped').textContent=model.sizeY>=100000 || model.sizeX>=100000 ?
+                    'Section clipped · At size limit' : 'Section clipped · Try Fit field';
                 guide(axes);
                 drawMap(section(view.log),palette);
                 $('scale').textContent='Bend ×'+Math.round(amp)+' · Depth ×'+Number(zScale.toPrecision(3));
@@ -182,6 +199,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                     'Unit-area impulse. Colors are relative to the map maximum.';
                 $('grid').textContent=(m.sigma?'Gaussian':m.fan?'Point source · 64 probes':'Point source')+
                     ' · '+N+' × '+(STEPS+1);
+                $('sectionLabel').textContent=m.azimuth ? 'Along section Δs (µm)' : 'ΔY from entry (µm)';
                 ticks('xaxis',m.along*m.left,m.along*m.right);
                 ticks('zaxis',0,m.thickness,true);
                 exitProfile(m,exit,$);
@@ -247,9 +265,10 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
         pause(value) {paused=value;},
         fit() {
             if(!model)return;
-            const {meridian,left,right,sagittal}=model;
-            const length=Math.ceil(2.2*Math.max(Math.abs(meridian+left),Math.abs(meridian+right)));
-            return {sizeY:length,sizeX:Math.ceil(Math.max(.6*length,2.2*Math.abs(sagittal)))};
+            const corners=sectionCorners(model);
+            const span=i=>2.2*Math.max(...corners.map(p=>Math.abs(p[i])));
+            const length=Math.ceil(span(0));
+            return {sizeY:length,sizeX:Math.ceil(Math.max(.6*length,span(1)))};
         }
     };
 }
