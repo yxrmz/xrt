@@ -148,13 +148,13 @@ The dot beside each template describes the viewer's support for it.
 | Dot | Meaning |
 | --- | --- |
 | Green | Ray tracing available. Mounted examples have fixed stages. |
-| Amber | Ray tracing with figure errors omitted. |
+| Amber | Figure errors omitted, or individual source paths available. |
 | Blue | Schematic layout only. |
 | Gray | Unchecked. Open the file to determine compatibility. |
 | Red | The file could not be loaded. The previous scene stays active. |
 
 An optional `compatibility` object in a catalog maps relative XML paths to
-`trace`, `idealized` or `layout`. For example, use
+`trace`, `idealized`, `paths` or `layout`. For example, use
 `"compatibility": {"BioXAS/Main.xml": "trace"}` alongside `templates`.
 The viewer replaces the hint with the XML reader's result when opened.
 The bundled catalog takes its hints from [compatibility.json](compatibility.json).
@@ -421,13 +421,11 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled XMLs open in the browser. Fourteen currently support tracing,
+All 16 bundled XMLs open in the browser. Fourteen support full beamline tracing,
 including the three single-crystal layouts, two BioXAS variants, Balder,
 three toroid examples, two lens examples, `testAlignment.xml`, `testGrating.xml` and
-`mask_tests.xml`. Figure errors
-are omitted. For the other projects, **Layout only** shows schematic
-hardware with approximate placement and element properties. The remaining
-templates, `4crystals.xml` and `canted_undulators.xml`, use undulators.
+`mask_tests.xml`. Figure errors are omitted. The other two templates offer
+individual source paths and a schematic view of the full beamline.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
@@ -654,6 +652,34 @@ set by the emission angle. Opposite wiggler poles average that term to zero.
 Geometric templates start horizontally polarized.
 These grids were tested on the narrow energy bands in the XML.
 
+## Undulators
+
+Open `canted_undulators.xml` and use **Beam path** above the color controls.
+Select **undulator02 → screen02** for the elliptical device or
+**undulator01 → screen01** for the planar device. Each trace follows one
+source, including its pitch and yaw. **Full layout** shows all three beams'
+hardware together. In `4crystals.xml`, **und → Screen01** traces the tuned
+36 mm device with 0.1% RMS energy spread. The asymmetric crystal cuts and
+quartz optics downstream remain schematic.
+
+A single undulator with supported downstream optics opens directly in
+tracing mode. The XML can specify K, Kx and Ky, field strengths or targetE.
+The source controls adjust Ky, Kx, phase and angular acceptance. The
+automatic acceptance limits follow the XML. Tapered or custom fields,
+filament beams and uniform ray density are unsupported.
+
+The static build includes the xrtSource orbit modules under `source/`.
+The WebGPU integral uses compensated phase evaluation and Kahan summation
+in FP32. It supports finite-distance fields via R0 and smooth ends via
+terminationPeriods. WebGlow samples a midpoint grid of 32 energies and
+64 × 64 signed angles, with one energy plane for a monochromatic source.
+Electron energy spread uses nine Gauss–Hermite samples. Each cell stores
+the horizontal polarization fraction and both parts of the normalized
+cross term. The table is reused when only downstream optics change.
+The screen flux is relative to launched rays. Narrow bands help resolve
+sharp harmonics on this grid. A request exceeding four billion quadrature
+evaluations is rejected before dispatch.
+
 ## Checks
 
 ```console
@@ -668,6 +694,10 @@ convolution, and checks sample coordinates against the NumPy toroid
 height, normal and specular reflection. It also checks the mounted
 beamlines against desktop geometric transmission and spot sizes, tests
 both branches of the twin toroids and exercises footprint scrolling.
+For each canted undulator, it compares cell probabilities and the complex
+polarization cross term against desktop NumPy at 18 grid points. It also
+checks the canted screen positions, a terminated near-field case and the
+first screen of the four-crystal project.
 A separate 128-point scan compares σ and π intensities with desktop xrt
 at identical input energies and incidence angles for diamond, Rh/Si,
 Si(220), carbon, Si, both cryogenic Si(111) crystals and SiO₂.

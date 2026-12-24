@@ -223,7 +223,14 @@ function parameters(p,update,sync) {
     }
     if(p.magnet) {
         const m=p.magnet;
-        group(m.K?'Wiggler · '+m.periods+' × '+m.period+' mm':'Bending magnet',[
+        if(m.undulator) group('Undulator · '+m.periods+' × '+m.period+' mm',[
+            ['strength','Ky',0,60,.001,''],
+            ['Kx','Kx',0,60,.001,''],
+            ['phaseDeg','Phase',-360,360,.1,'°'],
+            ['xPrimeMax','X′ half-angle',.001,1.5,.001,'mrad'],
+            ['zPrimeMax','Z′ half-angle',.001,1,.001,'mrad']
+        ]);
+        else group(m.K?'Wiggler · '+m.periods+' × '+m.period+' mm':'Bending magnet',[
             m.K?['strength','K',.001,60,.001,'']:['strength','Field',.4,2.5,.01,'T'],
             ['xPrimeMax','X′ half-angle',.02,1.5,.001,'mrad'],
             ['zPrimeMax','Z′ half-angle',.02,1,.001,'mrad']
@@ -308,7 +315,10 @@ async function start() {
         if(!config || config.layout || staged || busy || !$('error').hidden) return;
         const run=()=>{
             scheduled=0;
+            const current=revision;
             if(!config.layout && !staged) work().catch(error=>{
+                busy=false;
+                if(current!==revision) return request();
                 cancel(error);
                 failure(error);
             });
@@ -326,6 +336,10 @@ async function start() {
     }
     function change(scanning=false,force=false,rays=0) {
         cancel();
+        if(config.magnet?.undulator) {
+            $('error').hidden=true;
+            $('restart').disabled=false;
+        }
         if(!scanning) tree.scan.stop();
         launches=scanning?tree.scan.rays:rays;
         staged=!automatic && !force && !scanning;
@@ -342,14 +356,23 @@ async function start() {
         request();
     }
     let original;
-    function reset(scene,opening) {
+    function reset(project,opening,path=0) {
         cancel();
+        const picker=$('sourcePath'),paths=project.sourcePaths||[];
+        $('pathPicker').hidden=!paths.length;
+        picker.replaceChildren(new Option('Full layout','0'),...paths.map(({xml},i)=>
+            new Option(xml[0].name+' → '+xml.at(-1).name,String(i+1))));
+        picker.value=String(path);
+        picker.onchange=()=>reset(project,opening,Number(picker.value));
+        const scene=path?paths[path-1]:project;
+        $('error').hidden=true;
         automatic=true;
         staged=false;
         latest=null;
         tree?.scan.stop();
-        original=scene;
+        original=()=>reset(project,opening,path);
         config={...scene};
+        if(path) config.pathName=scene.name+'#'+scene.xml[0].id;
         if(scene.steps) config.steps=structuredClone(scene.steps);
         currentLine=currentMaps=null;
         document.body.classList.toggle('layout',!!config.layout);
@@ -409,7 +432,7 @@ async function start() {
         validate(message);
         const {command,kwargs={}}=message;
         if(command==='modify') return tree.modify({...message,kwargs},scanning);
-        if(command==='reset') return reset(original);
+        if(command==='reset') return original();
         if(config.layout) throw Error('Propagation unavailable for a schematic layout');
         if(command==='run_once') {
             const {rays=tree.scan.rays,histogram=false}=kwargs;

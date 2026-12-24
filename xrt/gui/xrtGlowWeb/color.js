@@ -1,4 +1,4 @@
-import {maxMaps} from './propagation.js';
+import {maxMaps,packMagnet} from './propagation.js';
 
 export function defaultAxis(name='') {
     const file=name.split('/').at(-1);
@@ -67,6 +67,12 @@ export function domain(p,maps,axis,line) {
     const k={xp:2,zp:3,x:0,z:1}[axis];
     if(k!==undefined) {
         if(p.magnet && k>=2) {
+            if(p.magnet.undulator) {
+                const d=line.nodes[0].axes[1];
+                const center=1000*d[k===2?0:2]/d[1];
+                const half=1000*(packMagnet(p)[k+2]+3*line.widths[k])/(d[1]*d[1]);
+                return [center-half,center+half];
+            }
             const half=k===2?p.xPrimeMax:p.zPrimeMax;
             const spread=Math.hypot(line.widths[k],k===2 && !p.magnet.K?1/p.magnet.gamma:0);
             const width=half+3000*spread;

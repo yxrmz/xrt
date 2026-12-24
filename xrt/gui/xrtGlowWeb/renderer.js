@@ -420,7 +420,7 @@ export async function renderer(device,sim,presets,reveal) {
             scales.setProportions(overview.values);
             overview=null;
         }
-        scales.initialize(p.name,scene.scale);
+        scales.initialize(p.pathName??p.name,scene.scale);
         hardware.hidden=!p.parts && !scene.channel && !scene.lenses;
         if(needsFit) {
             if(inspecting) inspect.click();

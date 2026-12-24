@@ -238,14 +238,17 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         h.points[0]=vec4f(sample.x,0,sample.y,1);
     }
     let horiz=select(1.,h.power[0],magnet.beam.z>0.);
-    let jsp=h.power[1];
+    let jsp=vec2f(h.power[2],h.power[1]);
     h.power[0]=1.;
     h.power[1]=0.;
+    h.power[2]=0.;
     // Sibling beams inherit the same incident state independently.
     var polarization:array<Polarization,MAX_ELEMENTS>;
-    polarization[0]=Polarization(normalize(vec3f(1,-h.angles.x,0)),vec4f(horiz,1.-horiz,0,jsp));
+    let direction=vec3f(h.angles.x,1,h.angles.y);
+    let horizontal=normalize(cross(direction,model.nodes[0].z.xyz));
+    polarization[0]=Polarization(horizontal,vec4f(horiz,1.-horiz,jsp));
     var beams:array<Ray,MAX_ELEMENTS>;
-    beams[0]=Ray(h.points[0].xyz,0u,vec3f(h.angles.x,1,h.angles.y),true);
+    beams[0]=Ray(world(h,0u),0u,direction,true);
     h.divergence[0]=axialDivergence(beams[0].direction);
     for(var k=1u;k<u32(model.info.x);k++) {
         let e=model.nodes[k];

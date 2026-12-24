@@ -98,6 +98,7 @@ include = ["xrt*"]
 "xrt.gui.xrtCrystalWeb" = ["*.html", "*.css", "*.js", "*.wgsl"]
 "xrt.gui.xrtGlowWeb" = ["*.html", "*.css", "*.js", "*.wgsl", "*.json"]
 "xrt.gui.xrtReflectivityWeb" = ["*.html", "*.css", "*.js", "*.wgsl"]
+"xrt.gui.xrtSourceWeb" = ["*.html", "*.css", "*.js", "*.wgsl"]
 "xrt" = ["*.cl", "*.ico"]
 "xrt.gui" = [
     "commons/_images/*.*",

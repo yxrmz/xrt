@@ -210,7 +210,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
         else disk(part.model,part.material,part.chord,face);
     }
     // Schematic pole pieces. Keep the wiggler's actual longitudinal pitch.
-    function magnet({period,periods},[x0,y0,z0]=[0,0,0]) {
+    function magnet({period,periods},center=[0,0,0],axes=[axis(0),axis(1),axis(2)]) {
         const [sx,sy,sz]=scale;
         const count=periods?2*periods:1;
         const pitch=periods?period/2:680/sy;
@@ -218,8 +218,10 @@ export function hardware(data,materials,scale=[1,1,1]) {
             const y=(i+.5-count/2)*pitch;
             for(const side of [-1,1]) {
                 const red=((i%2)===0)===(side>0);
-                plate(box(x0,y+y0,z0+side*225/sz,520/sx,.91*pitch,230/sz),
-                    red?'Aluminum (red anodized)':'Aluminum (blue anodized)');
+                const [u,v,w]=axes;
+                const model=center.flatMap((a,j)=>[u[j]*520/sx,v[j]*.91*pitch,w[j]*230/sz,
+                    a+v[j]*y+w[j]*side*225/sz]);
+                plate(model,red?'Aluminum (red anodized)':'Aluminum (blue anodized)');
             }
         }
     }
@@ -230,7 +232,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             const {center,axes}=node;
             const [cx,y,z]=center;
             if(node.kind==='source') {
-                magnet(node.magnet||{},center);
+                magnet(node.magnet||{},center,axes);
             } else if(node.lens) {
                 lens(node,k,cutaway);
             } else if(node.kind==='lens') {

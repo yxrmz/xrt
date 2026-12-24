@@ -127,7 +127,9 @@ export function geometry(p,maps,materials,line,cutaway=false) {
     const span=axis=>Math.max(1,...line.nodes.map(n=>Math.abs(n.center[axis])));
     const mirror=line.nodes.find(n=>n.kind==='mirror');
     const lensIndex=line.nodes.findIndex(n=>n.lens);
-    const spatial=line.xmlSteps && line.nodes.some((n,k)=>n.inputs?.[0]<k-1 || n.autoCenter?.[0] || n.yaw ||
+    const u=p.magnet?.undulator;
+    const onAxis=u && !u.yaw && !u.pitch && line.count===2;
+    const spatial=line.xmlSteps && !onAxis && line.nodes.some((n,k)=>n.inputs?.[0]<k-1 || n.autoCenter?.[0] || n.yaw ||
         Math.abs(Math.sin((n.positionRoll||0)+(n.roll||0)))>1e-6);
     const sy=layout||!mirror||spatial?9000/span(1):6000/(mirror.center[1]||1);
     // Size a transmissive line by the lens aperture. Keep the short
@@ -152,7 +154,7 @@ export function geometry(p,maps,materials,line,cutaway=false) {
     const mark=(name,index)=>parts.push({name,index,start:data.length/stride});
     mark(line.nodes[0].name,0);
     const mesh=hardware(data,materials,scale);
-    if(p.magnet||line.nodes[0].magnet) mesh.magnet(p.magnet||line.nodes[0].magnet);
+    if(p.magnet||line.nodes[0].magnet) mesh.magnet(p.magnet||line.nodes[0].magnet,[0,0,0],line.nodes[0].axes);
     else source(data,labels[0],1);
     line.nodes.forEach((node,k)=>{
         // As in Glow, size a default unlimited face from the footprint.
@@ -209,7 +211,11 @@ export function geometry(p,maps,materials,line,cutaway=false) {
             }
         }
         targets[n.name]=target;
-        if(!k || n.kind==='source') return [370,520,370];
+        if(!k || n.kind==='source') {
+            const m=k?n.magnet:p.magnet||n.magnet;
+            const length=m?.periods?m.periods*m.period/2:0;
+            return scale.map((s,i)=>Math.max(i===1?520:370,Math.abs(n.axes[1][i])*s*length));
+        }
         if(n.lens) {
             const [l,r,b,t]=n.bounds;
             return scale.map((v,j)=>v*(Math.abs(n.axes[0][j])*Math.max(-l,r)+

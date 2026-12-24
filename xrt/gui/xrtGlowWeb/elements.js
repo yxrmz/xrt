@@ -213,7 +213,8 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
     tree.replaceChildren();
     project.hidden=false;
     project.open=true;
-    $('layoutHint').textContent=p.layout?'Schematic layout only. Propagation unavailable for '+p.reason+'.':'';
+    $('layoutHint').textContent=p.sourcePaths?'Choose a beam path above to trace rays to the first screen. '+
+        'Full layout only. '+p.reason+'.':p.layout?'Schematic layout only. Propagation unavailable for '+p.reason+'.':'';
     const elements=[],byStep=[];
     p.viewOptions=line.nodes.map(node=>({
         surface:true,label:true,axes:false,hiddenTargets:new Set(),
