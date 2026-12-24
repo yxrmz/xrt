@@ -1,7 +1,8 @@
 // Read the data subset of Qook XML. Never import _object paths, run Python,
 // or insert project markup into the viewer.
-import {maxElements,maxGridIndex} from './propagation.js';
+import {maxElements,maxGridIndex,sourceAxes} from './propagation.js';
 import {spectrum} from './color.js';
+import {undulatorPlan} from './undulator.js';
 
 let tables;
 export function opticsData() {
@@ -160,6 +161,43 @@ function project(text) {
     return {nodes,materials,alignE:props(line).alignE,errors:!!children(child(root,'FigureErrors')).length};
 }
 
+const sourceTypes=['GeometricSource','Wiggler','BendingMagnet','Undulator'];
+
+function undulator(p,constants,gamma,period,periods) {
+    if(!missing(p.taper) || !missing(p.customField) || p.uniformRayDensity==='True')
+        throw Error('Taper, custom fields or uniform ray density');
+    positive(period,'undulator period');
+    positive(periods,'undulator length');
+    let Kx=number(p.Kx,0),Ky=number(p.Ky,0);
+    if(!missing(p.targetE)) {
+        const target=items(p.targetE);
+        if(target.length<2 || target.length>3) throw Error('Invalid undulator targetE');
+        const [energy,harmonic,ellipse]=target;
+        Ky=Math.sqrt(8*Math.PI*gamma**2*positive(number(harmonic),'harmonic')/
+            (period*constants.e2wc*positive(number(energy),'target energy'))-2);
+        Kx=0;
+        if(ellipse==='True') Kx=Ky=Ky/Math.SQRT2;
+        else if(!missing(ellipse) && ellipse!=='False' && number(ellipse)) {
+            Kx=Ky*Math.cos(number(ellipse));
+            Ky*=Math.sin(number(ellipse));
+        }
+    } else if(!Kx && !Ky) {
+        Ky=number(p.K,0);
+        if(!Ky) {
+            Kx=number(p.B0x,0)*period/constants.K2B;
+            Ky=number(p.B0y,0)*period/constants.K2B;
+        }
+    }
+    const R0=number(p.R0,0),ends=Math.max(0,Math.trunc(number(p.terminationPeriods,0)));
+    const yaw=angle(p.yaw),pitch=angle(p.pitch);
+    if(Math.cos(yaw)*Math.cos(pitch)<=0) throw Error('Expected forward source direction');
+    return {strength:Ky,Kx,phaseDeg:number(p.phaseDeg,0),terminationPeriods:ends?Math.max(2,ends):0,
+        magnet:{gamma,period,periods,perEV:p.distE==='eV',diffraction:constants.diffractionFactor*period*periods,
+            undulator:{eE:number(p.eE),eI:number(p.eI,.1),eEspread:number(p.eEspread,0),R0,yaw,pitch,
+                reduceX:!!R0 || p.xPrimeMaxAutoReduce!=='False',
+                reduceZ:!!R0 || p.zPrimeMaxAutoReduce!=='False'}}};
+}
+
 function source({p,type},constants) {
     if(type==='GeometricSource') {
         const distE=missing(p.distE)?'lines':p.distE;
@@ -171,8 +209,9 @@ function source({p,type},constants) {
             filamentBeam:p.filamentBeam==='True',profiles,
             widths:dims.map((d,i)=>profiles[i]?number(p['d'+d],0):0)};
     }
-    if(!['Wiggler','BendingMagnet'].includes(type)) throw Error(type+' emission');
-    if(number(p.eEspread,0) || p.filamentBeam==='True') throw Error('Energy spread or filament emission');
+    if(!sourceTypes.includes(type)) throw Error(type+' emission');
+    if((type!=='Undulator' && number(p.eEspread,0)) || p.filamentBeam==='True')
+        throw Error('Energy spread or filament emission');
     const gamma=positive(number(p.eE),'electron energy')*constants.gammaPerGeV;
     const widths=[],divergences=[];
     for(const d of ['X','Z']) {
@@ -183,9 +222,15 @@ function source({p,type},constants) {
     }
     const K=number(p.K,0),period=number(p.period,0),periods=number(p.n,0);
     if(periods<0 || periods>1000 || !Number.isInteger(periods)) throw Error('Invalid magnet period count');
+    const beam={distE:'flat',energies:[number(p.eMin),number(p.eMax)],widths:[...widths,...divergences],
+        xPrimeMax:number(p.xPrimeMax),zPrimeMax:number(p.zPrimeMax)};
+    if(type==='Undulator') {
+        const src={...beam,...undulator(p,constants,gamma,period,periods)};
+        undulatorPlan(src);
+        return src;
+    }
     const field=positive(K?constants.K2B*K/period:number(p.B0),'field');
-    return {distE:'flat',energies:[number(p.eMin),number(p.eMax)],widths:[...widths,...divergences],
-        xPrimeMax:number(p.xPrimeMax),zPrimeMax:number(p.zPrimeMax),strength:K||field,
+    return {...beam,strength:K||field,
         magnet:{gamma,period,periods,K,field,critical:gamma*gamma*field*constants.criticalFactor,
             radius:missing(p.rho)?constants.radiusFactor*gamma/field:number(p.rho)*1000,
             diffraction:constants.diffractionFactor*period*periods,perEV:p.distE==='eV'}};
@@ -386,7 +431,7 @@ function traceable(project,data) {
     const {nodes,materials,alignE}=project;
     const first=nodes[0],last=nodes.at(-1);
     if(last.type!=='Screen') throw Error('Expected a terminal screen');
-    if(nodes.some(n=>n.type==='Undulator')) throw Error('Undulator emission');
+    if(nodes.slice(1).some(n=>sourceTypes.includes(n.type))) throw Error('Multiple independent sources');
     const src=source(first,data.source);
     spectrum(src);
     const reader=materialReader(materials,data);
@@ -510,7 +555,27 @@ export async function readQook(text,path) {
         return {...base,...traceable(parsed,data)};
     } catch(error) {
         // Keep unsupported projects inspectable without inventing trajectories.
-        return {...base,layout:layout(parsed,data),reason:error.message};
+        const scene={...base,layout:layout(parsed,data),reason:error.message};
+        if(parsed.nodes.some(n=>n.type==='Undulator')) {
+            // Keep the full schematic. Only offer a prefix if the same
+            // compiler can trace every element from its source to a screen.
+            const paths=[];
+            for(let i=0;i<parsed.nodes.length;i++) {
+                if(!sourceTypes.includes(parsed.nodes[i].type)) continue;
+                const nodes=[parsed.nodes[i]];
+                for(const node of parsed.nodes.slice(i+1)) {
+                    if(sourceTypes.includes(node.type)) break;
+                    nodes.push(node);
+                    if(node.type!=='Screen') continue;
+                    try {
+                        paths.push({...base,xml:nodes,...traceable({...parsed,nodes},data)});
+                    } catch { /* This prefix also needs unsupported optics. */ }
+                    break;
+                }
+            }
+            if(paths.length) scene.sourcePaths=paths;
+        }
+        return scene;
     }
 }
 
@@ -533,9 +598,10 @@ function layout({nodes,alignE,materials},data) {
         }
         const placement={name,center,kind:'screen',axes:[[1,0,0],[0,1,0],[0,0,1]]};
         let slope=incoming,yaw=parent?.yaw||0;
-        if(['GeometricSource','BendingMagnet','Wiggler','Undulator'].includes(type)) {
+        if(sourceTypes.includes(type)) {
             placement.kind='source';
             yaw=-rad(p.yaw);
+            if(type==='Undulator') placement.axes=sourceAxes(-yaw,rad(p.pitch));
             if(type!=='GeometricSource') placement.magnet={period:Math.abs(rad(p.period)),
                 periods:Math.min(300,Math.max(0,Math.round(rad(p.n))))};
         } else if(type.includes('Lens')) {

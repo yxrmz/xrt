@@ -477,6 +477,58 @@ async function run(browser) {
         const rows=[];
         const sum=a=>a.reduce((s,v)=>s+v,0);
         const check=(ok,why)=>{if(!ok)throw Error(why);};
+        async function compareUndulators() {
+            const {packMagnet}=await import('./propagation.js');
+            const paths=projects.find(p=>p.name==='canted_undulators.xml').sourcePaths;
+            check(paths?.length===3,'Expected three canted sources');
+            const result=[];
+            for(const p of paths.slice(1)) {
+                await sim.reset(p,'xp');
+                const {yaw}=p.magnet.undulator;
+                const center=-1000*Math.tan(yaw);
+                check(sim.limits[0]<center && sim.limits[1]>center,'Canted X′ color range');
+                const [cx,cy]=sim.line.nodes[sim.line.screen].center;
+                const rays=await read(sim.paths);
+                let meanX=0;
+                for(let i=0;i<batch;i++) {
+                    const j=i*pathFloats;
+                    const x=rays[j+4];
+                    meanX+=x*Math.cos(yaw)+(cy-x*Math.sin(yaw))*rays[j];
+                    check(Math.abs(rays[j]+Math.tan(yaw))<.0002 && rays[j+3]>=0 &&
+                        rays[j+3]<100 && rays[j+11]>0,'Invalid canted launch');
+                }
+                // The elliptical source can be asymmetric about its axis.
+                check(Math.abs(cx-meanX/batch)<.0001,'Canted screen alignment');
+                const cdf=await read(sim.cdf),magnet=packMagnet(p);
+                const [lo,width,,,theta,psi,nx,nz,ne]=magnet;
+                const cells=ne*nz*nx,pol=cells+ne*nz;
+                check(cdf[pol-1]===1,'Undulator CDF normalization');
+                const samples=[];
+                for(const e of [3,17,28]) for(const z of [10,39]) {
+                    const row=e*nz+z;
+                    const marginal=cdf[cells+row]-cdf[cells+row-1];
+                    for(const x of [7,29,54]) {
+                        const i=row*nx+x;
+                        samples.push([lo+width*(e+.5)/ne,theta*((2*x+1)/nx-1),psi*((2*z+1)/nz-1),
+                            marginal*(cdf[i]-cdf[i-1]),cdf[pol+i],cdf[pol+cells+i],cdf[pol+2*cells+i]]);
+                    }
+                }
+                result.push(samples);
+                if(p.Kx) {
+                    await sim.reset({...p,phaseDeg:-p.phaseDeg});
+                    const changed=await read(sim.cdf);
+                    check(changed[pol+2*cells]*cdf[pol+2*cells]<0,'Phase edit kept stale polarization');
+                }
+            }
+            const planar=paths[2];
+            const near={...planar,energies:[9050,9050],terminationPeriods:2,
+                magnet:{...planar.magnet,undulator:{...planar.magnet.undulator,R0:1000}}};
+            await sim.reset(near);
+            const cdf=await read(sim.cdf);
+            check(cdf[64*65-1]===1 && cdf.every(Number.isFinite),'Terminated near-field distribution');
+            return result;
+        }
+        const undulators=await compareUndulators();
         // Exercise the actual scene shader with a known material. The green
         // channel is identical in the material and the beam, so a dark halo
         // from compositing against plot paper would change it.
@@ -1058,7 +1110,7 @@ async function run(browser) {
         }
         const gratings=await compareGratings();
         device.destroy();
-        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,
+        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,undulators,
             scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the
@@ -1247,7 +1299,7 @@ async function run(browser) {
     assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'idealized');
     assert.equal(await compatibilityOf('Balder.xml'),'trace');
     assert.equal(await compatibilityOf('tripod_mirror.xml'),'mounted');
-    assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Layout only/);
+    assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Source paths/);
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     for(const name of ['lens1.xml','lens3.xml']) {
         assert.equal(await compatibilityOf(name),'trace');
@@ -1331,14 +1383,27 @@ async function run(browser) {
     assert.match(await page.textContent('#colorAxis option[value="my"]'),/Grating Y/);
     await page.selectOption('#scene','4crystals.xml');
     await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
-    assert.equal(await page.getAttribute('#scene','data-compatibility'),'layout');
-    assert.match(await page.getAttribute('#scene','title'),/Undulator/);
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'paths');
+    assert.match(await page.getAttribute('#scene','title'),/Asymmetric crystal cut/);
     assert.equal(await page.locator('#elements [data-center]').count(),8);
     await page.locator('#elements [data-center]').last().click();
     await openView();
     assert.equal(await page.inputValue('#viewTarget'),await page.locator('#elements summary span').last().textContent());
     await page.keyboard.press('Escape');
     assert.ok(!await page.isVisible('#footprints'));
+    await page.selectOption('#sourcePath','1');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.flux>0);
+    assert.ok(Math.abs(+await page.inputValue('#strength')-2.2061476)<1e-6);
+    await page.selectOption('#sourcePath','0');
+    await page.waitForFunction(()=>window.webGlow.beamline().layoutOnly);
+    await page.selectOption('#scene','canted_undulators.xml');
+    await page.waitForFunction(()=>document.querySelector('#sourcePath').options.length===4);
+    await page.selectOption('#sourcePath','2');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen02');
+    assert.equal(await page.inputValue('#phaseDeg'),'45');
+    await page.selectOption('#sourcePath','3');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen01');
+    assert.equal(await page.inputValue('#Kx'),'0');
     await loadURL(base+'new.xml');
     assert.equal(await page.inputValue('#scene'),'new.xml');
     assert.equal(await page.inputValue('#distance'),'3.25');

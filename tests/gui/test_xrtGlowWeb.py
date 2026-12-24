@@ -26,6 +26,8 @@ class TestGlowWeb(unittest.TestCase):
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
                      'propagation.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
+                     'undulator.js', 'source/constants.js', 'source/sources.js',
+                     'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
                      'qook.js', 'library.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
@@ -43,7 +45,8 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(manifest['compatibility']['BioXAS_Main.xml'], 'trace')
         self.assertEqual(manifest['compatibility']['BioXAS_Main_figerr.xml'], 'idealized')
         self.assertEqual(manifest['compatibility']['Balder.xml'], 'trace')
-        self.assertEqual(manifest['compatibility']['4crystals.xml'], 'layout')
+        for name in ('4crystals.xml', 'canted_undulators.xml'):
+            self.assertEqual(manifest['compatibility'][name], 'paths')
         self.assertIn(settings['defaultTemplate'], files)
         self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
         for name in files:
@@ -207,6 +210,7 @@ class TestGlowWeb(unittest.TestCase):
             self.skipTest('No browser WebGPU adapter')
         self.scenes = {s['name']: s for s in data['scenes']}
         self.check_projects(self.scenes)
+        self.check_undulators(data['undulators'])
         self.check_materials(data['coefficients'])
         self.check_lenses(data['lensRays'])
         self.check_grids(data['gridRays'])
@@ -244,6 +248,23 @@ class TestGlowWeb(unittest.TestCase):
                 screen[2] -= distance*np.tan(2*a)*f
                 np.testing.assert_allclose(screen[[0, 2]].T, rays[good][:, [16, 18]],
                                            atol=0.001 if f < 0 or not p['slitY'] else 2e-5)
+
+    def check_undulators(self, cases):
+        """Recover individual cell masses and coherency from WebGlow's GPU table."""
+        from xrt.backends.raycing.sources import Undulator
+        self.assertEqual(len(cases), 2)
+        for samples, (kx, phase) in zip(cases, [(1, 45), (0, 0)]):
+            source = Undulator(eE=6., eI=.1, eEspread=0, period=50, n=5, Kx=kx, Ky=1,
+                               phaseDeg=phase, distE='eV', eMin=9000, eMax=9100,
+                               xPrimeMax=.01, zPrimeMax=.01, targetOpenCL=None,
+                               gNodes=128, gIntervals=4)
+            source.needConvergence = False
+            energy, theta, psi, mass, ss, re, im = np.asarray(samples).T
+            intensity, es, ep = source.build_I_map(energy, theta, psi)
+            # Subtracting adjacent FP32 cumulative probabilities costs digits.
+            np.testing.assert_allclose(mass/mass.max(), intensity/intensity.max(), atol=4e-4)
+            np.testing.assert_allclose(ss, abs(es)**2/intensity, atol=3e-6)
+            np.testing.assert_allclose(re+1j*im, es*np.conj(ep)/intensity, atol=3e-6)
 
     def check_gratings(self, data):
         """Match each independent arm against all five desktop orders."""

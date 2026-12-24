@@ -2,6 +2,7 @@ import {opticsData} from './qook.js';
 import {convergence,summaryWords} from './convergence.js';
 import {axes,domain,spectrum,defaultAxis,xzprimeIndex} from './color.js';
 import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
+import {undulatorSolver,undulatorWords} from './undulator.js';
 
 // One queue owns both propagation and drawing. The pilot and all later
 // batches sample disjoint ranges of the same reproducible ray sequence.
@@ -70,7 +71,8 @@ export async function simulation(device) {
     device.queue.writeBuffer(bessel,0,table);
     const optical=buffer(coefficients.byteLength+1024*1024,STORAGE|COPY_DST);
     device.queue.writeBuffer(optical,0,coefficients);
-    const cdf=buffer(1024*(2*256+1)*4,STORAGE|COPY_SRC);
+    const cdf=buffer(Math.max(1024*(2*256+1),undulatorWords)*4,STORAGE|COPY_SRC|COPY_DST);
+    const undulator=undulatorSolver(device);
     let previousMagnet;
     let energyTable,sums,bins;
     async function command(module,entryPoint,resources) {
@@ -144,15 +146,19 @@ export async function simulation(device) {
         }
         device.queue.writeBuffer(energyTable,0,data);
         const params=packMagnet(config);
-        if(!previousMagnet || params.some((v,i)=>v!==previousMagnet[i])) {
+        const coherent=config.magnet?.undulator;
+        const key=JSON.stringify(coherent?[...params,config.magnet,config.energies,config.strength,
+            config.Kx,config.phaseDeg,config.terminationPeriods]:[...params]);
+        if(key!==previousMagnet) {
+            if(coherent) device.queue.writeBuffer(cdf,0,await undulator(config));
             device.queue.writeBuffer(magnet,0,params);
-            if(config.magnet) {
+            if(config.magnet && !coherent) {
                 const cmd=device.createCommandEncoder();
                 integrate(cmd,16);
                 marginal(cmd,1);
                 device.queue.submit([cmd.finish()]);
             }
-            previousMagnet=params;
+            previousMagnet=key;
         }
         const screen=line.nodes[line.screen];
         let initial=true;

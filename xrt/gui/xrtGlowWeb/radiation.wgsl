@@ -75,9 +75,39 @@ fn drawCell(offset:u32,n:u32,seed:u32) -> u32 {
     return lo;
 }
 
+// In undulator mode cone.zw are the signed angular grid dimensions.
+// orbit.xz hold the number of energies and sigma_r0² * E.
+fn undulator(seed:u32) -> Hit {
+    let nx=u32(magnet.cone.z);
+    let nz=u32(magnet.cone.w);
+    let ne=u32(magnet.orbit.x);
+    let nrows=ne*nz;
+    let cells=nrows*nx;
+    let pol=cells+nrows;
+    let row=drawCell(cells,nrows,seed);
+    let col=drawCell(row*nx,nx,seed+1u);
+    let e=row/nz;
+    let deltaE=magnet.beam.y*(f32(e)+uniform01(seed+2u))/f32(ne);
+    let bin=vec2f(f32(col)+uniform01(seed+4u),f32(row%nz)+uniform01(seed+5u));
+    let thetaPsi=magnet.cone.xy*(2.*bin/magnet.cone.zw-1.);
+    let sigma2=magnet.orbit.z*cdf[pol+3u*cells+e]/(magnet.beam.x+deltaE);
+    let xz=gaussian(seed+6u)*sqrt(model.widths.xy*model.widths.xy+sigma2);
+    let slopes=tan(thetaPsi+gaussian(seed+8u)*model.widths.zw);
+    let d=axes(model.nodes[0])*vec3f(slopes.x,1,slopes.y);
+    let cell=pol+row*nx+col;
+    var hit:Hit;
+    hit.power[0]=cdf[cell];
+    hit.power[1]=cdf[cell+2u*cells];
+    hit.power[2]=cdf[cell+cells];
+    hit.angles=vec4f(d.xz/d.y,0,deltaE);
+    hit.points[0]=vec4f(xz.x,0,xz.y,1);
+    return hit;
+}
+
 fn synchrotron(i:u32) -> Hit {
     // Each ray has its own seed range. A replay is independent of batch size.
     let seed=0x60000000u+16u*i;
+    if magnet.beam.w==0. {return undulator(seed);}
     let row=drawCell(marginal,rows,seed);
     let col=drawCell(row*columns,columns,seed+1u);
     let deltaE=magnet.beam.y*(f32(row/32u)+uniform01(seed+2u))/32.;

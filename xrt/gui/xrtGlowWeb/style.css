@@ -60,6 +60,8 @@ input[type=range]:last-child{margin-bottom:0}
 #palette button{padding:3px 12px}
 aside select{min-width:0;padding:3px 8px;font-size:13px}
 #colorAxis,#detector{width:64%}
+#pathPicker{padding:12px 0;border-bottom:1px solid var(--rule)}
+#sourcePath{width:69%;text-overflow:ellipsis}
 #detector{margin-bottom:6px}
 #histogram{height:76px;touch-action:none;cursor:crosshair;background:#070f1a;border-radius:4px;margin:9px 0 3px}
 #bounds{font-size:11px;color:var(--caption)}
@@ -282,11 +284,11 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
     #scene[data-compatibility]::before,#scene option::before{content:"";width:8px;height:8px;
         border-radius:50%;flex:none;background:var(--dot,var(--muted))}
     [data-compatibility=trace],[data-compatibility=mounted]{--dot:#41ce95}
-    [data-compatibility=idealized]{--dot:#ffbd51}
+    [data-compatibility=idealized],[data-compatibility=paths]{--dot:#ffbd51}
     [data-compatibility=layout]{--dot:#73adff}
     [data-compatibility=error]{--dot:#ff7676}
     [data-theme=light] :is([data-compatibility=trace],[data-compatibility=mounted]){--dot:#008559}
-    [data-theme=light] [data-compatibility=idealized]{--dot:#b66a00}
+    [data-theme=light] :is([data-compatibility=idealized],[data-compatibility=paths]){--dot:#b66a00}
     [data-theme=light] [data-compatibility=layout]{--dot:#3876c8}
     [data-theme=light] [data-compatibility=error]{--dot:#bc3041}
     [data-compatibility=unknown]{--dot:var(--muted)}

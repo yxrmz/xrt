@@ -1,3 +1,5 @@
+import {packUndulator} from './undulator.js';
+
 // One source, ordered optical operations and one or more detectors. Positions
 // are in mm relative to the source. Axes are physical unit vectors.
 // Hit stores XYZ and parent, power and axial divergence for each surface.
@@ -61,6 +63,7 @@ export function optics(p) {
 export function packMagnet(p) {
     const m=p.magnet;
     if(!m) return new Float32Array(12);
+    if(m.undulator) return packUndulator(p);
     const [lo,hi]=p.energies;
     const k=m.K?p.strength:0;
     const ratio=p.strength/(m.K||m.field);
@@ -136,10 +139,10 @@ function place(nodes,k,origin,direction) {
 
 // Seed the survey from a central ray. This also gives downstream hardware
 // a well-defined pose if an upstream slit completely blocks the pilot.
-function nominalLine(nodes) {
+function nominalLine(nodes,axis) {
     const outgoing=[];
     for(const [k,n] of nodes.entries()) {
-        let [origin,direction]=k?outgoing[n.inputs[0]]:[zero,identity[1]];
+        let [origin,direction]=k?outgoing[n.inputs[0]]:[zero,axis];
         place(nodes,k,origin,direction);
         if(n.kind==='mirror' && n.gap===undefined) {
             const normal=n.axes[2];
@@ -189,7 +192,11 @@ export function compileLine(p) {
     const planes=references(nodes,screen),reference=planes[0];
     for(const i of planes) nodes[i].reference=true;
     const xmlSteps=!!p.steps && !p.parts;
-    if(xmlSteps) nominalLine(nodes);
+    if(p.magnet?.undulator) {
+        const {yaw,pitch}=p.magnet.undulator;
+        nodes[0].axes=sourceAxes(yaw,pitch);
+    }
+    if(xmlSteps) nominalLine(nodes,nodes[0].axes[1]);
     const start=nodes[reference].center.slice();
     // Use one reference line for a detector receiving multiple paths.
     if(nodes[screen].inputs.length>1) {
@@ -200,6 +207,12 @@ export function compileLine(p) {
     const profiles=p.profiles||Array(4).fill('normal');
     return {nodes,source,screen,outputs,reference,count,start,widths,profiles,xmlSteps,
         weightFrom,energyOrigin,angle:(p.angleX||0)/1000};
+}
+
+// A source applies pitch followed by yaw to both the orbit and the rays.
+export function sourceAxes(yaw,pitch) {
+    const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+    return [[c,s,0],[-s*cp,c*cp,sp],[s*sp,-c*sp,cp]];
 }
 
 // Layout shared by trace.wgsl and view.wgsl. A missing secondary input

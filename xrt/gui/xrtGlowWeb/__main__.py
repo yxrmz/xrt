@@ -15,10 +15,25 @@ QOOK = SOURCE.parents[2] / 'examples' / 'withRaycing' / '_QookBeamlines'
 
 def source_constants():
     from xrt.backends.raycing.physconsts import (
-        C, CHeVcm, E2W, EV2ERG, K2B, M0, SIE0, SIM0)
-    return dict(gammaPerGeV=1e9*EV2ERG/(M0*C**2), K2B=K2B,
+        C, CHeVcm, E2W, E2WC, EV2ERG, K2B, M0, SIE0, SIM0)
+    return dict(gammaPerGeV=1e9*EV2ERG/(M0*C**2), K2B=K2B, e2wc=E2WC,
                 criticalFactor=1.5*SIE0/SIM0/E2W, radiusFactor=SIM0*(C/100)/SIE0*1000,
                 diffractionFactor=2*CHeVcm*10/(2*math.pi)**2)
+
+
+def build_orbit(target, constants):
+    """Use xrtSource's orbit integrator without building the calculator UI."""
+    import numpy as np
+    from xrt.backends.raycing.physconsts import FINE_STR, SIE0
+    target.mkdir(exist_ok=True)
+    for name in ('sources.js', 'orbit.js', 'orbit-gpu.js', 'orbit.wgsl'):
+        shutil.copyfile(SOURCE.parent / 'xrtSourceWeb' / name, target / name)
+    nodes, weights = np.polynomial.hermite.hermgauss(9)
+    values = dict(constants, charge=SIE0, alpha=FINE_STR,
+                  critical=constants['criticalFactor'], radius=constants['radiusFactor']/1000,
+                  spread=np.column_stack((nodes*np.sqrt(2), weights/np.sqrt(np.pi))).tolist())
+    (target / 'constants.js').write_text(
+        'export default ' + json.dumps(values, allow_nan=False) + ';\n', encoding='utf-8')
 
 
 def bessel_table(path):
@@ -58,6 +73,7 @@ def build(target):
     assemblies = json.loads((SOURCE / 'assemblies.json').read_text(encoding='utf-8'))
     tables = export_optics(target, assemblies['models'])
     tables['source'] = source_constants()
+    build_orbit(target / 'source', tables['source'])
     (target / 'optics.json').write_text(json.dumps(tables, indent=2), encoding='utf-8')
     (target / 'assemblies.json').write_text(json.dumps(assemblies, indent=2), encoding='utf-8')
     for asset in SOURCE.iterdir():
