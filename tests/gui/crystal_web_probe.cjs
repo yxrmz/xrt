@@ -38,14 +38,19 @@ async function test(browser) {
     assert.match(await page.locator('#faceLabel').innerText(),/ΔY/);
     await page.mouse.move(5,5);
     assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
-    const azimuth=page.locator('#azimuth');
+    const azimuth=page.getByRole('spinbutton',{name:'Beam skew (°)'});
+    const surface=page.getByRole('spinbutton',{name:'Surface azimuth (°)'});
+    assert.equal(await surface.inputValue(),'0');
+    await surface.fill('45');
+    await page.waitForFunction(()=>document.querySelector('#cutLabel').textContent.includes('45°'));
+    await page.locator('#profile').hover();
+    assert.match(await page.locator('#faceLabel').innerText(),/ΔX .*ΔY/);
+    await page.mouse.move(5,5);
     assert.equal(await azimuth.inputValue(),'0');
     assert.ok(+await azimuth.getAttribute('max')<90);
     await azimuth.fill('40');
+    assert.equal(await surface.inputValue(),'45');
     await page.waitForFunction(()=>document.querySelector('#sectionLabel').textContent.includes('Δs'));
-    await page.mouse.move(plot.x+plot.width*.5,profile.y+35);
-    assert.match(await page.locator('#faceLabel').innerText(),/ΔX .*ΔY/);
-    await page.mouse.move(5,5);
     await page.locator('#sizeX').fill('60');
     await page.waitForFunction(()=>!document.querySelector('#clipped').hidden);
     await page.locator('#fit').click();
@@ -53,6 +58,7 @@ async function test(browser) {
     await page.locator('#reset').click();
     await page.waitForFunction(()=>document.querySelector('#sectionLabel').textContent.includes('ΔY'));
     assert.equal(await azimuth.inputValue(),'0');
+    assert.equal(await surface.inputValue(),'0');
     for(const [id,max] of [['energy',50000],['thickness',5000],['rock',1000]])
         assert.equal(Number(await page.locator('#'+id).getAttribute('max')),max);
     await page.locator('#sizeX').fill('400');
@@ -203,7 +209,12 @@ async function test(browser) {
                 throw Error('2D field UVs misaligned');
         }
         for (const [laue,sigma,forward,rotation,km,ks,alpha,thickness,entry=0,pi=false,
-            entryX=0,energy=10000,rock=laue?0:25,crystal='Si',hkl='111',azimuth=0] of [
+            entryX=0,energy=10000,rock=laue?0:25,crystal='Si',hkl='111',azimuth=0,surfaceAzimuth=0] of [
+            [true,0,false,0,.1,-.1,2,500,0,false,0,25000,0,'Si','111',0,45],
+            [true,3,false,23,.4,-.6,17,120,8,true,11,12000,4,'Si','111',18,-37],
+            [true,1,true,0,0,.3,2,110,10,false,-14,25000,0,'Si','111',0,90],
+            [false,2,false,30,1,-.6,2,15,8,true,-10,10000,22,'Si','111',-40,71],
+            [false,1,true,0,1,-.45,0,18,0,false,0,10000,20,'Si','111',10,-45],
             [true,0,false,0,0,0,2,500,0,false,0,25000,0,'Si','111',1],
             [true,0,false,0,.1,0,2,500,0,false,0,25000,0,'Si','111',-25],
             [true,3,false,31,.3,-.6,20,125,13,true,-28,12500,6,'Si','111',40],
@@ -241,7 +252,7 @@ async function test(browser) {
             [false,3,true,0,0,0,2,14,0,false,0,10000,5,'NaCl','200']
         ]) {
             const cfg = {laue,sigma,forward,energy,thickness,rock,crystal,hkl,
-                pi,km,ks,entry,entryX,rotation,alpha,azimuth};
+                pi,km,ks,entry,entryX,rotation,alpha,azimuth,surfaceAzimuth};
             const model=await prepare(catalog,cfg);
             if(thickness===5000 && !model.fan)
                 throw Error('Unexpected point-response solver at '+thickness+' µm');

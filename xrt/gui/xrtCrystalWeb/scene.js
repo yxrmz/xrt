@@ -1,5 +1,5 @@
 import {Mesh} from './renderer.js';
-import {sectionCorners} from './model.js';
+import {localNormal,sectionCorners} from './model.js';
 
 const ink=[.12,.22,.35,.86], water=[.035,.46,.48,.9], sky=[.22,.39,.83,.9];
 const orange=[.94,.34,.07,1], white=[1,1,1,.92];
@@ -42,6 +42,7 @@ export function scene(canvas,m,view) {
     // Frame the physical wafer, independently of the shape of the TT fan.
     const rx=m.sizeY/2, ry=m.sizeX/2;
     const ax=-rx, bx=rx;
+    const bounds=[p=>rx+p[0],p=>rx-p[0],p=>ry+p[1],p=>ry-p[1]];
     const zScale=view.trueScale ? 1 : .72*Math.max(rx,ry)/t;
     const size=Math.max(rx,ry,t,.5*t*t/Math.max(rx,ry));
     const k=Math.max(Math.abs(invR),Math.abs(invS));
@@ -49,7 +50,8 @@ export function scene(canvas,m,view) {
     // Keep the displayed curvature monotone as a slider moves.
     const amp=view.bend && k ?
         Math.max(1,.48/(size*(k+0.6e-6)*Math.max(1,zScale))) : 1;
-    const sp=Math.sin(phi),cp=Math.cos(phi);
+    const [hx,hy,cp]=m.normal, sp=Math.sin(phi);
+    const turn=m.surfaceAzimuth*Math.PI/180, cs=Math.cos(turn),ss=Math.sin(turn);
     const ca=Math.cos(view.az),sa=Math.sin(view.az),ce=Math.cos(view.el),se=Math.sin(view.el);
     const camera=view.perspective ? 1/(3.4*Math.hypot(rx,ry,.5*t*zScale)) : 0;
     const scale=view.zoom*(camera ? .91 : 1)*framingScale(W,H,rx,ry,t*zScale);
@@ -87,58 +89,64 @@ export function scene(canvas,m,view) {
             prev=p;
         }
     }
-    function halfEdge(a,b,dist,draw) {
-        const da=dist(a), db=dist(b);
-        if(da<0 && db<0)return;
-        if(da<0)a=between(a,b,da/(da-db));
-        else if(db<0)b=between(a,b,da/(da-db));
+    function clippedEdge(a,b,cuts,draw) {
+        for(const dist of cuts) {
+            const da=dist(a), db=dist(b);
+            if(da<0 && db<0)return;
+            if(da<0)a=between(a,b,da/(da-db));
+            else if(db<0)b=between(a,b,da/(da-db));
+        }
         draw(a,b);
     }
     function outline(front,dist) {
         const color=fade(ink,front ? .59 : .27);
         const border=(a,b)=>edge(a,b,color,1.2);
         for(const y of [-ry,ry]) {
-            for(const d of [0,t])halfEdge([ax,y,d],[bx,y,d],dist,border);
-            for(const x of [ax,bx])halfEdge([x,y,0],[x,y,t],dist,border);
+            for(const d of [0,t])clippedEdge([ax,y,d],[bx,y,d],[dist],border);
+            for(const x of [ax,bx])clippedEdge([x,y,0],[x,y,t],[dist],border);
         }
         for(const x of [ax,bx])for(const d of [0,t])
-            halfEdge([x,-ry,d],[x,ry,d],dist,border);
+            clippedEdge([x,-ry,d],[x,ry,d],[dist],border);
     }
-    // sp*x - cp*depth = const. Clip each representative (hkl) plane
-    // to the plate. Parameterize near-horizontal Bragg planes by x.
+    // Build the sheets in the frame of the cut, then clip their rotated
+    // grids to the fixed rectangular wafer. Here s = cs*x + ss*y.
     const planes=[];
-    const cx=-.5*t*cp, half=Math.abs(sp)*rx+.5*t*Math.abs(cp);
+    const span=Math.abs(cs)*rx+Math.abs(ss)*ry;
+    const across=Math.abs(ss)*rx+Math.abs(cs)*ry;
+    const cx=-.5*t*cp, half=Math.abs(sp)*span+.5*t*Math.abs(cp);
     for(let i=-3;i<=3;i++) {
         const b=cx+i*half/4;
-        let lo=ax, hi=bx;
+        let lo=-span, hi=span;
         if (Math.abs(cp)>1e-8 && Math.abs(sp)>1e-8) {
             const x0=b/sp, x1=(b+t*cp)/sp;
-            lo=Math.max(ax,Math.min(x0,x1)); hi=Math.min(bx,Math.max(x0,x1));
+            lo=Math.max(lo,Math.min(x0,x1)); hi=Math.min(hi,Math.max(x0,x1));
         }
         const xy=Math.abs(cp)<1e-8 ? u=>[b/sp,u*t] :
             u=>{const x=mix(lo,hi,u);return [x,(sp*x-b)/cp];};
         planes.push({xy,b,color:i%2?sky:water});
     }
-    if(sa*ce*sp+cp*se<0)planes.reverse();
+    if((sa*hx-ca*hy)*ce+cp*se/zScale<0)planes.reverse();
     function lattice(front) {
         const dist=p=>(front?near:-near)*side(p);
         outline(front,dist);
         if(!view.planes)return;
+        const cuts=m.surfaceAzimuth ? [dist,...bounds] : [dist];
         for(const {xy,color} of planes) {
             const fill=fade(color,front ? .105 : .19);
             const fine=fade(color,front ? .20 : .32);
             const line=(a,b)=>mesh.line(at(...a),at(...b),fine);
             let last;
             for(let i=0;i<=12;i++) {
-                const [x,d]=xy(i/12), row=[];
+                const [s,d]=xy(i/12), row=[];
                 for(let j=0;j<=16;j++) {
-                    const p=[x,(j-8)*ry/8,d];
+                    const q=(j-8)*across/8;
+                    const p=[cs*s-ss*q,ss*s+cs*q,d];
                     row.push(p);
-                    if(j&&i)polygon(clip([last[j-1],last[j],p,row[j-1]],dist),fill);
-                    if(j&&i%3===0)halfEdge(row[j-1],p,dist,line);
+                    if(j&&i)polygon(cuts.reduce(clip,[last[j-1],last[j],p,row[j-1]]),fill);
+                    if(j&&i%3===0)clippedEdge(row[j-1],p,cuts,line);
                     if(j%2===0) {
-                        if(i)halfEdge(last[j],p,dist,line);
-                        if(i%3===0 && view.dots && dist(p)>0)
+                        if(i)clippedEdge(last[j],p,cuts,line);
+                        if(i%3===0 && view.dots && dist(p)>0 && bounds.every(test=>test(p)>=-1e-9))
                             mesh.dot(at(...p),1.9,fade(color,front ? .78 : .62));
                     }
                 }
@@ -151,7 +159,6 @@ export function scene(canvas,m,view) {
     // four side faces without stretching the map or its exit profile.
     const corners=sectionCorners(m);
     const [a,b,c,d]=corners;
-    const bounds=[p=>rx+p[0],p=>rx-p[0],p=>ry+p[1],p=>ry-p[1]];
     const cuts=bounds.filter(test=>corners.some(p=>test(p)<0));
     const inside=points=>cuts.reduce(clip,points);
     const border=inside(corners);
@@ -170,7 +177,7 @@ export function scene(canvas,m,view) {
         edge(border[i],border[(i+1)%border.length],fade(ink,.7),1.2);
     // A lattice trace is the intersection of H.r = b with the cut polygon.
     if(view.planes)for(const {b:level} of planes) {
-        const offset=([x,y,d])=>sp*x-cp*d-level;
+        const offset=([x,y,d])=>hx*x+hy*y-cp*d-level;
         const hits=[];
         for(let i=0;i<border.length;i++) {
             const p=border[i],q=border[(i+1)%border.length];
@@ -195,7 +202,8 @@ export function scene(canvas,m,view) {
             };
             const u=amp*x*invR,v=amp*y*invS;
             arrow(-u*zScale,-v*zScale,1,sky);
-            arrow((sp-u*cp)*zScale,-v*cp*zScale,cp+u*sp,water);
+            const [a,b,c]=localNormal(m.normal,u,v);
+            arrow(a*zScale,b*zScale,c,water);
         }
     }
     // Moving the entry point translates the incident ray without rocking it.

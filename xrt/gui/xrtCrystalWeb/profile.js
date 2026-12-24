@@ -61,7 +61,7 @@ export function exitProfile(m,row,$) {
         $('cursor').style.left=(e.clientX-box.getBoundingClientRect().left)+'px';
         const [a,b]=sectionPoint(m,x,rear ? m.thickness : 0);
         const dx=-m.along*(b-m.sagittal), dy=m.along*(a-m.meridian);
-        $('faceLabel').textContent=(m.azimuth ? 'ΔX '+(+dx.toFixed(2))+' · ' : '')+
+        $('faceLabel').textContent=(m.azimuth || m.surfaceAzimuth ? 'ΔX '+(+dx.toFixed(2))+' · ' : '')+
             'ΔY '+(+dy.toFixed(2))+' µm';
         $('exitValue').textContent='I '+intensity(at(x));
     };

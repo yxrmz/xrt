@@ -55,9 +55,11 @@ function canvas(el) {
     return {ctx,line,w,h};
 }
 
-export function orientation({rotation,azimuth,phi,cut},cell,$) {
+export function orientation({rotation,azimuth,surfaceAzimuth,phi,cut},cell,$) {
     const a=rotation*Math.PI/180, c=Math.cos(phi),s=Math.sin(phi);
     const teal='#007f78',navy='#3b5db8';
+    const turn=surfaceAzimuth*Math.PI/180;
+    $('cutLabel').textContent=surfaceAzimuth ? 'Cut at '+surfaceAzimuth+'° about Z' : 'Meridional section';
     {
         const {ctx,line,w,h}=canvas($('side'));
         const L=w*.45,r=Math.min(h*.44,L*.84),b=r*.44;
@@ -113,5 +115,5 @@ export function orientation({rotation,azimuth,phi,cut},cell,$) {
     }
     const modulus=$('modulus');
     modulus.textContent=cell.compliance ?
-        (1/compliance(cell,cut.vector,phi,a)[0][0]).toFixed(1)+' GPa' : 'Unavailable';
+        (1/compliance(cell,cut.vector,phi,a,turn)[0][0]).toFixed(1)+' GPa' : 'Unavailable';
 }

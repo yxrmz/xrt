@@ -19,25 +19,34 @@ export function sectionCorners(m) {
             sectionPoint(m,right,t),sectionPoint(m,left,t)];
 }
 
-// Positive azimuth is a right-handed rotation about H = (sp,0,cp).
+// Local reciprocal vector at the entrance, to first order in the surface
+// slopes u and v. Use the same rotation for the field and the cutaway.
+export function localNormal([hx,hy,hz],u,v) {
+    return [hx-u*hz,hy-v*hz,hz+u*hx+v*hy];
+}
+
+// Set beam skew about H, then rotate the whole section around +Z.
 // Use outward Z for the unit directions and inward depth for transport.
 function geometry(cfg, thetaB, phi, strain, h) {
-    const {laue,rock,azimuth=0}=cfg;
+    const {laue,rock,azimuth=0,surfaceAzimuth=0}=cfg;
     const along=laue ? -1 : 1;
     const meridian=along*cfg.entry, sagittal=-along*(cfg.entryX ?? 0);
     const sp=Math.sin(phi), cp=Math.cos(phi);
     const ca=Math.cos(azimuth*rad), sa=Math.sin(azimuth*rad);
+    const cs=Math.cos(surfaceAzimuth*rad), ss=Math.sin(surfaceAzimuth*rad);
+    const rotate=(x,y)=>[cs*x-ss*y,ss*x+cs*y];
+    const normal=[sp*cs,sp*ss,cp];
     function direction(angle) {
         const c=Math.cos(angle), s=Math.sin(angle);
-        return [c*ca*cp-s*sp, c*sa, -c*ca*sp-s*cp];
+        return [...rotate(c*ca*cp-s*sp,c*sa), -c*ca*sp-s*cp];
     }
     const nominal=thetaB+rock*1e-6;
     const beam=direction(nominal);
-    const {invR,invS,c1,c2}=strain;
+    const {invR,invS,c1,c2,c3}=strain;
     // Keep the incident beam fixed as the entry point moves. Project it
     // onto the local reciprocal vector from BentLaue2D.local_n_depth.
-    const u=meridian*invR, v=sagittal*invS;
-    const sine=(Math.sin(nominal)+Math.cos(nominal)*(u*ca+v*cp*sa))/Math.hypot(1,u,v*cp);
+    const [nx,ny,nz]=localNormal(normal,meridian*invR,sagittal*invS);
+    const sine=-(beam[0]*nx+beam[1]*ny+beam[2]*nz)/Math.hypot(nx,ny,nz);
     const theta=Math.asin(Math.min(1,sine));
     const [x0,y0,incident]=direction(theta);
     const [xh,yh,outgoing]=direction(-theta);
@@ -45,18 +54,21 @@ function geometry(cfg, thetaB, phi, strain, h) {
         throw Error('The angle to the planes must be between 0° and 90°. Check rocking and beam entry.');
     if (!(incident < -1e-10 && (laue ? outgoing < -1e-10 : outgoing > 1e-10))) {
         const limit=Math.acos(Math.min(1,Math.abs(Math.tan(theta)*cp/sp)))/rad;
-        throw Error(laue && limit>0 ? 'Laue requires |beam azimuth| below '+limit.toFixed(3)+'° at this cut.' :
-            'The beam crosses the wrong face for this geometry. Check the cut, rocking and beam azimuth.');
+        throw Error(laue && limit>0 ? 'Laue requires |beam skew| below '+limit.toFixed(3)+'° at this cut.' :
+            'The beam crosses the wrong face for this geometry. Check the cut, rocking and beam skew.');
     }
     const length=Math.hypot(ca,cp*sa);
-    const ex=ca/length, ey=cp*sa/length, skew=sp*sa/length;
+    const [ex,ey]=rotate(ca/length,cp*sa/length);
+    const skew=sp*sa/length;
     const ax=-x0/incident, ay=-y0/incident, bx=-xh/outgoing, by=-yh/outgoing;
     const v0=ex*ax+ey*ay, vh=ex*bx+ey*by;
     // Contract the Hessian of Phi = H.u with the two characteristics
     // (ax,ay,1), (bx,by,1), and with the surface trace (ex,ey,0).
-    const gradient=h*(cp*(c1+invR*ax*bx+invS*ay*by)+sp*(c2+invR*(ax+bx)));
-    const chirp=h*(cp*(invR*ex*bx+invS*ey*by)+sp*invR*ex)/(vh-v0);
-    return {azimuth,along,meridian,sagittal,beam,theta,incident,outgoing,ex,ey,skew,
+    const [hx,hy]=normal;
+    const gradient=h*(cp*(c1+invR*ax*bx+invS*ay*by)+
+        hx*(c2+invR*(ax+bx))+hy*(c3+invS*(ay+by)));
+    const chirp=h*(invR*ex*(cp*bx+hx)+invS*ey*(cp*by+hy))/(vh-v0);
+    return {azimuth,surfaceAzimuth,normal,along,meridian,sagittal,beam,theta,incident,outgoing,ex,ey,skew,
             offset:(theta-thetaB)*1e6,v0,vh,gradient,chirp};
 }
 
@@ -70,7 +82,8 @@ export async function prepare(catalog, cfg) {
     const spec = {
         optic: km || ks ? 'bent' : 'crystal', crystal:name, hkl, table: cfg.table ?? 'Chantler total',
         thickness: t/1000, geometry: laue ? 'Laue reflected' : 'Bragg reflected',
-        asymmetry: alpha, rotation, rm: km ? 1/km : 0, rs: ks ? 1/ks : 0, axis: 'angle'
+        asymmetry: alpha, rotation, surfaceAzimuth: cfg.surfaceAzimuth,
+        rm: km ? 1/km : 0, rs: ks ? 1/ks : 0, axis: 'angle'
     };
     const {columns: [column], coefficients, strain} = await crystal(catalog, spec, [energy]);
     const {thetaB,ch,cb,chi0} = column;

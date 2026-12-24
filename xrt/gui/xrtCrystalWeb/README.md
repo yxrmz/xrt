@@ -42,10 +42,10 @@ local file does not serve the ES modules and data tables.
 * The cutaway opens in perspective. Choose Orthographic for parallel
   projection. Drag to orbit at fixed magnification, scroll or pinch to zoom
   and double-click to reset the camera. You can rotate all the way to
-  either pole. At symmetric cut and zero azimuth, +Y follows the incident beam projected
+  either pole. At symmetric cut with both rotations at zero, +Y follows the incident beam projected
   onto the central tangent plane, X is sagittal and +Z points out of the
   entrance face. These axes stay fixed as the cut sweeps through normal
-  incidence. At zero azimuth ΔY decreases to the right in Laue and increases in Bragg.
+  incidence. With both rotations at zero, ΔY decreases to the right in Laue and increases in Bragg.
 * **Width X** and **Length Y** set the lateral dimensions from 10 µm to
   100 mm on logarithmic sliders. Numeric entries are in µm. Thickness runs
   from 5 to 5000 µm. Entry X and Y are measured from the centre of the
@@ -64,7 +64,13 @@ local file does not serve the ES modules and data tables.
 * The cut angle is measured from symmetric Bragg or symmetric Laue.
   In-plane rotation acts about the reciprocal vector before introducing
   the cut. The full anisotropic orientation enters the strain calculation.
-* **Beam azimuth** rotates the incident wave vector about the reference
+* **Surface azimuth** turns the cut crystal and beam together about the
+  outward wafer normal +Z. The entry point, outline and bending axes stay
+  fixed. With zero beam skew, the section follows Y at 0°, runs diagonally
+  at ±45° and follows X at ±90°. Positive angles rotate +Y toward −X.
+  The crystal's elastic tensor rotates with the cut before the two signed
+  curvatures are applied in wafer coordinates.
+* **Beam skew** rotates the incident wave vector about the reference
   reciprocal vector H, following the right-hand rule. The wafer, entry
   point and angle to the reference planes stay fixed. The orange arrow
   in **Along H** shows the beam projection. The Laue slider stops just
@@ -83,9 +89,9 @@ local file does not serve the ES modules and data tables.
   Log scale displays four decades. With it disabled the colors follow the
   square root of intensity. Switching geometry selects an initial
   rocking offset and asymmetry while keeping all three crystal dimensions.
-* The **Exit** curve shares the map's horizontal coordinate. For a skew
+* The **Exit** curve shares the map's horizontal coordinate. For a rotated
   section, Δs measures distance parallel to its intersection with the
-  entrance face, with the same sign convention as ΔY at zero azimuth.
+  entrance face, with the same sign convention as ΔY at zero rotation.
   The origin at each depth is the closest point on that line to the beam
   entry. Hover or touch either plot for exit intensity and the corresponding
   ΔX and ΔY on the selected face. The curve

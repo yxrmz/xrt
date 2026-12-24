@@ -251,11 +251,16 @@ of the plotted spectrum. The color scale is relative to the visible
 maximum and the profile is normalized to its own peak. These are field
 intensities without the flux correction used for reflectivity.
 
-**Beam azimuth** rotates the incident direction around the reference
-reciprocal vector H while keeping the rocking angle fixed. It affects
-the diffraction volume only. The spectrum and energy–angle map remain
-coplanar. **In-plane** changes the crystal orientation before cutting.
-For nonzero azimuth, Δs runs along the intersection of the diffraction
+**Rocking** changes the angle to the lattice planes. **Beam skew** rotates
+the beam around the reciprocal vector H at fixed rocking. **Surface azimuth**
+turns the beam and cut crystal together about the wafer normal +Z while
+the entry point and both bending axes stay fixed. With zero skew, try
+0°, 45° and 90° to move the section from Y through the diagonal to X.
+**In-plane** changes the crystal orientation before cutting.
+
+Beam skew and surface azimuth apply only to the diffraction volume.
+The spectrum and energy–angle map remain coplanar at zero surface azimuth.
+With either rotation active, Δs runs along the intersection of the diffraction
 plane with each constant-depth plane. Hover over the map or exit curve
 to read both ΔX and ΔY at the exit. Use **Fit field** if the skew section
 extends beyond the displayed wafer.

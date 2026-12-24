@@ -1,4 +1,4 @@
-import {beamAzimuth,createViewer,defaultPalette,slider as makeSlider} from './viewer.js';
+import {beamSkew,createViewer,defaultPalette,slider as makeSlider,surfaceAzimuth} from './viewer.js';
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 
@@ -34,7 +34,7 @@ function configure() {
     $('crystal').onchange=refresh;
     slider('beam','energy','Energy (eV)',5000,50000,1,10000);
     slider('beam','rock','Rocking (µrad)',-1000,1000,.5,0);
-    controls.azimuth=beamAzimuth($('beam'),refresh);
+    controls.azimuth=beamSkew($('beam'),refresh);
     slider('beam','sigma','Beam σ (µm)',0,15,.1,0);
     slider('beam','entryX','Entry X (µm)',-250,250,.5,0);
     slider('beam','entry','Entry Y (µm)',-500,500,.5,0);
@@ -42,6 +42,7 @@ function configure() {
     slider('cut','sizeY','Length Y (µm)',10,100000,1,1000,true);
     slider('cut','thickness','Thickness (µm)',5,5000,1,100);
     slider('cut','alpha','Asymmetry (°)',-55,55,.1,8);
+    controls.surfaceAzimuth=surfaceAzimuth($('cut'),refresh);
     slider('cut','rotation','In-plane (°)',0,360,1,0);
     slider('bend','km','Meridional',-20,20,.01,.33);
     slider('bend','ks','Sagittal',-20,20,.01,-.5);

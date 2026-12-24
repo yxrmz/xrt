@@ -54,7 +54,7 @@ export async function structure(cell, {hkl, d}, table) {
     };
 }
 
-export function orientationMatrix([x, y, z], phi, rotation) {
+export function orientationMatrix([x, y, z], phi, rotation, surfaceAzimuth=0) {
     // TTcrystal aligns the reciprocal vector with z, rotates in-plane
     // about z and finally tilts the crystal about y into the surface frame.
     const r = Math.hypot(x, y), u = r ? y/r : 0, v = r ? -x/r : -1;
@@ -67,13 +67,17 @@ export function orientationMatrix([x, y, z], phi, rotation) {
     ];
     const a = Math.cos(rotation), b = Math.sin(rotation);
     const p = Math.cos(phi), q = Math.sin(phi);
-    return product(product([[p,0,q],[0,1,0],[-q,0,p]],
-                           [[a,-b,0],[b,a,0],[0,0,1]]), align);
+    const cut = product(product([[p,0,q],[0,1,0],[-q,0,p]],
+                                 [[a,-b,0],[b,a,0],[0,0,1]]), align);
+    // Rotate the cut crystal into the fixed bending axes of the wafer.
+    if (!surfaceAzimuth) return cut;
+    const C = Math.cos(surfaceAzimuth), S = Math.sin(surfaceAzimuth);
+    return product([[C,-S,0],[S,C,0],[0,0,1]], cut);
 }
 
-export function compliance(cell, vector, phi, rotation) {
+export function compliance(cell, vector, phi, rotation, surfaceAzimuth=0) {
     if (!cell.compliance) throw new Error('Elastic constants unavailable. Choose a flat crystal or another material.');
-    const R = orientationMatrix(vector, phi, rotation);
+    const R = orientationMatrix(vector, phi, rotation, surfaceAzimuth);
     // Voigt notation uses twice the tensor shear strain.
     const axes = [[0,0],[1,1],[2,2],[1,2],[0,2],[0,1]];
     const M = axes.map(([i,j]) => axes.map(([k,l]) =>

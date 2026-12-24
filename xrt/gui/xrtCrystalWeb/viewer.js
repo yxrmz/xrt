@@ -66,9 +66,15 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
     return {number,range,initial,update,get value(){return value;}};
 }
 
-export function beamAzimuth(group,notify) {
-    const c=slider(group,'azimuth','Beam azimuth (°)',-180,180,'any',0,notify,{digits:2});
-    c.range.title=c.number.title='Rotate the incident beam around H at fixed angle to the planes. Applies to the diffraction volume only.';
+export function surfaceAzimuth(group,notify) {
+    const c=slider(group,'surfaceAzimuth','Surface azimuth (°)',-180,180,'any',0,notify,{digits:2});
+    c.range.title=c.number.title='Rotate the crystal planes and beam around +Z. With zero skew, 0° follows Y and 90° follows X. The bending axes stay fixed.';
+    return c;
+}
+
+export function beamSkew(group,notify) {
+    const c=slider(group,'azimuth','Beam skew (°)',-180,180,'any',0,notify,{digits:2});
+    c.range.title=c.number.title='Rotate only the beam around the lattice normal H at fixed angle to the planes. Zero gives coplanar diffraction.';
     c.setLimits=(laue,alpha,theta)=>{
         // In Laue both characteristics must enter the plate. Keep a
         // selected angle visible if a probe change crosses the limit.
@@ -199,7 +205,8 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                     'Unit-area impulse. Colors are relative to the map maximum.';
                 $('grid').textContent=(m.sigma?'Gaussian':m.fan?'Point source · 64 probes':'Point source')+
                     ' · '+N+' × '+(STEPS+1);
-                $('sectionLabel').textContent=m.azimuth ? 'Along section Δs (µm)' : 'ΔY from entry (µm)';
+                $('sectionLabel').textContent=m.azimuth || m.surfaceAzimuth ?
+                    'Along section Δs (µm)' : 'ΔY from entry (µm)';
                 ticks('xaxis',m.along*m.left,m.along*m.right);
                 ticks('zaxis',0,m.thickness,true);
                 exitProfile(m,exit,$);
