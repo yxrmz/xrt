@@ -258,7 +258,7 @@ async function grating(catalog, cfg, energies) {
             const z = Math.sin(angle*pi/180), t = Math.cos(angle*pi/180);
             const shift = order*step;
             const beta = Math.sqrt(Math.max(0, z*z - shift*(2*t + shift)));
-            // Only the reduced and C-method kernels mirror positive orders.
+            // Only the RFB and C-method kernels mirror positive orders.
             // The slab kernel reads the signed column in the original frame.
             const signed = !stacked && !width && order > 0 ? -step : step;
             pack(j, z, t, signed, k, chi, beta);

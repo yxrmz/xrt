@@ -67,7 +67,7 @@ async function calculate({id, config, view, detail, restore}) {
     const backend = accelerated ? 'WebGPU FP32' + (plan?.label ?? '') : 'CPU FP64';
     if (config.predict && config.optic === 'laminar' && (config.density < 400 ||
         (config.axis === 'angle' ? config.fixed : Math.min(x[0],x[x.length-1])) < 300)) {
-        reason = [reason,'Below 300 eV or 400 lines/mm the reduced basis can miss strong coupling. '+
+        reason = [reason,'Below 300 eV or 400 lines/mm RFB can miss strong coupling. '+
             'Check the result with the Adaptive scan basis.'].filter(Boolean).join(' · ');
     }
     const widths = (config.adaptive || config.predict) && new Set();

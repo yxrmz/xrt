@@ -20,7 +20,7 @@ export function scanBasis(cfg, {step, k, chi}, angle) {
     const envelope = delta/(2*Math.PI*step*Math.abs(Math.cos(theta)));
     const coupling = envelope*Math.sin(Math.PI*cfg.aspect);
     if (laminar) {
-        // Very thick grooves can exhaust the reduced solver's pole retry.
+        // Very thick grooves can exhaust the RFB solver's pole retry.
         const deep = 10*k*cfg.depth*Math.sqrt(z*z+delta) > 128;
         if (coupling > 1.5) {
             if (delta > .4) {
@@ -107,7 +107,7 @@ export function stackSelector(cfg) {
     };
 }
 
-// Predict the number of explicit waves in the reduced solver. Keep the
+// Predict the number of explicit waves in the RFB solver. Keep the
 // original 0..-7 and both perturbative quartets. Newly open waves on the
 // opposite side can no longer be represented by the quartets alone.
 export function reducedSelector(cfg) {

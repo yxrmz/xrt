@@ -340,14 +340,15 @@ order has zero efficiency. Thickness and groove depth are in nm.
   greater than zero and at most one. At one the surface is continuous and
   only order zero propagates. The worker loads precomputed Fourier tables for
   common fractions and computes other tables locally in FP64.
-- **Scan basis** defaults to **Bethe predictor** for laminar and multilayer
-  gratings. It chooses a basis independently for each ray
+- **Scan basis** defaults to **RFB · Bethe predictor** for laminar gratings
+  and **Bethe predictor** for multilayer gratings. The predictor chooses a basis for each ray
   before batching. The status shows the widths used in curves and maps.
   Real-space field maps keep their own **Orders ±** setting.
-- For laminar and blazed gratings the predictor starts from the 8+4+4
-  reduced basis. Select **Reduced 8+4+4** to keep that width fixed.
+- For laminar and blazed gratings the predictor starts from the **Reduced
+  Fourier Basis (RFB)** with eight explicit orders and two groups of four
+  auxiliary fields. Select **RFB 8+4+4** to keep that width fixed.
   Check laminar results with **Adaptive** below 300 eV or 400 lines/mm.
-  A converged reduced solution can still have substantial truncation error.
+  A converged RFB solution can still have substantial truncation error.
 - For multilayer gratings the predictor selects ±7, ±8, ±9, ±11 or ±15
   for reflection and transmission. A width of ±N includes order zero and
   both signs through N. **Fixed ±7** keeps the original 15 orders.
@@ -357,7 +358,7 @@ order has zero efficiency. Thickness and groove depth are in nm.
   uses dielectric contrast relative to the spacing of adjacent orders,
   land fraction, groove depth, the requested order and proximity to
   multilayer Bragg peaks. See `gratingBasis.js`. Weakly coupled rays can
-  use ±3 or ±5. Laminar rays may retain the projected basis or switch
+  use ±3 or ±5. Laminar rays may retain the RFB projection or switch
   to symmetric slab matching. Strong VUV coupling can require ±125 or
   ±165 and be very slow. Multilayer scans currently stop at ±15.
   These rules estimate the required width. They cannot guarantee
@@ -377,7 +378,7 @@ order has zero efficiency. Thickness and groove depth are in nm.
   solver and shifts the accumulated reflection into the next slice's frame.
   The final phase refers to the groove crest. Both polarizations use the
   same geometry.
-- The **C-method** group offers the Bethe predictor, fixed 8+4+4 and
+- The **C-method** group offers **RFB · Bethe predictor**, **RFB 8+4+4** and
   symmetric ±12, ±16 and ±25 bases. These can be faster for shallow
   profiles. Check steep facets against RCWA. A nearly vertical antiblaze
   can give a smooth but inaccurate C-method curve even in a wide basis.
@@ -430,7 +431,7 @@ support. Normal incidence is 90°.
   quadrature in (r/R)². The CSV contains efficiency η for each point.
 
 The browser uses the desktop WGSL solver with Fourier truncation 7.
-**Reduced (auto)** pairs opposite orders at normal incidence and reduces
+**RFB (auto)** pairs opposite orders at normal incidence and reduces
 tilted rays only for weak material phases and small phase spreads away
 from cutoff. **Fourier slab** retains all 15 signed modes. The worker
 computes vacuum carrier phases, cutoff differences, support admittance
@@ -506,7 +507,7 @@ all four scattering table choices and non-square maps spanning multiple batches.
 The diffraction tests compare flat crystal phases with the analytical solution
 and check packed browser inputs and phase factors against the desktop runner
 for bent crystals, all three grating types and zone plates. These tests run without a GPU.
-They also check the modal reference against laminar RK45, reduced laminar
+They also check the modal reference against laminar RK45, laminar RFB
 projections against full Fourier solutions, multilayer and zone plate complex
 amplitudes against modal matching, and bent crystals against adaptive integration.
 
@@ -598,7 +599,7 @@ python tests/gui/benchmark_diffraction.py check-random --stress
 Blazed gratings use a separate full Fourier RK45 reference at ±35 with
 ±45 spot checks. See `tests/gui/benchmark_blazed.py` for the commands.
 
-### Reduced basis with a Bethe predictor
+### Reduced Fourier Basis (RFB) with a Bethe predictor
 
 The [strong and weak beam criterion](https://doi.org/10.1016/j.ultramic.2015.09.006)
 from electron diffraction motivates the predictor. For each ray

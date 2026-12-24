@@ -263,7 +263,7 @@ class XRT_WGPU:
         # Allow for three separately aligned workgroup scalars and padding.
         capacity = (self.device.limits['max-compute-workgroup-storage-size'] - 48)//8
         if fixed > capacity:
-            raise ValueError('Reduced grating workspace exceeds WebGPU workgroup memory.')
+            raise ValueError('RFB grating workspace exceeds WebGPU workgroup memory.')
         compact = fixed + 3*nn > capacity
         scratch = 3*nn*8 if compact else 0
         workspace = fixed if compact else fixed + 3*nn

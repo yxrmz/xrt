@@ -129,7 +129,7 @@
             <option value="whole">Whole plate</option>
           </select></label>
           <label>Zone solver<select id="zoneSolver">
-            <option value="auto">Reduced (auto)</option>
+            <option value="auto" title="Reduced Fourier Basis">RFB (auto)</option>
             <option value="full">Fourier slab</option>
           </select></label>
           <label id="periodLabel">Local period (nm)<input id="period" type="number" min="0" step="any" value="60" required></label>
@@ -172,17 +172,17 @@
         <label id="linkLabel" hidden><input type="checkbox" id="linkFacets">Antiblaze = 90° − blaze</label>
         <label id="binaryBasisLabel" hidden>Scan basis
           <select id="binaryBasis">
-            <option value="predict" selected>Bethe predictor</option>
+            <option value="predict" selected>RFB · Bethe predictor</option>
             <option value="adaptive">Adaptive</option>
-            <option value="fixed">Reduced 8+4+4</option>
+            <option value="fixed">RFB 8+4+4</option>
           </select>
         </label>
         <label id="blazeBasisLabel" hidden>Scan solver
           <select id="blazeBasis">
             <option value="rcwa" selected>RCWA</option>
             <optgroup label="C-method">
-              <option value="predict">Bethe predictor</option>
-              <option value="">Reduced 8+4+4</option>
+              <option value="predict">RFB · Bethe predictor</option>
+              <option value="">RFB 8+4+4</option>
               <option value="12">Symmetric ±12</option>
               <option value="16">Symmetric ±16</option>
               <option value="25">Symmetric ±25</option>

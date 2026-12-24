@@ -274,8 +274,10 @@ function layout() {
     const rcwa = optic() === 'blazed' && ui('blazeBasis').value === 'rcwa';
     show(ui('rcwaSettings'), rcwa);
     show(ui('binaryBasisLabel'), optic() === 'laminar' || ml);
+    ui('binaryBasis').querySelector('[value="predict"]').textContent = ml ?
+        'Bethe predictor' : 'RFB · Bethe predictor';
     ui('binaryBasis').querySelector('[value="fixed"]').textContent = ml ?
-        'Fixed ±7' : 'Reduced 8+4+4';
+        'Fixed ±7' : 'RFB 8+4+4';
     if (ui('linkFacets').checked) ui('antiblaze').disabled = true;
     ui('backend').querySelector('[value=cpu]').disabled = !planar;
     if (!planar && ui('backend').value === 'cpu') ui('backend').value = 'gpu';
@@ -298,17 +300,19 @@ function layout() {
         checkerboard:'Equal thicknesses · Offset by one layer'
     };
     const truncation = +ui('blazeBasis').value;
-    const basis = ui(optic() === 'blazed' ? 'blazeBasis' : 'binaryBasis').value;
+    const basisMenu = ui(optic() === 'blazed' ? 'blazeBasis' : 'binaryBasis');
+    const basis = basisMenu.value;
+    basisMenu.title = !ml && ['predict', 'fixed', ''].includes(basis) ? 'Reduced Fourier Basis' : '';
     const method = rcwa ? 'RCWA · Horizontal slices' : basis === 'predict' ?
-        (ml ? 'Bethe predictor · ±7…±15' : 'Reduced basis · Bethe predictor') : '';
+        (ml ? 'Bethe predictor · ±7…±15' : 'RFB · Bethe predictor') : '';
     ui('profile').textContent = optic() === 'blazed' ?
         'Triangular grooves · ' + (method ||
-            (truncation ? `${2*truncation+1} Fourier orders` : 'Reduced basis 8+4+4')) :
+            (truncation ? `${2*truncation+1} Fourier orders` : 'RFB 8+4+4')) :
         number('aspect') === 1 ?
         'Full land · Only order 0 propagates.' :
         (ml ? stackInfo[preset] : 'Rectangular grooves') + ' · ' +
         (method || (basis === 'adaptive' ? 'Adaptive basis' :
-            ml ? '15 Fourier orders' : 'Reduced basis 8+4+4'));
+            ml ? '15 Fourier orders' : 'RFB 8+4+4'));
     if (ml && ui('base').value.trim().toLowerCase() === 'auto')
         ui('profile').textContent += transmitting ? ' · Base 0 nm' : ' · Semi-infinite base';
     if (!rcwa && optic() === 'blazed' && Math.max(number('blaze'),number('antiblaze')) > 6)
@@ -691,6 +695,7 @@ worker.onmessage = ({data}) => {
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
     const used = config.optic === 'bent' ? ' · SGE' :
         config.rcwa ? ` · RCWA ±${config.rcwa.orders} · ${config.rcwa.slices} slices` :
+        config.optic === 'zonePlate' ? (config.full ? ' · Fourier slab' : ' · RFB (auto)') :
         data.widths ? ' · '+data.widths.join(', ') : '';
     ui('status').textContent = `${data.backend}${used} · ${points} points · ${Math.round(data.elapsed)} ms`;
     if (data.fields || data.efficiency) {
