@@ -14,7 +14,33 @@ from xrt.gui.commons.crystalscan import parse_hkl
 from xrt.backends.raycing.materials import crystals
 
 
+def phase_hessian(cfg, crystal, normal, phi, turn):
+    """Rotate the cut elastic tensor with pyTTE, keeping wafer radii fixed."""
+    from xrt.backends.raycing.pyTTE_x import TTcrystal, Quantity
+    from xrt.backends.raycing.pyTTE_x.deformation import anisotropic_plate_fixed_shape
+    from xrt.backends.raycing.pyTTE_x.elastic_tensors import rotate_elastic_matrix
+
+    km, ks = cfg['km']*1e-6, cfg['ks']*1e-6
+    c1 = c2 = c3 = 0.
+    if getattr(crystal, 'nu', None) is not None:
+        c1 = crystal.nu/(1-crystal.nu)*(km+ks)
+    elif km or ks:
+        rm, rs = 1/km if km else np.inf, 1/ks if ks else np.inf
+        cut = TTcrystal(crystal=cfg['crystal'], xrt_crystal=crystal, hkl=crystal.hkl,
+                        thickness=Quantity(cfg['thickness'], 'um'), debye_waller=1,
+                        Rx=Quantity(rm, 'um'), Ry=Quantity(rs, 'um'),
+                        asymmetry=Quantity(phi, 'rad'),
+                        in_plane_rotation=Quantity(cfg['rotation'], 'deg'))
+        elastic = rotate_elastic_matrix(cut.S.in_units('GPa^-1'), 'S', turn.as_matrix())
+        c1, c2, _, c3, _ = anisotropic_plate_fixed_shape(
+            rm, rs, elastic, cfg['thickness'])[-1]
+    x, y, z = normal * (2*np.pi/crystal.d*1e4)
+    return np.array([[z*km, 0, -x*km], [0, z*ks, -y*ks],
+                     [-x*km, -y*ks, x*c2+y*c3+z*c1]])
+
+
 def local_slab(cfg):
+    from scipy.spatial.transform import Rotation
     from xrt.backends.raycing.materials import pytte_fourier as tt
 
     t, energy = cfg['thickness'], cfg['energy']
@@ -26,20 +52,19 @@ def local_slab(cfg):
     along = -1 if cfg['laue'] else 1
     u = along*cfg['entry']*cfg['km']*1e-6
     v = -along*cfg['entryX']*cfg['ks']*1e-6
-    h = np.array([np.sin(phi)-u*np.cos(phi), -v*np.cos(phi), np.cos(phi)+u*np.sin(phi)])
     k = np.array([np.cos(theta+phi), 0., -np.sin(theta+phi)])
     azimuth = np.radians(cfg.get('azimuth', 0))
     normal = np.array([np.sin(phi), 0., np.cos(phi)])
-    if azimuth:
-        from scipy.spatial.transform import Rotation
-        k = Rotation.from_rotvec(azimuth*normal).apply(k)
+    turn = Rotation.from_euler('z', cfg.get('surfaceAzimuth', 0), degrees=True)
+    k = turn.apply(Rotation.from_rotvec(azimuth*normal).apply(k))
+    normal = turn.apply(normal)
+    h = normal + np.cross([v, -u, 0.], normal)
     local = np.arcsin(-k.dot(h)/np.linalg.norm(h))
-    slab = tt.prepare(crystal, energy, local,
-                      alpha=np.radians(cfg['alpha']), rotation=np.radians(cfg['rotation']),
-                      rm=1000/cfg['km'] if cfg['km'] else None,
-                      rs=1000/cfg['ks'] if cfg['ks'] else None)
-    if not azimuth:
-        return slab
+    if not azimuth and not cfg.get('surfaceAzimuth'):
+        return tt.prepare(crystal, energy, local,
+                          alpha=np.radians(cfg['alpha']), rotation=np.radians(cfg['rotation']),
+                          rm=1000/cfg['km'] if cfg['km'] else None,
+                          rs=1000/cfg['ks'] if cfg['ks'] else None)
 
     # Independent construction: rotate the wafer into the diffraction plane,
     # use the ordinary NumPy solver at the apparent cut, then express its
@@ -53,9 +78,7 @@ def local_slab(cfg):
     cut = np.arctan2(normal @ trace, -normal @ inward)
     flat = tt.prepare(crystal, energy, local,
                       alpha=cut-(np.pi/2 if cfg['laue'] else 0))
-    yy = 2*np.pi/crystal.d*1e4*np.cos(phi)*cfg['ks']*1e-6
-    hessian = np.array([[slab.xx, 0, -slab.xz], [0, yy, 0],
-                        [-slab.xz, 0, slab.zz]])
+    hessian = phase_hessian(cfg, crystal, normal, phi, turn)
     basis = np.array([trace, scale*inward])
     projected = basis @ hessian @ basis.T
     return replace(flat, v0=scale*flat.v0, vh=scale*flat.vh,
@@ -153,7 +176,7 @@ class TestCrystalWeb(unittest.TestCase):
         self.assertGreaterEqual(len(cases), 24)
         for cfg, model, samples in cases:
             with self.subTest(cfg=cfg):
-                if cfg.get('azimuth'):
+                if cfg.get('azimuth') or cfg.get('surfaceAzimuth'):
                     slab = local_slab(cfg)
                     np.testing.assert_allclose([model['v0'], model['vh'], model['gradient'],
                                                 model['chirp']],

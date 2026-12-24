@@ -106,7 +106,8 @@ export async function crystal(catalog, cfg, energies) {
         invS = cfg.rs ? 1e-6/cfg.rs : 0;
         c1 = cell.nu/(1-cell.nu)*(invR + invS);
     } else if (!flat) {
-        const S = compliance(cell, cut.vector, phi, (cfg.rotation ?? 0)*pi/180);
+        const S = compliance(cell, cut.vector, phi, (cfg.rotation ?? 0)*pi/180,
+                             (cfg.surfaceAzimuth ?? 0)*pi/180);
         [c1, c2, invR, c3, invS] = strain(S, cfg.rm, cfg.rs);
     }
     const thickness = 1000*cfg.thickness; // mm to µm

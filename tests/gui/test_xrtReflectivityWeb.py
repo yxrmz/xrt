@@ -760,7 +760,17 @@ const angle = Math.asin(cutoff/energy), rock = 16.25;
 const fixed = cutoff/Math.sin(angle + rock*1e-6);
 const flat={crystal,hkl,laue:true,energy:25000,thickness:500,alpha:2,rock:0,
     entry:0,entryX:0,km:0,ks:0,rotation:0,sigma:0};
-await assert.rejects(prepare(catalog,{...flat,azimuth:90}),/azimuth/);
+await assert.rejects(prepare(catalog,{...flat,azimuth:90}),/skew/);
+const original=await prepare(catalog,flat);
+for (const surfaceAzimuth of [45,90,-30,180]) {
+    const turn=surfaceAzimuth*Math.PI/180;
+    const m=await prepare(catalog,{...flat,surfaceAzimuth});
+    assert.ok(Math.abs(m.ex-Math.cos(turn))<1e-12 && Math.abs(m.ey-Math.sin(turn))<1e-12);
+    assert.ok(Math.abs(m.offset)<1e-8 && Math.abs(m.vh-original.vh)<1e-12);
+    const [x,y]=sectionPoint(m,m.v0*500,500);
+    assert.ok(Math.abs(x+500*m.beam[0]/m.beam[2])<1e-9);
+    assert.ok(Math.abs(y+500*m.beam[1]/m.beam[2])<1e-9);
+}
 for(const sign of [-1,1]) {
     const m=await prepare(catalog,{...flat,azimuth:sign});
     const [x,y]=sectionPoint(m,m.v0*500,500);
@@ -771,12 +781,14 @@ for(const sign of [-1,1]) {
 const bragg={...flat,laue:false,alpha:0,thickness:10,sigma:2};
 const baseline=await prepare(catalog,bragg);
 const rotated=await prepare(catalog,{...bragg,azimuth:90});
-assert.deepEqual(rotated.params,baseline.params);
+// A zero phase can have either sign after projecting the floating-point axes.
+assert.ok(rotated.params.every((v,i)=>v===baseline.params[i]));
 assert.ok(Math.abs(rotated.ex)<1e-12 && rotated.ey===1);
 for (const laue of [true,false]) {
     const theta = (angle+rock*1e-6)*180/Math.PI+alpha;
     const grazing = laue ? 90-theta : theta;
-    const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000,azimuth:22};
+    const local = {pi:true,forward:false,sigma:3,entryX:47,entry:-58,sizeX:500,sizeY:1000,
+        azimuth:22,surfaceAzimuth:-33};
     // The most restrictive corner of a map combines opposite endpoints
     // on the two axes. Include sufficient rocking to expose a wrong corner.
     const base = {crystal,hkl,geometry:laue?'Laue reflected':'Bragg reflected',
