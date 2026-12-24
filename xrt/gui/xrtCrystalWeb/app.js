@@ -1,4 +1,4 @@
-import {createViewer,defaultPalette,slider as makeSlider} from './viewer.js';
+import {beamAzimuth,createViewer,defaultPalette,slider as makeSlider} from './viewer.js';
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 
@@ -34,6 +34,7 @@ function configure() {
     $('crystal').onchange=refresh;
     slider('beam','energy','Energy (eV)',5000,50000,1,10000);
     slider('beam','rock','Rocking (µrad)',-1000,1000,.5,0);
+    controls.azimuth=beamAzimuth($('beam'),refresh);
     slider('beam','sigma','Beam σ (µm)',0,15,.1,0);
     slider('beam','entryX','Entry X (µm)',-250,250,.5,0);
     slider('beam','entry','Entry Y (µm)',-500,500,.5,0);
@@ -119,6 +120,7 @@ function limits(){
     }
     const limit=laue?Math.min(55,90-theta-1):theta-1;
     bound(controls.alpha,Math.max(0,Math.floor(10*limit)/10));
+    controls.azimuth.setLimits(laue,controls.alpha.value,theta*Math.PI/180+controls.rock.value*1e-6);
     bound(controls.entryX,controls.sizeX.value/2);
     bound(controls.entry,controls.sizeY.value/2);
 }

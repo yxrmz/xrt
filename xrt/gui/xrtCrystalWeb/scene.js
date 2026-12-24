@@ -1,9 +1,26 @@
 import {Mesh} from './renderer.js';
+import {sectionCorners} from './model.js';
 
 const ink=[.12,.22,.35,.86], water=[.035,.46,.48,.9], sky=[.22,.39,.83,.9];
 const orange=[.94,.34,.07,1], white=[1,1,1,.92];
 const fade=(color,a)=>[color[0],color[1],color[2],a];
 const mix=(a,b,u)=>a+u*(b-a);
+const between=(a,b,u)=>a.map((v,i)=>mix(v,b[i],u));
+
+// Interpolate in material coordinates, including any attached field UVs.
+function clip(polygon, distance) {
+    const out=[];
+    let a=polygon.at(-1);
+    if(!a)return out;
+    let da=distance(a);
+    for(const b of polygon) {
+        const db=distance(b);
+        if(da*db<0)out.push(between(a,b,da/(da-db)));
+        if(db>=0)out.push(b);
+        a=b; da=db;
+    }
+    return out;
+}
 
 export const homeView=Object.freeze({az:.59,el:.36,zoom:1});
 const homeCos=Math.cos(homeView.az),homeSin=Math.sin(homeView.az);
@@ -21,7 +38,7 @@ function framingScale(width,height,rx,ry,depth) {
 export function scene(canvas,m,view) {
     const W=canvas.clientWidth, H=canvas.clientHeight;
     const mesh=new Mesh(W,H,view.log);
-    const {strain:{c1,c2,c3,invR,invS},thickness:t,phi,left,right,meridian:entry,sagittal}=m;
+    const {strain:{c1,c2,c3,invR,invS},thickness:t,phi,meridian:entry,sagittal}=m;
     // Frame the physical wafer, independently of the shape of the TT fan.
     const rx=m.sizeY/2, ry=m.sizeX/2;
     const ax=-rx, bx=rx;
@@ -53,7 +70,15 @@ export function scene(canvas,m,view) {
             -d+.5*amp*(x*x*invR+y*y*invS+d*d*c1)];
     }
     const at=(x,y,d)=>project(...deformed(x,y,d));
-    const near=-ca*ce>camera*sagittal?1:-1;
+    // Split the translucent lattice at the tilted diffraction plane.
+    const {ex,ey,skew}=m;
+    const side=([x,y,d])=>ex*(y-sagittal)-ey*(x-entry)-skew*d;
+    const near=-(ey*sa+ex*ca)*ce+skew*se/zScale >
+        camera*(ex*sagittal-ey*entry+.5*skew*t) ? 1 : -1;
+    function polygon(points,color,texture=false) {
+        const p=points.map(([x,y,d,u,v])=>texture ? [...at(x,y,d),u,v] : at(x,y,d));
+        for(let i=2;i<p.length;i++)mesh.tri(p[0],p[i-1],p[i],color);
+    }
     function edge(a,b,color,width) {
         let prev=at(...a);
         for(let i=1;i<=20;i++) {
@@ -62,13 +87,22 @@ export function scene(canvas,m,view) {
             prev=p;
         }
     }
-    function outline(y,front) {
+    function halfEdge(a,b,dist,draw) {
+        const da=dist(a), db=dist(b);
+        if(da<0 && db<0)return;
+        if(da<0)a=between(a,b,da/(da-db));
+        else if(db<0)b=between(a,b,da/(da-db));
+        draw(a,b);
+    }
+    function outline(front,dist) {
         const color=fade(ink,front ? .59 : .27);
-        for (const d of [0,t]) {
-            edge([ax,y,d],[bx,y,d],color,1.3);
-            for(const x of [ax,bx])edge([x,sagittal,d],[x,y,d],color,1.2);
+        const border=(a,b)=>edge(a,b,color,1.2);
+        for(const y of [-ry,ry]) {
+            for(const d of [0,t])halfEdge([ax,y,d],[bx,y,d],dist,border);
+            for(const x of [ax,bx])halfEdge([x,y,0],[x,y,t],dist,border);
         }
-        for(const x of [ax,bx])edge([x,y,0],[x,y,t],color,1.2);
+        for(const x of [ax,bx])for(const d of [0,t])
+            halfEdge([x,-ry,d],[x,ry,d],dist,border);
     }
     // sp*x - cp*depth = const. Clip each representative (hkl) plane
     // to the plate. Parameterize near-horizontal Bragg planes by x.
@@ -83,65 +117,74 @@ export function scene(canvas,m,view) {
         }
         const xy=Math.abs(cp)<1e-8 ? u=>[b/sp,u*t] :
             u=>{const x=mix(lo,hi,u);return [x,(sp*x-b)/cp];};
-        planes.push({xy,color:i%2?sky:water});
+        planes.push({xy,b,color:i%2?sky:water});
     }
     if(sa*ce*sp+cp*se<0)planes.reverse();
-    function lattice(y,front) {
-        if(!view.planes || y===sagittal)return;
-        // Keep the grid tied to the wafer as the section cuts through it.
-        const columns=[{coord:sagittal,grid:false}];
-        for(let j=-8;j<=8;j++) {
-            const coord=j*y/8;
-            if((coord-sagittal)*y>0)columns.push({coord,grid:j%2===0});
-        }
+    function lattice(front) {
+        const dist=p=>(front?near:-near)*side(p);
+        outline(front,dist);
+        if(!view.planes)return;
         for(const {xy,color} of planes) {
             const fill=fade(color,front ? .105 : .19);
             const fine=fade(color,front ? .20 : .32);
+            const line=(a,b)=>mesh.line(at(...a),at(...b),fine);
             let last;
-            for(let i=0;i<=12;i++){
-                const [x,d]=xy(i/12);
-                const row=[];
-                for(let j=0;j<columns.length;j++) {
-                    const {coord,grid}=columns[j];
-                    const p=at(x,coord,d);
+            for(let i=0;i<=12;i++) {
+                const [x,d]=xy(i/12), row=[];
+                for(let j=0;j<=16;j++) {
+                    const p=[x,(j-8)*ry/8,d];
                     row.push(p);
-                    if(j&&i)mesh.quad(last[j-1],last[j],p,row[j-1],fill);
-                    if(j&&i%3===0)mesh.line(row[j-1],p,fine);
-                    if(i&&grid)mesh.line(last[j],p,coord===y?fade(color,.56):fine);
-                    if(i%3===0&&grid&&view.dots)mesh.dot(p,1.9,fade(color,front ? .78 : .62));
+                    if(j&&i)polygon(clip([last[j-1],last[j],p,row[j-1]],dist),fill);
+                    if(j&&i%3===0)halfEdge(row[j-1],p,dist,line);
+                    if(j%2===0) {
+                        if(i)halfEdge(last[j],p,dist,line);
+                        if(i%3===0 && view.dots && dist(p)>0)
+                            mesh.dot(at(...p),1.9,fade(color,front ? .78 : .62));
+                    }
                 }
                 last=row;
             }
         }
     }
-    outline(-near*ry,false);
-    lattice(-near*ry,false);
-    // Clip the drawn section at both ends without stretching its UVs.
-    const startX=Math.max(ax,entry+left), endX=Math.min(bx,entry+right);
-    const pos=(u,v)=>{
-        const x=mix(startX,endX,u);
-        return [...at(x,sagittal,v*t),Math.max(0,(x-entry-left)/(right-left)),v];
-    };
+    lattice(false);
+    // The field is a parallelogram in the wafer. Clip it against all
+    // four side faces without stretching the map or its exit profile.
+    const corners=sectionCorners(m);
+    const [a,b,c,d]=corners;
+    const bounds=[p=>rx+p[0],p=>rx-p[0],p=>ry+p[1],p=>ry-p[1]];
+    const cuts=bounds.filter(test=>corners.some(p=>test(p)<0));
+    const inside=points=>cuts.reduce(clip,points);
+    const border=inside(corners);
     const field=[.19,+view.log,0,1];
     for(let j=0;j<16;j++) {
-        let a=pos(0,j/16),b=pos(0,(j+1)/16);
-        for(let i=1;i<=28;i++){
-            const c=pos(i/28,j/16),d=pos(i/28,(j+1)/16);
-            mesh.quad(a,c,d,b,field);
-            a=c;b=d;
+        let last;
+        for(let i=0;i<=28;i++) {
+            const u=i/28;
+            const top=between(a,b,u), bottom=between(d,c,u);
+            const column=[j/16,(j+1)/16].map(v=>[...between(top,bottom,v),u,v]);
+            if(i)polygon(inside([last[0],column[0],column[1],last[1]]),field,true);
+            last=column;
         }
     }
-    for(const x of [startX,endX])edge([x,sagittal,0],[x,sagittal,t],fade(ink,.5),1);
-    for(const z of [0,t])edge([startX,sagittal,z],[endX,sagittal,z],ink,1.5);
-    if(view.planes)for(const {xy} of planes) {
-        for(let j=0;j<48;j++) {
-            const [x,d]=xy(j/48),[X,D]=xy((j+1)/48);
-            if(x>=startX&&X<=endX&&j%3!==2)
-                mesh.line(at(x,sagittal,d),at(X,sagittal,D),fade(white,.76),1.3);
+    for(let i=0;i<border.length;i++)
+        edge(border[i],border[(i+1)%border.length],fade(ink,.7),1.2);
+    // A lattice trace is the intersection of H.r = b with the cut polygon.
+    if(view.planes)for(const {b:level} of planes) {
+        const offset=([x,y,d])=>sp*x-cp*d-level;
+        const hits=[];
+        for(let i=0;i<border.length;i++) {
+            const p=border[i],q=border[(i+1)%border.length];
+            const u=offset(p),v=offset(q);
+            if(u===0)hits.push(p);
+            if(u*v<0)hits.push(between(p,q,u/(u-v)));
+        }
+        if(hits.length===2) {
+            const sample=u=>at(...between(hits[0],hits[1],u));
+            for(let j=0;j<16;j++)
+                mesh.line(sample(j/16),sample((j+.6)/16),fade(white,.76),1.3);
         }
     }
-    lattice(near*ry,true);
-    outline(near*ry,true);
+    lattice(true);
     if(view.normals) {
         for(let i=0;i<=4;i++)for(let j=-1;j<=1;j++) {
             const x=mix(ax,bx,.1+.2*i),y=.8*ry*j;
@@ -159,10 +202,10 @@ export function scene(canvas,m,view) {
     // Magnifying the bend must not change the beam's direction.
     const start=deformed(entry,sagittal,0);
     const dot=project(...start);
-    const angle=Math.atan2(zScale*Math.sin(m.incidence),-Math.cos(m.incidence));
-    const ext=Math.min(.17*H/Math.max(.25,Math.sin(angle)),.2*W);
-    const from=project(start[0]+ext/scale*Math.cos(angle),start[1],
-        start[2]+ext/scale*Math.sin(angle)/zScale);
+    const [kx,ky,kz]=m.beam;
+    const norm=Math.hypot(kx,ky,zScale*kz);
+    const ext=Math.min(.17*H/Math.max(.25,-zScale*kz/norm),.2*W)/(scale*norm);
+    const from=project(start[0]-ext*kx,start[1]-ext*ky,start[2]-ext*kz);
     mesh.arrow(from,dot,orange,10);
     mesh.dot(dot,5.5,white);
     mesh.dot(dot,3.8,orange);
@@ -172,5 +215,5 @@ export function scene(canvas,m,view) {
         X: direction(0,-m.along,0),
         Y: direction(m.along,0,0)
     };
-    return {data:mesh.array,amp,zScale,axes,dot,clipped:startX>entry+left||endX<entry+right};
+    return {data:mesh.array,amp,zScale,axes,dot,clipped:cuts.length>0};
 }

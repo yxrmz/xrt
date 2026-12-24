@@ -1,6 +1,6 @@
 // The scan owns the crystal and the incidence. The viewer owns the beam
-// footprint, local entry point, camera and the selected output component.
-import {createViewer,slider} from './viewer.js';
+// azimuth, footprint, entry point, camera and the selected output component.
+import {beamAzimuth,createViewer,slider} from './viewer.js';
 import {readAsset} from './materials.js';
 import {names,colors} from './palette.js';
 import {fieldPoint} from './field.js';
@@ -21,7 +21,7 @@ export function volumePoint(catalog,cfg,x,angle) {
     const theta = crystalIncidence(cfg,cutoff)(thetaB,degrees);
     const rock = cfg.axis==='angle' || cfg.axis==='map' ? degrees : (theta-thetaB)*1e6;
     return {crystal:cfg.crystal,hkl:cfg.hkl,table:cfg.table,laue:cfg.geometry.startsWith('Laue'),
-        energy,rock,alpha:cfg.asymmetry,rotation:cfg.rotation ?? 0,thickness:1000*cfg.thickness,
+        energy,theta,rock,alpha:cfg.asymmetry,rotation:cfg.rotation ?? 0,thickness:1000*cfg.thickness,
         km:cfg.rm ? 1/cfg.rm : 0,ks:cfg.rs ? 1/cfg.rs : 0};
 }
 
@@ -140,6 +140,7 @@ export async function mountVolume(ui,options) {
     function add(group,key,label,min,max,step,initial,log=false) {
         controls[key]=slider($(group),key,label,min,max,step,initial,change,{logarithmic:log});
     }
+    controls.azimuth=beamAzimuth($('beam'),change);
     add('beam','sigma','Beam σ (µm)',0,15,.1,3);
     add('beam','entryX','Entry X (µm)',-250,250,.5,0);
     add('beam','entry','Entry Y (µm)',-500,500,.5,0);
@@ -214,12 +215,15 @@ export async function mountVolume(ui,options) {
     }
     function current() {
         const {cfg,x,angle}=edit ? edit() : {...state,cfg:adjusted(state.cfg,shapeValues())};
+        const point=volumePoint(catalog,cfg,x,angle);
+        controls.azimuth.setLimits(point.laue,point.alpha,point.theta);
         const values=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
-        return {...volumePoint(catalog,cfg,x,angle),...values,
+        return {...point,...values,
             pi:ui('fieldPol').value==='p',forward:$('component').value==='0'};
     }
     function onResult(m,ms) {
-        $('location').textContent=+m.energy.toPrecision(9)+' eV · Δθ '+(+m.rock.toFixed(4))+' µrad';
+        $('location').textContent=+m.energy.toPrecision(9)+' eV · Δθ '+(+m.rock.toFixed(4))+' µrad'+
+            (m.azimuth ? ' · Volume azimuth '+m.azimuth+'°' : '');
         $('sample').textContent=m.crystal+' ('+m.hkl+') · '+(m.laue?'Laue':'Bragg');
         $('timing').textContent=(m.km || m.ks ? 'WebGPU · SGE · ' : 'WebGPU · ')+ms.toFixed(1)+' ms';
         const radius=k=>k ? +(1/k).toPrecision(5)+' m' : 'flat';

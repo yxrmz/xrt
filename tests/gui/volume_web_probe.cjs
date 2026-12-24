@@ -78,6 +78,16 @@ async function test(browser) {
     await page.selectOption('#geometry','Laue reflected');
     await wait('sample','Laue');
     const initialProbe=await main('probe');
+    await set('azimuth','-23.5');
+    await wait('location','Volume azimuth -23.5°');
+    await wait('sectionLabel','Δs');
+    assert.equal(await main('probe'),initialProbe);
+    await v('expand').click();
+    assert.equal(await v('azimuth').inputValue(),'-23.5');
+    await set('azimuth','0');
+    await wait('sectionLabel','ΔY');
+    await v('back').click();
+    await inline();
     assert.ok(await slider('rm').isVisible());
     assert.ok(await slider('rs').isVisible());
     assert.equal(await v('rm').inputValue(),'0.2');

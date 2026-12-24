@@ -42,10 +42,10 @@ local file does not serve the ES modules and data tables.
 * The cutaway opens in perspective. Choose Orthographic for parallel
   projection. Drag to orbit at fixed magnification, scroll or pinch to zoom
   and double-click to reset the camera. You can rotate all the way to
-  either pole. At symmetric cut, +Y follows the incident beam projected
+  either pole. At symmetric cut and zero azimuth, +Y follows the incident beam projected
   onto the central tangent plane, X is sagittal and +Z points out of the
   entrance face. These axes stay fixed as the cut sweeps through normal
-  incidence. ΔY decreases to the right in Laue and increases in Bragg.
+  incidence. At zero azimuth ΔY decreases to the right in Laue and increases in Bragg.
 * **Width X** and **Length Y** set the lateral dimensions from 10 µm to
   100 mm on logarithmic sliders. Numeric entries are in µm. Thickness runs
   from 5 to 5000 µm. Entry X and Y are measured from the centre of the
@@ -64,8 +64,14 @@ local file does not serve the ES modules and data tables.
 * The cut angle is measured from symmetric Bragg or symmetric Laue.
   In-plane rotation acts about the reciprocal vector before introducing
   the cut. The full anisotropic orientation enters the strain calculation.
+* **Beam azimuth** rotates the incident wave vector about the reference
+  reciprocal vector H, following the right-hand rule. The wafer, entry
+  point and angle to the reference planes stay fixed. The orange arrow
+  in **Along H** shows the beam projection. The Laue slider stops just
+  before either characteristic becomes parallel to a face. In Bragg
+  geometry it covers −180° to +180°.
 * Energy runs from 5 to 50 keV. Rocking spans ±1000 µrad around the
-  Bragg angle at the selected energy. Moving X translates the meridional
+  Bragg angle at the selected energy. Moving X translates the diffraction
   section. Both entry coordinates contribute to the local lattice normal
   used for the angular offset at fixed incident direction.
   Beam σ is the RMS intensity width **along the entrance surface** in µm.
@@ -77,8 +83,12 @@ local file does not serve the ES modules and data tables.
   Log scale displays four decades. With it disabled the colors follow the
   square root of intensity. Switching geometry selects an initial
   rocking offset and asymmetry while keeping all three crystal dimensions.
-* The **Exit** curve shares the map's horizontal coordinate. Hover or
-  touch either plot to read the output intensity at that ΔY. The curve
+* The **Exit** curve shares the map's horizontal coordinate. For a skew
+  section, Δs measures distance parallel to its intersection with the
+  entrance face, with the same sign convention as ΔY at zero azimuth.
+  The origin at each depth is the closest point on that line to the beam
+  entry. Hover or touch either plot for exit intensity and the corresponding
+  ΔX and ΔY on the selected face. The curve
   uses a linear scale divided by its own peak. Its values come from the
   rear face for the Laue fan and forward beams, and the entrance face for
   Bragg diffraction. They are field intensities, without a flux correction.
@@ -89,11 +99,17 @@ The solver uses the Fourier reduction in
 `xrt/backends/raycing/materials/pytte_fourier.py` and the **Strain-Gradient
 Expansion (SGE)** to propagate each component in depth. It computes a local
 two-beam section for a parallel tangent slab and a quadratic displacement
-phase. The sagittal curvature changes the deformation and the effective
-strain gradient. The viewer draws the section in material coordinates
-on the bent mesh. The 3D drawing clips the section at the wafer ends.
-The 2D map and output curve retain the full tangent slab. The solver does
-not propagate between sagittal slices or model side faces and apertures.
+phase. The local lattice normal sets the angular offset at the entry.
+The two transport directions are then constructed at that angle in the
+rotated section. Their signed surface cosines set the TT coefficients.
+With inward depth as the independent variable, contracting the Hessian
+of H·u with the two transport directions gives the strain gradient.
+Contracting it with the surface trace and the diffracted direction gives
+the numerator of the entrance phase curvature. Both contractions include
+the sagittal bend. The viewer draws the section in material coordinates
+on the bent mesh and clips it at all four side faces. The 2D map and exit
+curve retain the full tangent slab. The solver propagates one diffraction
+plane at a time and omits coupling between sections and side apertures.
 
 JavaScript performs structure factor, compliance, entrance chirp and angular
 preparation in double precision. The WebGPU shader evolves 2048 transverse

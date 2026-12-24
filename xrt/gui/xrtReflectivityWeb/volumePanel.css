@@ -25,17 +25,20 @@
 :host([expanded]) #shape { display:block }
 :host([expanded]) #bend:not([hidden]) { display:block; border-top:1px solid var(--edge); margin-top:12px; padding-top:2px }
 :host(:not([bent]):not([expanded])) #shape { grid-template-columns:minmax(0,1fr) }
-@container (min-width:780px) {
+@container (min-width:1000px) {
     :host(:not([bent]):not([expanded])) aside {
-        display:grid; grid-template-columns:3fr 1fr; gap:0 16px
+        display:grid; grid-template-columns:4fr 1fr; gap:0 16px
     }
     :host(:not([bent]):not([expanded])) #shape { margin-top:0 }
     :host(:not([expanded])) #sizes { grid-column:1/-1; grid-row:2 }
 }
 .layout { display:grid; grid-template-columns:minmax(0,1fr); gap:12px }
 aside.panel { padding:10px 12px; border:0; background:#f3f7fa; border-radius:7px; display:block }
-#beam,#size { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px }
+#beam,#size { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px }
 #size { grid-template-columns:repeat(2,minmax(0,1fr)) }
+@container (min-width:701px) and (max-width:839px) {
+    #beam { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:8px }
+}
 .control { min-width:0; margin:0 }
 .control input[type=range] { margin-top:4px; height:20px }
 .control label { white-space:nowrap }

@@ -1,3 +1,5 @@
+import {sectionPoint} from './model.js';
+
 // Display the same samples and physical support as view.wgsl. The map uses
 // a global peak, but the exit curve gets its own linear scale so that even
 // strongly attenuated outputs remain visible.
@@ -57,7 +59,10 @@ export function exitProfile(m,row,$) {
         const x=m.left+u*(m.right-m.left);
         $('cursor').hidden=false;
         $('cursor').style.left=(e.clientX-box.getBoundingClientRect().left)+'px';
-        $('faceLabel').textContent='ΔY '+Number((m.along*x).toFixed(2))+' µm';
+        const [a,b]=sectionPoint(m,x,rear ? m.thickness : 0);
+        const dx=-m.along*(b-m.sagittal), dy=m.along*(a-m.meridian);
+        $('faceLabel').textContent=(m.azimuth ? 'ΔX '+(+dx.toFixed(2))+' · ' : '')+
+            'ΔY '+(+dy.toFixed(2))+' µm';
         $('exitValue').textContent='I '+intensity(at(x));
     };
     box.onpointerleave=reset;

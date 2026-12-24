@@ -6,8 +6,62 @@ import {reflection} from './crystal.js';
 export const N = 2048, STEPS = 256;
 const rad = Math.PI / 180;
 
+// The diffraction plane intersects each depth at a line parallel to e.
+// Its origin moves perpendicular to e by 'skew' per µm of inward depth.
+export function sectionPoint(m, s, depth) {
+    const {ex,ey,skew}=m;
+    return [m.meridian+ex*s-ey*skew*depth, m.sagittal+ey*s+ex*skew*depth, depth];
+}
+
+export function sectionCorners(m) {
+    const {left,right,thickness:t}=m;
+    return [sectionPoint(m,left,0),sectionPoint(m,right,0),
+            sectionPoint(m,right,t),sectionPoint(m,left,t)];
+}
+
+// Positive azimuth is a right-handed rotation about H = (sp,0,cp).
+// Use outward Z for the unit directions and inward depth for transport.
+function geometry(cfg, thetaB, phi, strain, h) {
+    const {laue,rock,azimuth=0}=cfg;
+    const along=laue ? -1 : 1;
+    const meridian=along*cfg.entry, sagittal=-along*(cfg.entryX ?? 0);
+    const sp=Math.sin(phi), cp=Math.cos(phi);
+    const ca=Math.cos(azimuth*rad), sa=Math.sin(azimuth*rad);
+    function direction(angle) {
+        const c=Math.cos(angle), s=Math.sin(angle);
+        return [c*ca*cp-s*sp, c*sa, -c*ca*sp-s*cp];
+    }
+    const nominal=thetaB+rock*1e-6;
+    const beam=direction(nominal);
+    const {invR,invS,c1,c2}=strain;
+    // Keep the incident beam fixed as the entry point moves. Project it
+    // onto the local reciprocal vector from BentLaue2D.local_n_depth.
+    const u=meridian*invR, v=sagittal*invS;
+    const sine=(Math.sin(nominal)+Math.cos(nominal)*(u*ca+v*cp*sa))/Math.hypot(1,u,v*cp);
+    const theta=Math.asin(Math.min(1,sine));
+    const [x0,y0,incident]=direction(theta);
+    const [xh,yh,outgoing]=direction(-theta);
+    if (!(nominal>0 && nominal<=Math.PI/2 && theta>0 && theta<Math.PI/2))
+        throw Error('The angle to the planes must be between 0° and 90°. Check rocking and beam entry.');
+    if (!(incident < -1e-10 && (laue ? outgoing < -1e-10 : outgoing > 1e-10))) {
+        const limit=Math.acos(Math.min(1,Math.abs(Math.tan(theta)*cp/sp)))/rad;
+        throw Error(laue && limit>0 ? 'Laue requires |beam azimuth| below '+limit.toFixed(3)+'° at this cut.' :
+            'The beam crosses the wrong face for this geometry. Check the cut, rocking and beam azimuth.');
+    }
+    const length=Math.hypot(ca,cp*sa);
+    const ex=ca/length, ey=cp*sa/length, skew=sp*sa/length;
+    const ax=-x0/incident, ay=-y0/incident, bx=-xh/outgoing, by=-yh/outgoing;
+    const v0=ex*ax+ey*ay, vh=ex*bx+ey*by;
+    // Contract the Hessian of Phi = H.u with the two characteristics
+    // (ax,ay,1), (bx,by,1), and with the surface trace (ex,ey,0).
+    const gradient=h*(cp*(c1+invR*ax*bx+invS*ay*by)+sp*(c2+invR*(ax+bx)));
+    const chirp=h*(cp*(invR*ex*bx+invS*ey*by)+sp*invR*ex)/(vh-v0);
+    return {azimuth,along,meridian,sagittal,beam,theta,incident,outgoing,ex,ey,skew,
+            offset:(theta-thetaB)*1e6,v0,vh,gradient,chirp};
+}
+
 export async function prepare(catalog, cfg) {
-    const {laue, energy, thickness: t, alpha, rotation, km, ks, rock, sigma,
+    const {laue, energy, thickness: t, alpha, rotation, km, ks, sigma,
         crystal:name='Si', hkl='111'} = cfg;
     const cell = catalog.crystals[name];
     const cut = reflection(cell,hkl);
@@ -18,40 +72,26 @@ export async function prepare(catalog, cfg) {
         thickness: t/1000, geometry: laue ? 'Laue reflected' : 'Bragg reflected',
         asymmetry: alpha, rotation, rm: km ? 1/km : 0, rs: ks ? 1/ks : 0, axis: 'angle'
     };
-    const {columns: [column], ray, strain} = await crystal(catalog, spec, [energy]);
-    const {thetaB,sinB,ch,cb,chi0} = column;
+    const {columns: [column], coefficients, strain} = await crystal(catalog, spec, [energy]);
+    const {thetaB,ch,cb,chi0} = column;
     // Do not amplify roundoff in an extinct reflection into a full-scale map.
     const extinct = Math.hypot(...ch,...cb) < 1e-12*Math.hypot(...chi0);
     if(extinct) {ch.fill(0);cb.fill(0);}
     // Fix the wafer axes at the symmetric cut. Sweeping alpha through
     // normal incidence must not reflect the user's X and Y coordinates.
     const phi = alpha*rad + (laue ? Math.PI/2 : 0);
-    const incidence = thetaB + rock*1e-6 + phi;
-    const along = laue ? -1 : 1;
-    const meridian = along*cfg.entry, sagittal = -along*(cfg.entryX ?? 0);
-    // Project the central ray onto the local lattice normal at the surface.
-    // BentLaue2D.local_n_depth gives H' proportional to
-    // (sin(phi)-u*cos(phi), -v*cos(phi), cos(phi)+u*sin(phi)).
-    // Retain the 2D tangent-slab approximation after this angular correction.
-    const u = meridian*strain.invR, v = sagittal*strain.invS;
-    const meridionalAngle = thetaB + rock*1e-6 + Math.atan(u);
-    const theta = Math.asin(Math.sin(meridionalAngle)*Math.hypot(1,u)/
-        Math.hypot(1,u,v*Math.cos(phi)));
-    const offset = (theta-thetaB)*1e6;
-    const {d0, g0, B, H, gradient, pol} = ray(column, offset);
-    const v0 = 1/Math.tan(theta+phi), vh = -1/Math.tan(theta-phi);
-    const h = 2*sinB*column.k*1e4; // 2π/d in radians per µm
-    const {invR} = strain;
-    const xx = h*Math.cos(phi)*invR, xz = h*Math.sin(phi)*invR;
+    const section=geometry(cfg,thetaB,phi,strain,2*Math.PI*1e4/cut.d);
+    const {theta,incident,outgoing,v0,vh,gradient,chirp}=section;
+    const {d0,g0,B,H,pol}=coefficients(column,theta,incident,outgoing);
     // Entrance phase f(x) = chirp*x²/2 in pytte_fourier. Transform the
     // Gaussian analytically. A delta has a constant spectrum at sigma=0.
-    const chirp = (xz+vh*xx)/(vh-v0);
     const spread = 2*sigma*sigma*chirp;
     const real = sigma*sigma/(1+spread*spread);
     const imag = real*spread;
-    // At large Laue cuts both characteristics may travel to the same side.
-    const lo = laue ? Math.min(0, v0*t) : 0;
-    const hi = laue ? Math.max(0, vh*t) : (v0-vh)*t;
+    // Include the forward edge even when both slopes have the same sign.
+    // A reflected Bragg path can travel (v0-vh)*t along the entrance face.
+    const lo = Math.min(0, v0*t);
+    const hi = laue ? Math.max(0, vh*t) : Math.max(v0,v0-vh)*t;
     const pad = Math.max(.14*(hi-lo), 3.5*sigma, 1);
     const left = lo-pad, right = hi+pad;
     // In Laue, follow the fan centre rather than spending Fourier samples on
@@ -96,7 +136,6 @@ export async function prepare(catalog, cfg) {
         laue ? 1 : 0, substeps, fan ? 2 : sigma === 0 ? 1 : 0, cfg.forward ? 1 : 0,
         left, right, t, drift
     ]);
-    return {...cfg, crystal:name, cut, extinct, params, left, right, width, dx, center, strain, phi, theta, thetaB, v0, vh,
-        along, incidence, meridian, sagittal, drift, chirp, offset, gradient, fan,
+    return {...cfg, ...section, crystal:name, cut, extinct, params, left, right, width, dx, center, strain, phi, thetaB, drift, fan,
         undersampled:undersampled && !fan};
 }
