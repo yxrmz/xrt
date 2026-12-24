@@ -17,7 +17,6 @@ from xrt.backends.raycing.materials import crystals
 def phase_hessian(cfg, crystal, normal, phi, turn):
     """Rotate the cut elastic tensor with pyTTE, keeping wafer radii fixed."""
     from xrt.backends.raycing.pyTTE_x import TTcrystal, Quantity
-    from xrt.backends.raycing.pyTTE_x.deformation import anisotropic_plate_fixed_shape
     from xrt.backends.raycing.pyTTE_x.elastic_tensors import rotate_elastic_matrix
 
     km, ks = cfg['km']*1e-6, cfg['ks']*1e-6
@@ -32,8 +31,10 @@ def phase_hessian(cfg, crystal, normal, phi, turn):
                         asymmetry=Quantity(phi, 'rad'),
                         in_plane_rotation=Quantity(cfg['rotation'], 'deg'))
         elastic = rotate_elastic_matrix(cut.S.in_units('GPa^-1'), 'S', turn.as_matrix())
-        c1, c2, _, c3, _ = anisotropic_plate_fixed_shape(
-            rm, rs, elastic, cfg['thickness'])[-1]
+        # Independent plane-stress solution in the wafer frame.
+        compliance = elastic[:, [0, 1, 5]]
+        stress = np.linalg.solve(compliance[[0, 1, 5]], [-km, -ks, 0.])
+        c1, c2, c3 = (compliance @ stress)[[2, 4, 3]]
     x, y, z = normal * (2*np.pi/crystal.d*1e4)
     return np.array([[z*km, 0, -x*km], [0, z*ks, -y*ks],
                      [-x*km, -y*ks, x*c2+y*c3+z*c1]])
