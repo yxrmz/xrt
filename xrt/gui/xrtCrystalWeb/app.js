@@ -138,7 +138,7 @@ function onError(message,fatal) {
 
 function onResult(m,ms) {
     $('status').parentElement.classList.remove('error');
-    $('status').textContent='WebGPU · '+ms.toFixed(1)+' ms';
+    $('status').textContent=(m.km || m.ks ? 'WebGPU · SGE · ' : 'WebGPU · ')+ms.toFixed(1)+' ms';
     const cell=catalog.crystals[m.crystal];
     const radius=k=>k?(1/k).toFixed(2)+' m':'flat';
     $('radii').textContent=!cell.compliance && cell.nu==null?'Flat only · No elastic data for '+m.crystal:

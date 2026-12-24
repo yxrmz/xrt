@@ -4,7 +4,7 @@ x is tangential, z increases into the plate, both in micrometres. D0, Dh
 are electric field envelopes multiplying the two reference plane waves.
 The displacement phase Phi = H.u enters the first coupling as exp(+i Phi)
 and the second as exp(-i Phi). The reference lattice is tangent at x=z=0,
-as in xrt's surface-referenced reduced solver.
+as in xrt's surface-referenced SGE solver.
 
 Write L_j = d/dz + v_j d/dx. For quadratic Phi and g = L0 Lh Phi,
 
@@ -212,7 +212,7 @@ def _fan_coefficients(slab, modes, gpu):
     For s = eta*(1-eta), G = g*t**2, the trace-free exit V at detuning
     gt/2 + 2 omega/t is the integral over 0 <= eta <= 1 of
         -i H t exp(i G s/2) M(i B H/g, 1, -i G s) exp(-i omega (2 eta-1)).
-    Obtain V directly from the existing reduced solver, without evaluating M.
+    Obtain V directly from the SGE solver, without evaluating M.
     Endpoint values and the last two coefficients serve as resolution checks.
     """
     if not slab.laue:

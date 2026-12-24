@@ -689,7 +689,8 @@ worker.onmessage = ({data}) => {
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
     const points = data.y ? `${data.x.length} × ${data.y.length}` : data.x.length.toLocaleString();
-    const used = config.rcwa ? ` · RCWA ±${config.rcwa.orders} · ${config.rcwa.slices} slices` :
+    const used = config.optic === 'bent' ? ' · SGE' :
+        config.rcwa ? ` · RCWA ±${config.rcwa.orders} · ${config.rcwa.slices} slices` :
         data.widths ? ' · '+data.widths.join(', ') : '';
     ui('status').textContent = `${data.backend}${used} · ${points} points · ${Math.round(data.elapsed)} ms`;
     if (data.fields || data.efficiency) {
