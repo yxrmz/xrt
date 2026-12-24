@@ -16,12 +16,15 @@ across mirrors, plates and grating ridges. The bottom layer touches the
 substrate. Gratings use sharp interfaces and the selected groove preset.
 With the optional wgpu package installed, bulk, coated and multilayer mirrors
 and plates can run Fresnel calculations on the default WebGPU adapter.
-Reduced laminar and blazed reflection also support wgpu on an infinite base.
+RFB also supports wgpu for laminar and blazed reflection on an infinite base.
 Zone plates and multilayer gratings support wgpu for both output beams.
 
 Angles are measured from the surface. Bragg offsets refer to the lattice
 planes at the reference energy. Whole zone plates use the illuminated
 annulus at normal incidence. The radius scan uses r/R on the plate.
+
+RFB stands for Reduced Fourier Basis. For gratings, the automatic basis
+uses the Bethe predictor to select explicit orders for each ray.
 
 Set a finite bending radius to compare the Strain-Gradient Expansion (SGE) on
 NumPy, OpenCL or wgpu with pyTTE or RK45. Bent Bragg transmission uses pyTTE.
@@ -624,7 +627,7 @@ class PlotWidget(gr.PlotWidget):
                 crystal = root.optic == 'Crystal'
                 cpu_crystal = crystal and root.values['Backend'].text() == 'NumPy'
                 menu = self.widget(root, 'Solver')
-                menu.setItemText(0, 'SGE' if crystal else 'Reduced')
+                menu.setItemText(0, 'SGE' if crystal else 'RFB')
                 menu.setItemText(1, 'pyTTE' if cpu_crystal else 'RK45')
             auto = root.text() == root.auto_name
             root.auto_name = self.default_name(root, root.values)
@@ -656,7 +659,7 @@ class PlotWidget(gr.PlotWidget):
         summary = ''
         solver = 'Fresnel'
         device = False
-        reduced = False
+        rfb = False
         whole = zone and axis != ANGLE and v['Calculation mode'] == gr.WHOLE
         if crystal:
             active.update(('Crystal', 'hkl', 'Diffraction', 'Thickness (mm)', 'Asymmetry (°)',
@@ -720,10 +723,10 @@ class PlotWidget(gr.PlotWidget):
                         active.update(('Depth (nm)', 'Land / period'))
                     if not transmitted and v['Base (nm)'].lower() in ('inf', '+inf', 'infinity'):
                         active.add('Solver')
-                        reduced = v['Solver'] == 'Reduced'
+                        rfb = v['Solver'] == 'RFB'
                     if not transmitted and (blazed or 'Solver' in active):
                         active.add('RMS roughness (nm)')
-                    if reduced:
+                    if rfb:
                         active.add('Basis')
                     elif blazed or 'Solver' in active:
                         active.add('RK45 tolerance')
@@ -734,7 +737,7 @@ class PlotWidget(gr.PlotWidget):
             device = True
         supported = (planar or
                      (crystal and device and v['Solver'] == 'SGE') or
-                     (grating and (reduced or multilayer)) or zone)
+                     (grating and (rfb or multilayer)) or zone)
         self.enable_wgpu(root, v, supported)
         backend = self.widget(root, 'Backend')
         bulk = planar and structure == 'Bulk'
@@ -769,7 +772,7 @@ class PlotWidget(gr.PlotWidget):
         root.headers['Optic'].setText(summary)
         root.headers['Calculation'].setText(solver)
         buttons = self.widget(root, 'Curves')
-        s_only = reduced and v['Basis'] == '4+4'
+        s_only = rfb and v['Basis'] == '4+4'
         if not whole and root.averaging:
             buttons.setActive(root.local_curves)
         if s_only and buttons.buttons[1].isEnabled():
