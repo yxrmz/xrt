@@ -114,24 +114,28 @@ fn propagate(@builtin(global_invocation_id) id: vec3u) {
 }
 
 var<workgroup> row: array<vec2f,2048>;
+// Shared by the TT section and the downstream Fresnel screen.
+fn rowFFT(n:u32, tid:u32, sign:f32) {
+    workgroupBarrier();
+    for (var half=1u; half<n; half*=2u) {
+        for (var j=tid; j<n/2u; j+=256u) {
+            let t = j & (half-1u);
+            let a = 2u*j-t;
+            let u = row[a];
+            let v = mul(row[a+half], roots[t*(N/(2u*half))]*vec2f(1,sign));
+            row[a] = u+v;
+            row[a+half] = u-v;
+        }
+        workgroupBarrier();
+    }
+}
 @compute @workgroup_size(256)
 fn transform(@builtin(workgroup_id) group:vec3u, @builtin(local_invocation_index) tid:u32) {
     let start = group.x*N;
     for (var i=tid; i<N; i+=256u) {
         row[reverseBits(i)>>21u] = modes[start+i];
     }
-    workgroupBarrier();
-    for (var half=1u; half<N; half*=2u) {
-        for (var j=tid; j<N/2u; j+=256u) {
-            let t = j & (half-1u);
-            let a = 2u*j-t;
-            let u = row[a];
-            let v = mul(row[a+half], roots[t*(N/(2u*half))]);
-            row[a] = u+v;
-            row[a+half] = u-v;
-        }
-        workgroupBarrier();
-    }
+    rowFFT(N,tid,1.);
     // Restore the physical TT envelope. Finite Gaussians have unit incident
     // peak and a point impulse has unit area.
     var largest = 0.;

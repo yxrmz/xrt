@@ -77,19 +77,42 @@ export function scene(canvas,m,view) {
     const at=(x,y,d)=>project(...deformed(x,y,d));
     // Anchor rays on the displayed mesh, but compute directions in the
     // physical frame. Never use the exaggerated bend to rotate the beam.
+    // Project the exit window onto a plane normal to the carrier. Apply
+    // the same axial compression to the screen and to the displayed rays.
+    const screen=view.screen;
+    let center,anchor;
+    const screenCorners=[];
+    if(screen) {
+        const {chief,sag,mer,depth}=m.frame;
+        anchor=sectionPoint(m,m.center+m.drift*depth,depth);
+        center=deformed(...anchor).map((v,i)=>v+chief[i]*view.distance*1e6/view.gain);
+        const [l,r,lo,hi]=screen.plane;
+        for(const [s,u] of [[l,hi],[r,hi],[r,lo],[l,lo]]) {
+            const point=center.map((v,i)=>v+s*sag[i]+u*mer[i]);
+            screenCorners.push(point);
+            radius=Math.max(radius,Math.hypot(point[0],point[1],(point[2]+t*.5)*zScale));
+        }
+    }
     const rays=(bundle?.rays ?? []).map(ray=>{
         const from=deformed(...ray.origin);
-        const delta=rayOffset(bundle.chief,ray.slope,view.distance,view.gain);
-        const end=from.map((v,i)=>v+delta[i]);
+        const {chief}=bundle;
+        const delta=rayOffset(chief,ray.slope,view.distance,view.gain);
+        let end=from.map((v,i)=>v+delta[i]);
+        if(screen) {
+            const offset=ray.origin.map((v,i)=>v-anchor[i]);
+            const axial=offset[0]*chief[0]+offset[1]*chief[1];
+            end=center.map((v,i)=>v+offset[i]-axial*chief[i]+ray.slope[i]*view.distance);
+        }
         radius=Math.max(radius,Math.hypot(end[0],end[1],(end[2]+t*.5)*zScale));
         return {from,end,ray};
     });
     const camera=view.perspective ? 1/(3.4*radius) : 0;
-    if(rays.length) {
+    if(rays.length || screen) {
         // Fit the wafer and all outgoing tips before applying user zoom.
         centerX=centerY=0;
         scale=1;
         const points=rays.flatMap(({from,end})=>[project(...from),project(...end)]);
+        for(const corner of screenCorners)points.push(project(...corner));
         for(const x of [ax,0,bx])for(const y of [-ry,0,ry])
             for(const d of [0,t])points.push(at(x,y,d));
         const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
@@ -289,6 +312,11 @@ export function scene(canvas,m,view) {
         if(colors)for(let i=0;i<3;i++)color[i]=colors[offset+i]/310;
         mesh.line(start,tip,color,.85+a);
         mesh.dot(tip,1.7,color);
+    }
+    if(screen) {
+        const quad=screenCorners.map((p,i)=>[...project(...p),+(i===1||i===2),+(i>=2)]);
+        mesh.quad(...quad,[1,0,3,1]);
+        for(let i=0;i<4;i++)mesh.line(quad[i],quad[(i+1)%4],ink,1.2);
     }
     // X × Y = Z. Local pyTTE (x,y) = (along*Y, -along*X).
     const axes={

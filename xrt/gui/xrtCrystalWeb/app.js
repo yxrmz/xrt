@@ -159,6 +159,7 @@ async function start() {
         for(const [key,value] of Object.entries({energy:25000,thickness:500,alpha:35.3,
                 km:0,ks:-2,sigma:3,sigmaT:10,sizeX:140,sizeY:1100}))controls[key].update(value);
         $('showRays').checked=true;
+        $('showScreen').checked=true;
         $('amplify').checked=false;
         $('planes').checked=false;
         $('trueScale').checked=true;

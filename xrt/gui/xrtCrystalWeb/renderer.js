@@ -21,13 +21,14 @@ export async function renderer(device,solver,panes) {
     const mode = device.createBuffer({size:4,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     // Both 3D grids have 65536 points per face. One packed RGBA per point.
     const directions=device.createBuffer({size:4*65536,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-    const group = bind(device,pipeline,[solver.params,solver.image,solver.peak,lut,mode,directions]);
-    let last, lastQuantity, lastMap;
+    const screen=device.createBuffer({size:4*256*256,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    const group = bind(device,pipeline,[solver.params,solver.image,solver.peak,lut,mode,directions,screen]);
+    let last, lastQuantity, lastMap, lastSpot;
     return panes.map(canvas=>{
         const context=canvas.getContext('webgpu');
         context.configure({device,format,alphaMode:'premultiplied'});
         let texture, vertices;
-        return (data, palette, quantity='intensity', map)=>{
+        return (data, palette, quantity='intensity', map, spot)=>{
             const scale = Math.min(window.devicePixelRatio||1,2);
             const width = Math.max(1,Math.round(canvas.clientWidth*scale));
             const height = Math.max(1,Math.round(canvas.clientHeight*scale));
@@ -46,6 +47,10 @@ export async function renderer(device,solver,panes) {
             if(map && map!==lastMap) {
                 device.queue.writeBuffer(directions,0,map);
                 lastMap=map;
+            }
+            if(spot && spot!==lastSpot) {
+                device.queue.writeBuffer(screen,0,spot);
+                lastSpot=spot;
             }
             if (lastQuantity!==quantity) {
                 const code=quantity==='phase'?2:quantity==='amplitude'?1:0;

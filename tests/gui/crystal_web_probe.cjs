@@ -160,9 +160,36 @@ async function test(browser) {
         const {section} = await import('./renderer.js');
         const {profileData} = await import('./profile.js');
         const {exitDirections,rayOffset,directionColors} = await import('./outgoing.js');
+        const {createScreen}=await import('./screen.js');
         const catalog = await (await fetch('./data/catalog.json')).json();
         const device = await (await navigator.gpu.requestAdapter()).requestDevice();
         const solver = await fieldSolver(device);
+        const propagate=await createScreen(device,solver.roots);
+        // An inclined Gaussian checks the phase sign and the off-diagonal
+        // term in the tilted detector metric against free-space diffraction.
+        {
+            const nx=512,ny=128,dx=.6,dr=.75,k=126693;
+            const ex=Math.cos(.4),ey=Math.sin(.4);
+            const m={grid3d:{nx,ny,dx,dr},ex,ey,k};
+            const frame={sag:[0,1,0],mer:[.8,0,.6]};
+            const field=new Float32Array(nx*ny*2);
+            for(let j=0;j<ny;j++)for(let i=0;i<nx;i++) {
+                const x=dx*(i-nx/2),y=dr*(j-ny/2);
+                const s=x*ey+y*ex,u=.8*(x*ex-y*ey);
+                const f=Math.exp(-.25*((s/4)**2+(u/7)**2));
+                const phi=k*1e-6*(2*s-3*u);
+                const q=2*(j*nx+i);
+                field[q]=f*Math.cos(phi);field[q+1]=f*Math.sin(phi);
+            }
+            for(const L of [0,.5,5,25]) {
+                const r=await propagate(m,frame,field,L);
+                const width=s=>Math.hypot(s,L*1e6/(2*k*s));
+                if(Math.abs(r.s-2*L)>.002 || Math.abs(r.m+3*L)>.002 ||
+                        Math.abs(r.sigmaS-width(4))>.002 || Math.abs(r.sigmaM-width(7))>.002 ||
+                        Math.abs(r.flux/(2*Math.PI*4*7)-1)>1e-5)
+                    throw Error('Incorrect Gaussian propagation at '+L+' m');
+            }
+        }
         const copy = device.createBuffer({size:solver.image.size,
             usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
         const rows=[];
@@ -177,7 +204,8 @@ async function test(browser) {
                 thickness:500,km:0,ks,alpha,sigma:3,sigmaT:10,sizeX:140,sizeY:1100});
             await solver.solve(m);
             const {nx,ny,dr,nz}=m.grid3d;
-            const b=exitDirections(m,await solver.readPlane(nz));
+            const exit=await solver.readPlane(nz);
+            const b=exitDirections(m,exit);
             if(!b.rays.length || b.depth!==500)throw Error('Missing Laue exit rays');
             let xx=0,xy=0;
             for(let p=0;p<b.power.length;p++) {
@@ -204,6 +232,13 @@ async function test(browser) {
                     }
                 }
                 if(!left || !right)throw Error('Missing opposite exit directions');
+                // Independent, unscaled NumPy FFT reference on the full face.
+                const start=await propagate(m,b,exit,0);
+                const waist=await propagate(m,b,exit,5.23);
+                const crossing=await propagate(m,b,exit,5.47);
+                if(Math.abs(start.sigmaS-10)>.01 || Math.abs(waist.sigmaS-2.1103)>.01 ||
+                        Math.abs(waist.sigmaM-8.2163)>.01 || Math.abs(crossing.sigmaS-2.159)>.01 ||
+                        Math.abs(waist.flux/start.flux-1)>1e-5)throw Error('Incorrect Si111 spot');
             }
         }
         for (const change of [{forward:true},{sigma:3},{km:.2}]) {
@@ -355,6 +390,21 @@ async function test(browser) {
     await page.waitForFunction(()=>document.getElementById('rayCount').textContent.includes(' rays'));
     assert.equal(await page.locator('#sigmaT').inputValue(),'10');
     assert.ok(await page.locator('#showRays').isChecked());
+    await page.waitForFunction(()=>document.getElementById('sigmaS').textContent.includes('µm'));
+    assert.ok(await page.locator('#spot').isVisible());
+    assert.ok(Math.abs(parseFloat(await page.locator('#sigmaS').innerText())-2.11)<.02);
+    const peak=await page.locator('#spotPeak').innerText();
+    await page.locator('#rayGain').fill('500');
+    await page.locator('#fullSpot').check();
+    await page.locator('#spotLog').check();
+    assert.equal(await page.locator('#spotPeak').innerText(),peak);
+    await page.locator('#rayDistance').fill('9');
+    await page.locator('#rayDistance').fill('2');
+    await page.locator('#rayDistance').fill('0');
+    await page.waitForFunction(()=>document.getElementById('screenPosition').textContent.startsWith('0.00'));
+    assert.ok(Math.abs(parseFloat(await page.locator('#sigmaS').innerText())-10)<.02);
+    await page.locator('#showScreen').uncheck();
+    assert.ok(await page.locator('#plane').isVisible());
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify(results));
 }

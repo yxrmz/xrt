@@ -4,7 +4,8 @@ import {renderer,section} from './renderer.js';
 import {homeView,scene} from './scene.js';
 import {orientation} from './orientation.js';
 import {beamSlices} from './profile.js';
-import {exitDirections,directionColors} from './outgoing.js';
+import {exitFrame,exitDirections,directionColors} from './outgoing.js';
+import {observationScreen} from './screenPlot.js';
 
 export const defaultPalette='turbo';
 
@@ -106,7 +107,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     const $=id=>root.getElementById(id);
     const view={...homeView};
     const volume=$('volume');
-    const units=['planes','normals','dots','amplify','trueScale','log','showRays'];
+    const units=['planes','normals','dots','amplify','trueScale','log','showRays','showScreen'];
     let model,result,failed=false,paused=false;
     let quantity='intensity',powerPalette=defaultPalette,phasePalette='twilight',powerLog=true;
     function error(message,fatal=false) {
@@ -168,16 +169,18 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 view.distance=distance.value;
                 view.bundle=view.showRays?model.bundle:null;
                 view.exitMap=view.bundle?.colors?.pixels;
+                view.screen=view.showScreen && model.grid3d ? observe(model,view.distance):null;
+                if(view.screen)view.distance=view.screen.metres;
                 $('dots').disabled=!view.planes;
                 $('planesLabel').hidden=!view.planes;
                 const palette=palettes[$('palette').value];
                 const {data,amp,zScale,axes,clipped}=scene(volume,model,view);
-                draw3d(data,palette,quantity,view.exitMap);
+                draw3d(data,palette,quantity,view.exitMap,view.screen?.pixels);
                 $('clipped').hidden=!clipped;
                 $('clipped').textContent=model.sizeY>=100000 || model.sizeX>=100000 ?
                     'Section clipped · At size limit' : 'Section clipped · Try Fit field';
                 guide(axes);
-                drawMap(section(view.log),palette,quantity);
+                if(!view.showScreen || !model.grid3d)drawMap(section(view.log),palette,quantity);
                 $('exitLegend').hidden=!(view.exitMap && model.sliceZ===view.bundle.depth);
                 if(model.grid3d) {
                     const mapped=Boolean(view.exitMap && model.sliceZ===view.bundle.depth);
@@ -186,7 +189,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                     $('plane').classList.toggle('direction',mapped);
                     $('plane').setAttribute('aria-label',mapped?'Exit directions in microradians':
                         'TT '+quantity+' across the selected depth');
-                    drawPlane(section(view.log,true,mapped),palette,quantity);
+                    if(!view.showScreen)drawPlane(section(view.log,true,mapped),palette,quantity);
                 }
                 $('scale').textContent='Bend ×'+Math.round(amp)+' · Depth ×'+Number(zScale.toPrecision(3));
                 $('bar').style.background='linear-gradient(to right,'+
@@ -221,7 +224,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
         }
         quantity=next;
         $('log').disabled=phase;
-        $('fieldTitle').textContent='TT '+quantity;
+        $('fieldTitle').textContent=$('screenDisplay').hidden?'TT '+quantity:'Observation screen';
         $('map').setAttribute('aria-label','TT '+quantity+' in the diffraction plane');
         $('plane').setAttribute('aria-label','TT '+quantity+' across the selected depth');
         const max=amplitude?Math.sqrt(result.peak):result.peak;
@@ -322,6 +325,7 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     $('palette').value=defaultPalette;
     const [draw3d,drawMap,drawPlane]=await renderer(device,solver,[volume,$('map'),$('plane')]);
     const showSlices=beamSlices($,solver,redraw);
+    const observe=observationScreen($,device,solver.roots,palettes,redraw);
     const gain=slider($('rayControls'),'rayGain','Angular magnification (×)',1,100000,1,10000,redraw,{logarithmic:true});
     const distance=slider($('rayControls'),'rayDistance','Propagation distance (m)',0,25,.01,1,redraw);
     gain.number.title=gain.range.title='Compress the axial distance by this factor, keeping transverse displacements in scale.';
@@ -331,14 +335,19 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     // Slider drags, orbiting and recoloring reuse the computed slopes.
     async function updateBundle() {
         const m=model;
-        const enabled=Boolean(m?.grid3d && $('showRays').checked);
-        $('rayToggle').hidden=!m?.grid3d;
-        $('rayPanel').hidden=!enabled;
+        const rays=Boolean(m?.grid3d && $('showRays').checked);
+        const screen=Boolean(m?.grid3d && $('showScreen').checked);
+        $('rayToggle').hidden=$('screenToggle').hidden=!m?.grid3d;
+        $('rayPanel').hidden=!rays && !screen;
+        $('rayHeading').hidden=!rays;
+        $('screenDisplay').hidden=!screen;
+        $('fieldTitle').textContent=screen?'Observation screen':'TT '+quantity;
+        root.querySelector('.slice').classList.toggle('observing',screen);
         $('exitValue').textContent='';
         redraw();
-        if(!enabled)return;
+        if(!rays && !screen)return;
         try {
-            if(!m.bundle) {
+            if(!m.exit) {
                 $('rayCount').textContent='Reading exit…';
                 $('rayLegend').hidden=true;
                 $('rayNote').textContent='';
@@ -347,13 +356,18 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 const data=await solver.readPlane(m.laue || m.forward ? m.grid3d.nz:0,m);
                 m.readingExit=false;
                 if(!data || m!==model)return;
-                m.bundle=exitDirections(m,data);
+                m.exit=data;
+                m.frame=exitFrame(m);
+                return updateBundle();
             }
+            if(rays)m.bundle ??= exitDirections(m,m.exit);
             const b=m.bundle,kind=$('rayColor').value;
-            b.colors=kind==='field' || !b.values?null:directionColors(b,kind);
-            $('rayCount').textContent=b.rays.length+' rays';
-            $('rayLegend').hidden=!b.colors;
-            if(b.colors) {
+            if(rays) {
+                b.colors=kind==='field' || !b.values?null:directionColors(b,kind);
+                $('rayCount').textContent=b.rays.length+' rays';
+            }
+            $('rayLegend').hidden=!rays || !b.colors;
+            if(rays && b.colors) {
                 const max=+b.colors.max.toPrecision(3);
                 const vector=kind==='vector';
                 $('rayLegend').classList.toggle('vector',vector);
@@ -369,8 +383,10 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 }));
                 key.title=$('rayLegend').title;
             }
-            $('rayNote').classList.toggle('warn',Boolean(b.warning));
-            $('rayNote').textContent=b.warning || 'Phase gradients · Magnification shortens the displayed path along the beam.';
+            $('rayNote').classList.toggle('warn',rays && Boolean(b.warning));
+            $('rayNote').textContent=rays && b.warning ? b.warning :
+                screen?'Fresnel propagation · Magnification changes only the 3D view.':
+                'Phase gradients · Magnification shortens the displayed path along the beam.';
             redraw();
         } catch(e) {
             m.readingExit=false;
@@ -383,6 +399,8 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     };
     $('projection').onchange=redraw;
     for(const id of [...units,'palette'])$(id).onchange=redraw;
+    $('showScreen').onchange=updateBundle;
+    $('fullSpot').onchange=$('spotLog').onchange=redraw;
     $('showRays').onchange=$('rayColor').onchange=()=>{
         if($('showRays').checked && model?.grid3d)$('toExit').click();
         updateBundle();
@@ -392,11 +410,12 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     const observer=new ResizeObserver(redraw);
     observer.observe(volume);
     observer.observe($('map'));
+    observer.observe($('spot'));
     return {refresh,redraw,home,units,
         sagittalView() {
             Object.assign(view,{az:1.04,el:-.26,zoom:1});
             gain.update(16000);
-            distance.update(5.47);
+            distance.update(5.23);
         },
         pause(value) {paused=value;},
         fit() {
