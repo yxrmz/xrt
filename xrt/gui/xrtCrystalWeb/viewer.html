@@ -31,26 +31,54 @@
           <label><input type="checkbox" id="normals">Normals</label>
           <label><input type="checkbox" id="amplify" checked>Magnify bend</label>
           <label><input type="checkbox" id="trueScale">1:1 axes</label>
+          <label id="rayToggle" hidden><input type="checkbox" id="showRays">Outgoing rays</label>
+        </div>
+        <div id="rayPanel" hidden>
+          <div class="row rayHeading">
+            <label for="rayColor">Exit direction</label>
+            <select id="rayColor">
+              <option value="sagittal">Sagittal</option>
+              <option value="meridional">Meridional</option>
+              <option value="vector">Both axes</option>
+              <option value="field">TT field</option>
+            </select>
+            <span id="rayCount"></span>
+          </div>
+          <div id="rayLegend" class="directionKey"><span id="rayLow"></span><div></div><span id="rayHigh"></span></div>
+          <div id="rayControls"></div>
+          <div id="rayNote" role="status"></div>
         </div>
       </section>
       <section class="panel slice">
-        <div class="row heading"><h2>TT intensity</h2>
+        <div class="row heading"><h2 id="fieldTitle">TT intensity</h2>
           <select id="component" aria-label="Field component">
             <option value="h">Diffracted · |Dₕ|²</option>
             <option value="0">Forward · |D₀|²</option>
+            <option value="h-amplitude">Diffracted · |Dₕ|</option>
+            <option value="0-amplitude">Forward · |D₀|</option>
+            <option value="h-phase">Diffracted · arg Dₕ</option>
+            <option value="0-phase">Forward · arg D₀</option>
           </select>
+        </div>
+        <div id="slices" hidden>
+          <label>Depth<input id="sliceDepth" type="range" min="0" max="128"><output id="depthValue"></output></label>
+          <label>Across<input id="sliceAcross" type="range" min="-63" max="63"><output id="acrossValue"></output></label>
+          <button id="toExit" class="quiet" type="button">Exit face</button>
         </div>
         <div class="mapbox">
           <div class="plot">
             <div class="ylabel">Depth (µm)</div>
             <canvas id="map" aria-label="Intensity in the diffraction plane"></canvas>
+            <div class="cutLine" id="depthLine" hidden></div>
             <div id="zaxis"></div>
           </div>
           <div class="row profileHeading">
-            <b>Exit · <span id="faceLabel"></span></b><span id="exitValue"></span>
+            <b><span id="faceTitle">Exit · </span><span id="faceLabel"></span><span id="exitKind"></span></b><span id="exitValue"></span>
           </div>
           <div class="profile">
-            <div class="ylabel">I / Iₘₐₓ</div>
+            <div class="ylabel" id="faceAxis">I / Iₘₐₓ</div>
+            <canvas id="plane" hidden aria-label="Intensity across the beam at the selected depth"></canvas>
+            <div class="cutLine" id="acrossLine" hidden></div>
             <div id="iaxis"><span>1</span><span>0.5</span><span>0</span></div>
             <svg id="profile" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
                  aria-label="Exit intensity relative to the maximum along this face">
@@ -64,6 +92,7 @@
           <div id="cursor" hidden></div>
           <div class="xlabel" id="sectionLabel">ΔY from entry (µm)</div>
         </div>
+        <div id="exitLegend" class="directionKey" hidden></div>
         <div class="color">
           <div class="row"><span id="peak">Relative to peak</span><label><input type="checkbox" id="log" checked>Log scale</label></div>
           <div id="bar"></div><div class="row" id="ticks"></div>

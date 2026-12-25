@@ -31,6 +31,65 @@ local file does not serve the ES modules and data tables.
 
 ## Exploring the field
 
+### Experimental coherent beam
+
+Both viewers keep the original 2D section unless the URL includes
+`?beam=3d`. In this preview, set **Beam σ** and **Transverse σ**
+above zero. They are RMS intensity widths in µm along
+and across the surface trace of the diffraction plane. The illumination
+is a coherent Gaussian with a flat incident phase. Set **Transverse σ** to
+zero for the single diffraction section and its exit curve.
+
+The upper map is a longitudinal section. The lower map starts at the exit
+face, including the entrance face for a Bragg reflection. **Depth** and
+**Across** move the two cuts through the stored complex field. Clicking a
+map moves the intersecting cut. **Exit face** returns both cuts to their
+starting positions. Hover over the lower map for intensity or amplitude
+and the wrapped phase of the selected envelope in radians. Both cuts use
+one color scale. The transverse coordinate follows the common drift of the two waves.
+The wafer outline only clips the drawing. Use **Fit field** after changing
+the geometry.
+
+### Outgoing rays
+
+Open `?beam=3d&preset=sagittal` for a Si(111) Laue example at 25 keV, 500 µm
+thickness, 35.3° asymmetry and sagittal curvature −2 m⁻¹. The initial
+distance of 5.47 m is the expected geometric focus. Increase it to see
+the rays cross, or reverse the sagittal curvature to see them spread out.
+Use an orthographic view with bend magnification off and 1:1 axes for
+geometrical comparisons.
+
+With both beam widths positive, **Outgoing rays** reads the selected
+complex exit face. The diffracted Bragg beam exits at the entrance.
+All other beams exit at the rear. The direction map stays on that face
+as you move the depth slider. **Exit face** shows it in the lower plot.
+Choose **TT field** under **Exit direction** to retain the bundle while
+viewing the usual amplitude, intensity or phase. Hover on the direction
+map for both angular deviations in µrad. **Both axes** encodes angle
+by hue and magnitude by saturation. The signed color scales are centred
+at zero and saturate at the 99th percentile of absolute deviations where
+the intensity exceeds 1% of its exit peak.
+
+The two tangential derivatives use phase differences between neighbouring
+complex samples. The carrier is the incident wave vector for D₀ and the
+incident vector plus the reciprocal lattice vector at entry for Dₕ.
+The vacuum dispersion relation fixes the normal component with the sign
+of the exit face. Sagittal and meridional slopes use a common frame
+normal to that carrier, with sagittal along projected wafer X. The
+displacement phase already includes the bend. Directions rely on the
+local tangent-slab approximation and omit side apertures. Samples below
+10⁻⁴ of peak intensity or near a π phase step are masked. A coarsely
+sampled field can still alias. Check resolution before interpreting it.
+
+The bundle draws the brightest sample in each occupied tile. Line opacity
+scales with the fourth root of intensity. At distance L in metres, a
+slope of 1 µrad offsets the endpoint by L µm. **Angular magnification**
+divides only the displayed axial length by its value. Both sliders reuse
+the exit directions. These lines show local phase gradients. A propagated
+wave field would be needed to predict focal spot size and intensity.
+
+### Controls
+
 * The viewer starts with Si(111) at 10 keV and a 500 × 1000 × 100 µm wafer.
   Choose a material and type three Miller indices, such as `220`, `1-11`,
   `(1, −1, 1)` or `10 0 0`. Multi-digit indices require separators.
@@ -84,20 +143,25 @@ local file does not serve the ES modules and data tables.
   Positive σ gives a coherent Gaussian of unit peak intensity. Try 3 µm
   for rocking. At zero the solver launches a unit-area point impulse with
   broad angular content. Its forward spike depends on the numerical bandwidth.
-* Turbo is the default colormap in both views. The color bar shows intensity
-  relative to the peak in the visible window.
-  Log scale displays four decades. With it disabled the colors follow the
-  square root of intensity. Switching geometry selects an initial
+* Choose **Forward** (D₀) or **Diffracted** (Dₕ) and intensity |D|²,
+  amplitude |D| or phase arg D. Switching quantities reuses the selected
+  complex field. Switching beams recomputes it. Phase excludes the plane-wave
+  carrier and uses the cyclic Twilight colormap from −π to π radians.
+  Phase is hidden at or below 10⁻⁸ of peak intensity. A rapid phase change
+  can still exceed the spatial sampling of a bright, smooth intensity map.
+* Intensity and amplitude default to Turbo, relative to the peak. Log scale
+  displays four decades of the selected quantity. With it disabled the
+  colors follow the amplitude. Switching geometry selects an initial
   rocking offset and asymmetry while keeping all three crystal dimensions.
 * The **Exit** curve shares the map's horizontal coordinate. For a rotated
   section, Δs measures distance parallel to its intersection with the
   entrance face, with the same sign convention as ΔY at zero rotation.
   The origin at each depth is the closest point on that line to the beam
-  entry. Hover or touch either plot for exit intensity and the corresponding
-  ΔX and ΔY on the selected face. The curve
-  uses a linear scale divided by its own peak. Its values come from the
+  entry. Hover or touch either plot for the exit value and the corresponding
+  ΔX and ΔY on the selected face. Intensity and amplitude profiles use
+  their own peak. Phase profiles break at wraps. Values come from the
   rear face for the Laue fan and forward beams, and the entrance face for
-  Bragg diffraction. They are field intensities, without a flux correction.
+  Bragg diffraction. No flux correction is applied.
 
 ## Numerical scope
 
@@ -114,8 +178,8 @@ Contracting it with the surface trace and the diffracted direction gives
 the numerator of the entrance phase curvature. Both contractions include
 the sagittal bend. The viewer draws the section in material coordinates
 on the bent mesh and clips it at all four side faces. The 2D map and exit
-curve retain the full tangent slab. The solver propagates one diffraction
-plane at a time and omits coupling between sections and side apertures.
+curve retain the full tangent slab. The default section solver propagates
+one diffraction plane at a time. Neither solver imposes side apertures.
 
 JavaScript performs structure factor, compliance, entrance chirp and angular
 preparation in double precision. The WebGPU shader evolves 2048 transverse
@@ -125,7 +189,8 @@ or strain. Bragg uses rear-face admittance and forward reconstruction.
 Laue starts at the entrance. Its Fourier window follows the midpoint of
 the two characteristics to preserve sampling across oblique fans. Depth
 rows are transformed by an inverse FFT.
-The endpoint phase of unit modulus is unnecessary for intensity.
+The solver restores the TT envelope phase, including the entrance chirp,
+the diffracted displacement phase and the point-source frequency shift.
 
 For zero σ the FFT uses a constant spectrum with a smooth taper in the last quarter of
 the band. The band is centred on the midpoint of the detuning sweep.
@@ -135,7 +200,7 @@ infinite-bandwidth impulse response. A finite FFT window can introduce
 ringing and periodic images, particularly in Bragg tails. A warning flags
 an insufficient spectral width for a Gaussian or a point-source detuning
 sweep. Very strong bends can exceed the limit of 192 substeps per interval.
-The map and 3D cutaway share the same WebGPU intensity buffer. The timer
+The map and 3D cutaway share the same complex WebGPU buffer. The timer
 covers geometry/material preparation and GPU field calculation including
 the peak and one exit row readback. It excludes drawing.
 
@@ -158,7 +223,7 @@ These data are independent of the material and load on first use.
 
 The first WebGPU pass reconstructs the envelopes for the selected
 polarization, imposing the value and slope at the edge. The second
-evaluates their interference with relative phase u, restores absorption
+evaluates their interference with relative phase u, restores transport phase and absorption
 on both sides and samples each half more finely toward its edge.
 The plot, hover readout and cutaway use this same nonuniform grid.
 
@@ -168,10 +233,40 @@ with polarization included in the couplings. These are numerical limits
 of this basis. Other cases retain the FFT and its resolution warning.
 Finite-width beams and forward fields always use the FFT.
 
+### Coherent volume model
+
+For the two-beam tangent slab let s follow the diffraction plane along
+the entrance face. Let r be the perpendicular surface coordinate after
+subtracting the common transverse drift w z. At a given r the usual
+entrance chirp still removes the s dependence of the coupling. The
+deviation parameter gains the term −r ∂ᵣ Lₕ Φ, where Φ = H·u and Lₕ
+is the diffracted transport derivative per unit inward depth.
+Both output phases are restored. The implementation expands their
+quadratic polynomials about the moving window centre in FP64 before
+evaluating them on the GPU.
+
+In Laue mode each SGE interval is bracketed by two transverse Fresnel
+half steps on the physical complex amplitudes. The transverse dispersion
+is −(1+w²) qᵣ²/(2 k γ) with γ the signed inward direction cosine of each
+wave. This is a paraxial extension in r only. Meridional second derivatives
+and mixed derivatives are omitted. In Bragg mode, when Φ is independent
+of r, both Fourier coordinates separate and the same dispersion is included
+in the two diagonal terms of the stable rear-to-front solve. For a Bragg
+plate with transversely varying strain the viewer displays **3D · TT only**.
+That case retains the transverse variation of the complex wavefront but
+omits Fresnel propagation between neighbouring sections.
+
+The selected complex envelope occupies 64.5 MiB, with 129 depth planes
+and 512 × 128 (Laue) or 1024 × 64 (Bragg) points per plane. The grids
+are periodic. Check resolution and possible wrapping for strong bends,
+grazing directions and very small beams. The resolution warning is an
+estimate, not a convergence test.
+
 ## Checks
 
 ```sh
 python -m unittest -v tests.gui.test_xrtCrystalWeb
+python -m tests.gui.benchmark_crystal_beam --repeats 11 --output beam-report.json
 ```
 
 The browser comparison uses optional Node.js, Playwright and Chrome with
@@ -180,3 +275,12 @@ nested path, exercises the controls, and compares sampled intensities
 against the NumPy FP64 Fourier solver at 17 depths and separately at the
 selected exit face. For the two-phase solver the test uses a 90-digit
 Kummer series at selected points on both sides of the 5 mm fan.
+
+The coherent benchmark reports separate warm timings for a 2D section,
+the 3D field and slice extraction. Rendering is excluded. It checks
+complex fields and intensities at the entrance, midpoint and rear face.
+The FP64 checks use constant-coefficient angular spectra for flat plates,
+the NumPy TT solver for decoupled transverse frequencies or three bent
+Bragg sections, and a physical-space split-step calculation with
+Richardson extrapolation for general bent Laue beams. Reference runtimes
+cover the sampled planes only.

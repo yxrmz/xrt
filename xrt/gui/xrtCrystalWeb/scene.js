@@ -1,5 +1,6 @@
 import {Mesh} from './renderer.js';
-import {localNormal,sectionCorners} from './model.js';
+import {localNormal,sectionCorners,sectionPoint} from './model.js';
+import {rayOffset} from './outgoing.js';
 
 const ink=[.12,.22,.35,.86], water=[.035,.46,.48,.9], sky=[.22,.39,.83,.9];
 const orange=[.94,.34,.07,1], white=[1,1,1,.92];
@@ -53,8 +54,10 @@ export function scene(canvas,m,view) {
     const [hx,hy,cp]=m.normal, sp=Math.sin(phi);
     const turn=m.surfaceAzimuth*Math.PI/180, cs=Math.cos(turn),ss=Math.sin(turn);
     const ca=Math.cos(view.az),sa=Math.sin(view.az),ce=Math.cos(view.el),se=Math.sin(view.el);
-    const camera=view.perspective ? 1/(3.4*Math.hypot(rx,ry,.5*t*zScale)) : 0;
-    const scale=view.zoom*(camera ? .91 : 1)*framingScale(W,H,rx,ry,t*zScale);
+    const bundle=view.bundle;
+    let radius=Math.hypot(rx,ry,.5*t*zScale);
+    let scale=view.zoom*(view.perspective ? .91 : 1)*framingScale(W,H,rx,ry,t*zScale);
+    let centerX=W/2,centerY=H*.53;
     // The orientation guide uses the view basis at the centre of the wafer.
     function direction(x,y,z) {
         return [x*ca+y*sa,(x*sa-y*ca)*se-z*ce];
@@ -63,7 +66,7 @@ export function scene(canvas,m,view) {
         z=(z+.5*t)*zScale;
         const [u,v]=direction(x,y,z);
         const w=1-camera*((x*sa-y*ca)*ce+z*se);
-        return [W/2+scale*u/w,H*.53+scale*v/w,w];
+        return [centerX+scale*u/w,centerY+scale*v/w,w];
     }
     // Local x is meridional, y sagittal and z outward. Mirror the
     // displacement derivatives used in BentLaue2D.local_n_depth.
@@ -72,11 +75,35 @@ export function scene(canvas,m,view) {
             -d+.5*amp*(x*x*invR+y*y*invS+d*d*c1)];
     }
     const at=(x,y,d)=>project(...deformed(x,y,d));
+    // Anchor rays on the displayed mesh, but compute directions in the
+    // physical frame. Never use the exaggerated bend to rotate the beam.
+    const rays=(bundle?.rays ?? []).map(ray=>{
+        const from=deformed(...ray.origin);
+        const delta=rayOffset(bundle.chief,ray.slope,view.distance,view.gain);
+        const end=from.map((v,i)=>v+delta[i]);
+        radius=Math.max(radius,Math.hypot(end[0],end[1],(end[2]+t*.5)*zScale));
+        return {from,end,ray};
+    });
+    const camera=view.perspective ? 1/(3.4*radius) : 0;
+    if(rays.length) {
+        // Fit the wafer and all outgoing tips before applying user zoom.
+        centerX=centerY=0;
+        scale=1;
+        const points=rays.flatMap(({from,end})=>[project(...from),project(...end)]);
+        for(const x of [ax,0,bx])for(const y of [-ry,0,ry])
+            for(const d of [0,t])points.push(at(x,y,d));
+        const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+        const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+        scale=view.zoom*Math.min(.83*W/(x1-x0),.73*H/(y1-y0));
+        centerX=.5*W-.5*scale*(x0+x1);
+        centerY=.53*H-.5*scale*(y0+y1);
+    }
     // Split the translucent lattice at the tilted diffraction plane.
     const {ex,ey,skew}=m;
-    const side=([x,y,d])=>ex*(y-sagittal)-ey*(x-entry)-skew*d;
+    const acrossSlice=m.sliceR ?? 0;
+    const side=([x,y,d])=>ex*(y-sagittal)-ey*(x-entry)-skew*d-acrossSlice;
     const near=-(ey*sa+ex*ca)*ce+skew*se/zScale >
-        camera*(ex*sagittal-ey*entry+.5*skew*t) ? 1 : -1;
+        camera*(ex*sagittal-ey*entry+.5*skew*t+acrossSlice) ? 1 : -1;
     function polygon(points,color,texture=false) {
         const p=points.map(([x,y,d,u,v])=>texture ? [...at(x,y,d),u,v] : at(x,y,d));
         for(let i=2;i<p.length;i++)mesh.tri(p[0],p[i-1],p[i],color);
@@ -157,7 +184,37 @@ export function scene(canvas,m,view) {
     lattice(false);
     // The field is a parallelogram in the wafer. Clip it against all
     // four side faces without stretching the map or its exit profile.
-    const corners=sectionCorners(m);
+    // Draw the two halves of the depth slice on opposite sides of the
+    // longitudinal cut. Both are tessellated in the deformed wafer frame.
+    let planeClipped=false;
+    function plane(front,exit=false) {
+        if(!m.grid3d)return;
+        const depth=exit?bundle.depth:m.sliceZ;
+        if(!exit && view.exitMap && depth===bundle.depth)return;
+        const edgeR=(front ? near : -near)*m.rExtent;
+        const atR=(s,r)=>sectionPoint(m,s,depth,r);
+        const ends=[atR(m.left,acrossSlice),atR(m.right,acrossSlice),
+                    atR(m.right,edgeR),atR(m.left,edgeR)];
+        const cuts=bounds.filter(test=>ends.some(p=>test(p)<0));
+        planeClipped ||= cuts.length>0;
+        const color=[.17,+view.log,exit?2:1,1];
+        let last;
+        for(let j=0;j<=8;j++) {
+            const r=mix(acrossSlice,edgeR,j/8);
+            const row=[];
+            for(let i=0;i<=28;i++) {
+                const u=i/28, v=.5+.5*m.along*r/m.rExtent;
+                row.push([...atR(mix(m.left,m.right,u),r),u,v]);
+                if(i && j)polygon(cuts.reduce(clip,[last[i-1],last[i],row[i],row[i-1]]),color,true);
+            }
+            last=row;
+        }
+        if(exit)return;
+        const border=cuts.reduce(clip,ends);
+        for(let i=0;i<border.length;i++)edge(border[i],border[(i+1)%border.length],fade(ink,.52),1);
+    }
+    plane(false);
+    const corners=sectionCorners(m,acrossSlice);
     const [a,b,c,d]=corners;
     const cuts=bounds.filter(test=>corners.some(p=>test(p)<0));
     const inside=points=>cuts.reduce(clip,points);
@@ -191,6 +248,7 @@ export function scene(canvas,m,view) {
                 mesh.line(sample(j/16),sample((j+.6)/16),fade(white,.76),1.3);
         }
     }
+    plane(true);
     lattice(true);
     if(view.normals) {
         for(let i=0;i<=4;i++)for(let j=-1;j<=1;j++) {
@@ -217,11 +275,26 @@ export function scene(canvas,m,view) {
     mesh.arrow(from,dot,orange,10);
     mesh.dot(dot,5.5,white);
     mesh.dot(dot,3.8,orange);
+    if(view.exitMap) {
+        plane(false,true);
+        plane(true,true);
+    }
+    for(const {from,end,ray} of rays) {
+        const start=project(...from), tip=project(...end);
+        // A fourth-root display keeps weak branches visible on a light background.
+        const a=.18+.78*Math.sqrt(Math.sqrt(ray.weight));
+        const colors=view.exitMap;
+        const offset=4*ray.p;
+        const color=colors ? [0,0,0,a] : [.03,.42,.65,a];
+        if(colors)for(let i=0;i<3;i++)color[i]=colors[offset+i]/310;
+        mesh.line(start,tip,color,.85+a);
+        mesh.dot(tip,1.7,color);
+    }
     // X × Y = Z. Local pyTTE (x,y) = (along*Y, -along*X).
     const axes={
         Z: direction(0,0,1),
         X: direction(0,-m.along,0),
         Y: direction(m.along,0,0)
     };
-    return {data:mesh.array,amp,zScale,axes,dot,clipped:cuts.length>0};
+    return {data:mesh.array,amp,zScale,axes,dot,clipped:cuts.length>0 || planeClipped};
 }

@@ -160,7 +160,7 @@ def build(target, revision=None, measurement_id=None):
     viewer = SOURCE.parent / 'xrtCrystalWeb'
     for name in ('viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
                  'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl',
-                 'fan.wgsl'):
+                 'fan.wgsl', 'beam3d.js', 'beam3d.wgsl', 'outgoing.js'):
         shutil.copyfile(viewer / name, target / name)
     write_json(data / 'fan.json', fan.projection())
     shutil.copyfile(viewer / 'style.css', target / 'volume.css')

@@ -243,6 +243,13 @@ include Ts, Tp, their unpolarized mean and both complex amplitudes.
 
 ### Diffraction volume
 
+The experimental coherent beam requires the direct link `?beam=3d#volume`.
+Only that mode exposes **Transverse σ**. Move **Depth** and
+**Across** to inspect two intersecting field slices. Hover over the
+lower map to inspect the complex phase. A transverse width of zero restores
+the exit curve. See the [coherent volume model](../xrtCrystalWeb/README.md#coherent-volume-model)
+for the transverse diffraction approximation and bent Bragg limitations.
+
 **Flat crystal** and **Bent crystal** open in **Diffraction volume** mode.
 Choose **Standing wave** for the lattice-scale
 field and its zoom controls. The two views share the probe and polarization.
@@ -251,12 +258,21 @@ Si(111) in Laue geometry. The fragment selects a starting view and does
 not save the current scan parameters.
 
 Move the probe on a 1D scan or select a cell on a 2D map. The cutaway
-and the TT intensity section use the same field buffer. The exit profile
+and the TT section use the same complex field buffer. The exit profile
 is taken from the rear face except for Bragg diffraction, which exits
 through the entrance face. Choose **Forward** or **Diffracted** independently
-of the plotted spectrum. The color scale is relative to the visible
-maximum and the profile is normalized to its own peak. These are field
-intensities without the flux correction used for reflectivity.
+of the plotted spectrum. Each beam offers intensity |D|², amplitude |D|
+and wrapped phase arg D. Changing quantities reuses the current field.
+Intensity and amplitude use the map and profile peaks independently,
+without the flux correction used for reflectivity. Phase refers to the
+TT envelope and spans −π to π radians. It is hidden at or below 10⁻⁸
+of peak intensity.
+
+In the 3D viewer, enable **Outgoing rays** to display the local directions
+of the selected beam on its exit face. Use **Angular magnification** and
+**Propagation distance** to trace the bundle. The [Si(111) example and
+direction conventions](../xrtCrystalWeb/README.md#outgoing-rays) describe
+the projection and sampling limits.
 
 **Rocking** changes the angle to the lattice planes. **Beam skew** rotates
 the beam around the reciprocal vector H at fixed rocking. **Surface azimuth**

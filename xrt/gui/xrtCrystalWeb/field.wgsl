@@ -11,9 +11,10 @@ struct Slab {
 @group(0) @binding(0) var<uniform> p: Slab;
 @group(0) @binding(1) var<storage, read_write> modes: array<vec2f>;
 @group(0) @binding(2) var<storage, read_write> factors: array<vec2f>;
-@group(0) @binding(3) var<storage, read_write> image: array<f32>;
+@group(0) @binding(3) var<storage, read_write> image: array<vec2f>;
 @group(0) @binding(4) var<storage, read_write> peak: atomic<u32>;
 @group(0) @binding(5) var<storage, read> roots: array<vec2f>;
+@group(0) @binding(10) var<storage, read> sectionPhase: array<vec4f>;
 
 const N = 2048u;
 const LAST = 256u;
@@ -131,16 +132,18 @@ fn transform(@builtin(workgroup_id) group:vec3u, @builtin(local_invocation_index
         }
         workgroupBarrier();
     }
-    // The omitted exit displacement phase has unit modulus. Normalize
-    // finite Gaussians to unit incident peak, impulses to unit area.
+    // Restore the physical TT envelope. Finite Gaussians have unit incident
+    // peak and a point impulse has unit area.
     var largest = 0.;
     let z = f32(group.x)*p.dz;
     let norm = select(12.56637061436*length(vec2f(p.real,p.imag)),1.,p.point>0);
+    let angle = sectionPhase[group.x];
     for (var j=tid; j<N; j+=256u) {
         let f = row[j ^ (N/2u)]/(f32(N)*p.dx);
         let power = dot(f,f)*norm;
-        image[start+j] = power;
-        let x = (f32(j)-1024.)*p.dx+p.center+p.drift*z;
+        let s = (f32(j)-1024.)*p.dx;
+        image[start+j] = mul(f,cis(angle.x+s*(angle.y+s*angle.z)))*sqrt(norm);
+        let x = s+p.center+p.drift*z;
         let visible = p.laue==0 || p.point==0 || (x>=p.v0*z && x<=p.vh*z);
         if (visible && x>=p.left && x<=p.right) { largest=max(largest,power); }
     }

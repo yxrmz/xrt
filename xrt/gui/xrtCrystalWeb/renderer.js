@@ -18,13 +18,16 @@ export async function renderer(device,solver,panes) {
         }}]},multisample:{count:4}
     });
     const lut = device.createBuffer({size:4096,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-    const group = bind(device,pipeline,[solver.params,solver.image,solver.peak,lut]);
-    let last;
+    const mode = device.createBuffer({size:4,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    // Both 3D grids have 65536 points per face. One packed RGBA per point.
+    const directions=device.createBuffer({size:4*65536,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    const group = bind(device,pipeline,[solver.params,solver.image,solver.peak,lut,mode,directions]);
+    let last, lastQuantity, lastMap;
     return panes.map(canvas=>{
         const context=canvas.getContext('webgpu');
         context.configure({device,format,alphaMode:'premultiplied'});
         let texture, vertices;
-        return (data, palette)=>{
+        return (data, palette, quantity='intensity', map)=>{
             const scale = Math.min(window.devicePixelRatio||1,2);
             const width = Math.max(1,Math.round(canvas.clientWidth*scale));
             const height = Math.max(1,Math.round(canvas.clientHeight*scale));
@@ -39,6 +42,15 @@ export async function renderer(device,solver,panes) {
                 vertices?.destroy();
                 vertices=device.createBuffer({size:2**Math.ceil(Math.log2(data.byteLength)),
                     usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+            }
+            if(map && map!==lastMap) {
+                device.queue.writeBuffer(directions,0,map);
+                lastMap=map;
+            }
+            if (lastQuantity!==quantity) {
+                const code=quantity==='phase'?2:quantity==='amplitude'?1:0;
+                device.queue.writeBuffer(mode,0,new Uint32Array([code]));
+                lastQuantity=quantity;
             }
             if (last!==palette) {
                 device.queue.writeBuffer(lut,0,Float32Array.from(palette,x=>x/255));
@@ -114,8 +126,8 @@ export class Mesh {
     }
 }
 
-export function section(log) {
+export function section(log,face=false,direction=false) {
     const m=new Mesh(1,1,log);
-    m.quad([0,0,1,0,0],[1,0,1,1,0],[1,1,1,1,1],[0,1,1,0,1],[1,+log,0,1]);
+    m.quad([0,0,1,0,0],[1,0,1,1,0],[1,1,1,1,1],[0,1,1,0,1],[1,+log,direction?2:+face,1]);
     return m.array;
 }

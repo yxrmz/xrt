@@ -3,9 +3,20 @@ import {fieldSolver} from './volumeGPU.js';
 import {renderer,section} from './renderer.js';
 import {homeView,scene} from './scene.js';
 import {orientation} from './orientation.js';
-import {exitProfile} from './profile.js';
+import {beamSlices} from './profile.js';
+import {exitDirections,directionColors} from './outgoing.js';
 
 export const defaultPalette='turbo';
+
+// The coherent volume is an opt-in preview in both hosts. Without this
+// link the ordinary TT section has no control that can enable it.
+export const beam3d=new URLSearchParams(globalThis.location?.search).get('beam')==='3d';
+
+export function transverseWidth(group,notify) {
+    const c=slider(group,'sigmaT','Transverse σ (µm)',0,50,.05,5,notify);
+    c.number.title=c.range.title='RMS intensity width across the diffraction plane. Set both widths above zero for a 3D coherent beam. Zero selects a 2D section.';
+    return c;
+}
 
 export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,samples,signedScale,digits}={}) {
     const wrap=document.createElement('div');
@@ -31,7 +42,7 @@ export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,s
         } else if(logarithmic) {
             value=Math.min(max,Math.max(min,Math.round(val)));
             range.value=1000*Math.log(value/min)/Math.log(max/min);
-            range.setAttribute('aria-valuetext',value+' µm');
+            range.setAttribute('aria-valuetext',value+(key==='rayGain'?' times':' µm'));
         } else if(samples) {
             // The keyboard moves one exact scan sample at a time. Only the
             // number displayed in the editor is rounded for readability.
@@ -95,8 +106,9 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     const $=id=>root.getElementById(id);
     const view={...homeView};
     const volume=$('volume');
-    const units=['planes','normals','dots','amplify','trueScale','log'];
-    let model,failed=false,paused=false;
+    const units=['planes','normals','dots','amplify','trueScale','log','showRays'];
+    let model,result,failed=false,paused=false;
+    let quantity='intensity',powerPalette=defaultPalette,phasePalette='twilight',powerLog=true;
     function error(message,fatal=false) {
         failed ||= fatal;
         root.querySelector('.workspace').classList.toggle('stale',Boolean(message));
@@ -152,26 +164,73 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 for(const id of units)view[id]=$(id).checked;
                 view.bend=view.amplify;
                 view.perspective=$('projection').value==='perspective';
+                view.gain=gain.value;
+                view.distance=distance.value;
+                view.bundle=view.showRays?model.bundle:null;
+                view.exitMap=view.bundle?.colors?.pixels;
                 $('dots').disabled=!view.planes;
+                $('planesLabel').hidden=!view.planes;
                 const palette=palettes[$('palette').value];
                 const {data,amp,zScale,axes,clipped}=scene(volume,model,view);
-                draw3d(data,palette);
+                draw3d(data,palette,quantity,view.exitMap);
                 $('clipped').hidden=!clipped;
                 $('clipped').textContent=model.sizeY>=100000 || model.sizeX>=100000 ?
                     'Section clipped · At size limit' : 'Section clipped · Try Fit field';
                 guide(axes);
-                drawMap(section(view.log),palette);
+                drawMap(section(view.log),palette,quantity);
+                $('exitLegend').hidden=!(view.exitMap && model.sliceZ===view.bundle.depth);
+                if(model.grid3d) {
+                    const mapped=Boolean(view.exitMap && model.sliceZ===view.bundle.depth);
+                    model.inspectDirections=mapped;
+                    $('exitKind').textContent=mapped?' · '+$('rayColor').selectedOptions[0].text:'';
+                    $('plane').classList.toggle('direction',mapped);
+                    $('plane').setAttribute('aria-label',mapped?'Exit directions in microradians':
+                        'TT '+quantity+' across the selected depth');
+                    drawPlane(section(view.log,true,mapped),palette,quantity);
+                }
                 $('scale').textContent='Bend ×'+Math.round(amp)+' · Depth ×'+Number(zScale.toPrecision(3));
                 $('bar').style.background='linear-gradient(to right,'+
                     Array.from({length:33},(_,j)=>{
                         const k=4*Math.round(j*255/32);
                         return 'rgb('+palette.slice(k,k+3).join(',')+')';
                     }).join(',')+')';
-                $('ticks').replaceChildren(...(view.log?['10⁻⁴','10⁻³','10⁻²','10⁻¹','1']:['0','0.063','0.25','0.56','1'])
+                const ticks=quantity==='phase'?['−π','−π/2','0','π/2','π']:
+                    view.log?['10⁻⁴','10⁻³','10⁻²','10⁻¹','1']:
+                    quantity==='amplitude'?['0','0.25','0.5','0.75','1']:['0','0.063','0.25','0.56','1'];
+                $('ticks').replaceChildren(...ticks
                     .map(value=>Object.assign(document.createElement('span'),{textContent:value})));
                 orientation(model,catalog.crystals[model.crystal],$);
             } catch(e) {error(e.message);}
         });
+    }
+
+    // A quantity change is a display operation. Only switching beams
+    // requires another solve, since we keep one complex volume at a time.
+    function display() {
+        const next=$('component').value.split('-')[1] || 'intensity';
+        const phase=next==='phase', amplitude=next==='amplitude';
+        if(phase && quantity!=='phase') {
+            powerPalette=$('palette').value;
+            powerLog=$('log').checked;
+            $('palette').value=phasePalette;
+            $('log').checked=false;
+        } else if(!phase && quantity==='phase') {
+            phasePalette=$('palette').value;
+            $('palette').value=powerPalette;
+            $('log').checked=powerLog;
+        }
+        quantity=next;
+        $('log').disabled=phase;
+        $('fieldTitle').textContent='TT '+quantity;
+        $('map').setAttribute('aria-label','TT '+quantity+' in the diffraction plane');
+        $('plane').setAttribute('aria-label','TT '+quantity+' across the selected depth');
+        const max=amplitude?Math.sqrt(result.peak):result.peak;
+        const unit=model.sigma?' × incident':amplitude?' µm⁻¹':' µm⁻²';
+        $('peak').textContent=phase?'TT phase (rad)':'TT peak '+max.toPrecision(4)+unit;
+        $('peak').title=phase?'Phase of the TT envelope. Hidden below 10⁻⁸ of peak intensity.':
+            (model.sigma?'Unit peak incident beam. ':'Unit-area impulse. ')+'Colors are relative to the map maximum.';
+        showSlices(model,result,quantity);
+        redraw();
     }
 
     let dirty=false,busy=false;
@@ -186,9 +245,10 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 const start=performance.now();
                 const m=await prepare(catalog,current());
                 if(dirty||paused)continue;
-                const {peak,exit}=await solver.solve(m);
+                const solved=await solver.solve(m);
                 if(failed||paused)break;
                 model=m;
+                result=solved;
                 const ms=performance.now()-start;
                 error('');
                 onResult(m,ms);
@@ -200,24 +260,25 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
                 $('planesLabel').textContent=m.crystal+' ('+code+') planes';
                 $('elastic').textContent=m.crystal+' · '+(flat?'Flat only':cell.compliance?'Anisotropic tensor':'Isotropic');
                 $('shift').textContent=m.offset.toFixed(1)+' µrad';
-                $('peak').textContent='Map peak '+peak.toPrecision(4)+(m.sigma?' × incident':' µm⁻²');
-                $('peak').title=m.sigma?'Unit peak incident intensity. Colors are relative to the map maximum.':
-                    'Unit-area impulse. Colors are relative to the map maximum.';
-                $('grid').textContent=(m.sigma?'Gaussian':m.fan?'Point source · 64 probes':'Point source')+
+                const grid=m.grid3d;
+                $('grid').textContent=grid ?
+                    (m.laue || grid.spectralR ? '3D · Fresnel' : '3D · TT only')+
+                    ' · '+grid.nx+' × '+grid.ny+' × '+(grid.nz+1) :
+                    (m.sigma?'Gaussian':m.fan?'Point source · 64 probes':'Point source')+
                     ' · '+N+' × '+(STEPS+1);
                 $('sectionLabel').textContent=m.azimuth || m.surfaceAzimuth ?
                     'Along section Δs (µm)' : 'ΔY from entry (µm)';
                 ticks('xaxis',m.along*m.left,m.along*m.right);
                 ticks('zaxis',0,m.thickness,true);
-                exitProfile(m,exit,$);
+                display();
+                updateBundle();
                 if(m.extinct && !m.forward) {
                     $('notice').hidden=false;
                     $('notice').textContent='Extinct reflection. The structure factor vanishes for this crystal and hkl.';
                 } else if(m.undersampled) {
                     $('notice').hidden=false;
-                    $('notice').textContent='Limited Fourier resolution. The field and exit curve may be distorted. Try less thickness, weaker bending or a different σ.';
+                    $('notice').textContent='Limited Fourier resolution. The field may be distorted. Try less thickness, weaker bending or different beam widths.';
                 }
-                redraw();
             } catch(e) {error(e.message);}
         }
         busy=false;
@@ -259,20 +320,90 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     const solver=await fieldSolver(device);
     for(const name of Object.keys(palettes))$('palette').add(new Option(name,name));
     $('palette').value=defaultPalette;
-    const [draw3d,drawMap]=await renderer(device,solver,[volume,$('map')]);
-    $('component').onchange=refresh;
+    const [draw3d,drawMap,drawPlane]=await renderer(device,solver,[volume,$('map'),$('plane')]);
+    const showSlices=beamSlices($,solver,redraw);
+    const gain=slider($('rayControls'),'rayGain','Angular magnification (×)',1,100000,1,10000,redraw,{logarithmic:true});
+    const distance=slider($('rayControls'),'rayDistance','Propagation distance (m)',0,25,.01,1,redraw);
+    gain.number.title=gain.range.title='Compress the axial distance by this factor, keeping transverse displacements in scale.';
+    distance.number.title=distance.range.title='Physical propagation distance along the nominal exit direction.';
+
+    // Read just the complex exit face, once per field, only on request.
+    // Slider drags, orbiting and recoloring reuse the computed slopes.
+    async function updateBundle() {
+        const m=model;
+        const enabled=Boolean(m?.grid3d && $('showRays').checked);
+        $('rayToggle').hidden=!m?.grid3d;
+        $('rayPanel').hidden=!enabled;
+        $('exitValue').textContent='';
+        redraw();
+        if(!enabled)return;
+        try {
+            if(!m.bundle) {
+                $('rayCount').textContent='Reading exit…';
+                $('rayLegend').hidden=true;
+                $('rayNote').textContent='';
+                if(m.readingExit)return;
+                m.readingExit=true;
+                const data=await solver.readPlane(m.laue || m.forward ? m.grid3d.nz:0,m);
+                m.readingExit=false;
+                if(!data || m!==model)return;
+                m.bundle=exitDirections(m,data);
+            }
+            const b=m.bundle,kind=$('rayColor').value;
+            b.colors=kind==='field' || !b.values?null:directionColors(b,kind);
+            $('rayCount').textContent=b.rays.length+' rays';
+            $('rayLegend').hidden=!b.colors;
+            if(b.colors) {
+                const max=+b.colors.max.toPrecision(3);
+                const vector=kind==='vector';
+                $('rayLegend').classList.toggle('vector',vector);
+                $('rayLow').textContent=vector?'S → · M ↑':'−'+max+' µrad';
+                $('rayHigh').textContent=vector?'0 – '+max+' µrad':'+'+max+' µrad';
+                $('rayLegend').title='Color saturates at the 99th percentile in the bright part of the exit field.';
+                const key=$('exitLegend');
+                key.classList.toggle('vector',vector);
+                key.replaceChildren(...Array.from($('rayLegend').children,child=>{
+                    const copy=child.cloneNode(true);
+                    copy.removeAttribute('id');
+                    return copy;
+                }));
+                key.title=$('rayLegend').title;
+            }
+            $('rayNote').classList.toggle('warn',Boolean(b.warning));
+            $('rayNote').textContent=b.warning || 'Phase gradients · Magnification shortens the displayed path along the beam.';
+            redraw();
+        } catch(e) {
+            m.readingExit=false;
+            if(m===model)$('rayNote').textContent=e.message;
+        }
+    }
+    $('component').onchange=()=>{
+        if(model && !busy && model.forward===$('component').value.startsWith('0'))display();
+        else refresh();
+    };
     $('projection').onchange=redraw;
     for(const id of [...units,'palette'])$(id).onchange=redraw;
+    $('showRays').onchange=$('rayColor').onchange=()=>{
+        if($('showRays').checked && model?.grid3d)$('toExit').click();
+        updateBundle();
+    };
     $('home').onclick=home;
     $('dots').parentElement.title='Representative points on each plane. The face-on diagram shows one occupied atomic layer.';
     const observer=new ResizeObserver(redraw);
     observer.observe(volume);
     observer.observe($('map'));
     return {refresh,redraw,home,units,
+        sagittalView() {
+            Object.assign(view,{az:1.04,el:-.26,zoom:1});
+            gain.update(16000);
+            distance.update(5.47);
+        },
         pause(value) {paused=value;},
         fit() {
             if(!model)return;
-            const corners=sectionCorners(model);
+            const corners=model.grid3d ?
+                [...sectionCorners(model,-model.rExtent),...sectionCorners(model,model.rExtent)] :
+                sectionCorners(model);
             const span=i=>2.2*Math.max(...corners.map(p=>Math.abs(p[i])));
             const length=Math.ceil(span(0));
             return {sizeY:length,sizeX:Math.ceil(Math.max(.6*length,span(1)))};
