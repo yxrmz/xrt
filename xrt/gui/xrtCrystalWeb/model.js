@@ -8,15 +8,16 @@ const rad = Math.PI / 180;
 
 // The diffraction plane intersects each depth at a line parallel to e.
 // Its origin moves perpendicular to e by 'skew' per µm of inward depth.
-export function sectionPoint(m, s, depth) {
+export function sectionPoint(m, s, depth, transverse=0) {
     const {ex,ey,skew}=m;
-    return [m.meridian+ex*s-ey*skew*depth, m.sagittal+ey*s+ex*skew*depth, depth];
+    const r=transverse+skew*depth;
+    return [m.meridian+ex*s-ey*r, m.sagittal+ey*s+ex*r, depth];
 }
 
-export function sectionCorners(m) {
+export function sectionCorners(m, transverse=0) {
     const {left,right,thickness:t}=m;
-    return [sectionPoint(m,left,0),sectionPoint(m,right,0),
-            sectionPoint(m,right,t),sectionPoint(m,left,t)];
+    return [sectionPoint(m,left,0,transverse),sectionPoint(m,right,0,transverse),
+            sectionPoint(m,right,t,transverse),sectionPoint(m,left,t,transverse)];
 }
 
 // Local reciprocal vector at the entrance, to first order in the surface
@@ -68,8 +69,11 @@ function geometry(cfg, thetaB, phi, strain, h) {
     const gradient=h*(cp*(c1+invR*ax*bx+invS*ay*by)+
         hx*(c2+invR*(ax+bx))+hy*(c3+invS*(ay+by)));
     const chirp=h*(invR*ex*(cp*bx+hx)+invS*ey*(cp*by+hy))/(vh-v0);
+    const phiSS=h*cp*(invR*ex*ex+invS*ey*ey);
+    // Derivative of Lh Phi across the surface trace, at fixed s and z.
+    const crossGradient=h*(-invR*ey*(cp*bx+hx)+invS*ex*(cp*by+hy));
     return {azimuth,surfaceAzimuth,normal,along,meridian,sagittal,beam,theta,incident,outgoing,ex,ey,skew,
-            offset:(theta-thetaB)*1e6,v0,vh,gradient,chirp};
+            offset:(theta-thetaB)*1e6,v0,vh,gradient,chirp,phiSS,crossGradient};
 }
 
 export async function prepare(catalog, cfg) {
@@ -149,6 +153,42 @@ export async function prepare(catalog, cfg) {
         laue ? 1 : 0, substeps, fan ? 2 : sigma === 0 ? 1 : 0, cfg.forward ? 1 : 0,
         left, right, t, drift
     ]);
-    return {...cfg, ...section, crystal:name, cut, extinct, params, left, right, width, dx, center, strain, phi, thetaB, drift, fan,
+    const model = {...cfg, ...section, crystal:name, cut, extinct, params, left, right, width, dx, center, strain, phi, thetaB, drift, fan,
+        k:column.k*1e4,
+        dReal:d0[0],gReal:g0[0],qShift:(detuning-d0[0])/(vh-v0),
         undersampled:undersampled && !fan};
+    if (cfg.sigmaT>0) prepareBeam(model, column.k*1e4, 2*Math.PI*1e4/cut.d, substeps,d0[0]);
+    return model;
+}
+
+// s follows the surface trace. r is transverse to it in the entrance face,
+// translating by skew*z at depth z. Phi is relative to the entry tangent.
+function prepareBeam(m,k,h,substeps,detuning) {
+    if (!(m.sigma>0)) throw Error('For a 3D beam set both beam widths above zero. Set transverse σ to 0 for a section.');
+    const {laue,thickness:t,skew,sigmaT,incident,outgoing,strain}=m;
+    const {invR,invS,c1,c2,c3}=strain;
+    const [hx,hy,hz]=m.normal;
+    const nx=laue ? 512 : 1024, ny=laue ? 128 : 64, nz=128;
+    const width=laue ? m.width : 1.2*(m.right-m.left);
+    const dx=width/nx;
+    // Paraxial dispersion in r only. The signed z cosines also cover
+    // counterpropagating waves in a flat Bragg plate.
+    const a0=-(1+skew*skew)/(2*k*incident), ah=-(1+skew*skew)/(2*k*outgoing);
+    const phase=[h*hz*invR,h*hz*invS,h*hx*invR,h*hy*invS,h*(hx*c2+hy*c3+hz*c1)];
+    // Even a bent plate separates in transverse frequency if Phi has no
+    // r dependence (e.g. a coplanar, purely meridional bend).
+    const spectralR=phase[0]*m.ey===0 && phase[1]*m.ex===0 &&
+        phase[2]*m.ey===phase[3]*m.ex;
+    const spread=laue || spectralR ? t*Math.max(Math.abs(a0),Math.abs(ah))/sigmaT : 0;
+    const dr=12*Math.hypot(sigmaT,spread)/ny;
+    const steps=substeps*STEPS/nz;
+    m.grid3d={nx,ny,nz,dx,dr,a0,ah,phase,spectralR,detuning};
+    m.params[11]=t/nz;
+    m.params[15]=dx;
+    m.params[17]=steps;
+    m.params[18]=3;
+    // A tilted or rotated bend may generate a transverse phase ramp even
+    // though the incoming Gaussian has a flat wavefront.
+    const maxQ=4/sigmaT+Math.abs(m.crossGradient)*t;
+    m.undersampled=Math.PI**2*m.params[12]/dx**2<8 || dr*maxQ>Math.PI*.85;
 }

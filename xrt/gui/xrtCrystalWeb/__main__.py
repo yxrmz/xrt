@@ -36,7 +36,7 @@ def build(target):
                coefficients=pytte_reduced._packed_coefficients(np.float32).tolist()))
     write_json(data / 'palettes.json', {
         name: colormaps[name].resampled(256)(range(256), bytes=True).ravel().tolist()
-        for name in ('jet', 'inferno', 'viridis', 'turbo', 'gnuplot', 'gray')})
+        for name in ('jet', 'inferno', 'viridis', 'turbo', 'gnuplot', 'gray', 'twilight')})
     columns = element.read_f1f2_all()['Chantler']
     for symbol in sorted({s for cell in crystals.values() for s in cell['atoms']}):
         write_json(data / f'Chantler-{symbol}.json', {

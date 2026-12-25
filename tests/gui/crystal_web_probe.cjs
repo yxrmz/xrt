@@ -16,7 +16,8 @@ async function test(browser) {
             errors.push(url);
             return route.abort();
         }
-        return route.fulfill({path:path.join(process.argv[2],url.slice(root.length)||'index.html')});
+        const asset=url.slice(root.length).split('?')[0]||'index.html';
+        return route.fulfill({path:path.join(process.argv[2],asset)});
     });
     await page.goto(root);
     if (!await page.evaluate(async()=>!!(await navigator.gpu?.requestAdapter())))
@@ -24,17 +25,35 @@ async function test(browser) {
     await page.waitForFunction(()=>document.querySelector('#grid').textContent ||
         !document.querySelector('#notice').hidden);
     assert.equal(await page.locator('#notice').innerText(),'');
+    assert.equal(await page.locator('#sigmaT').count(),0);
+    assert.ok(!await page.locator('#showRays').isVisible());
     assert.equal(await page.locator('#palette').inputValue(),'turbo');
     for(const [id,value] of Object.entries({sizeX:'500',sizeY:'1000',thickness:'100',
             projection:'perspective',crystal:'Si',hkl:'111'}))
         assert.equal(await page.locator('#'+id).inputValue(),value);
     assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
     assert.ok((await page.locator('#curve').getAttribute('d')).length>1000);
+    const component=page.locator('#component');
+    const original=await page.locator('#curve').getAttribute('d');
+    await component.selectOption('h-phase');
+    assert.equal(await page.locator('#fieldTitle').innerText(),'TT phase');
+    assert.equal(await page.locator('#palette').inputValue(),'twilight');
+    assert.ok(await page.locator('#log').isDisabled());
+    assert.equal(await page.locator('#area').getAttribute('d'),'');
+    const phase=await page.locator('#curve').getAttribute('d');
+    assert.ok(phase.length>100 && phase!==original && !phase.includes('NaN'));
+    await component.selectOption('h-amplitude');
+    assert.equal(await page.locator('#palette').inputValue(),'turbo');
+    assert.ok(await page.locator('#log').isChecked());
+    assert.notEqual(await page.locator('#curve').getAttribute('d'),original);
+    await component.selectOption('h');
+    assert.equal(await page.locator('#curve').getAttribute('d'),original);
     const plot=await page.locator('#map').boundingBox();
     const profile=await page.locator('#profile').boundingBox();
     assert.equal(profile.width,plot.width);
     assert.equal(profile.x,plot.x);
-    await page.mouse.move(plot.x+plot.width*.5,profile.y+35);
+    // The extra beam control can place the curve below a short viewport.
+    await page.locator('#profile').hover({position:{x:profile.width*.5,y:35}});
     assert.match(await page.locator('#faceLabel').innerText(),/ΔY/);
     await page.mouse.move(5,5);
     assert.equal(await page.locator('#faceLabel').innerText(),'Rear face');
@@ -140,6 +159,7 @@ async function test(browser) {
         const {scene} = await import('./scene.js');
         const {section} = await import('./renderer.js');
         const {profileData} = await import('./profile.js');
+        const {exitDirections,rayOffset,directionColors} = await import('./outgoing.js');
         const catalog = await (await fetch('./data/catalog.json')).json();
         const device = await (await navigator.gpu.requestAdapter()).requestDevice();
         const solver = await fieldSolver(device);
@@ -150,6 +170,42 @@ async function test(browser) {
         const initial={laue:true,sigma:0,forward:false,energy:10000,thickness:100,
             entry:30,entryX:12,km:.33,ks:-.5,rock:0,rotation:0,sizeX:60,sizeY:100};
         const thick={...initial,energy:50000,thickness:5000,alpha:44,km:.1,ks:0,entry:0,entryX:0};
+        // A collimated input gives a sagittal angular slope
+        // 2 sin(thetaB) sin(alpha)/Rs, measured here from the complex field.
+        for(const [ks,alpha] of [[-2,35.3],[2,35.3],[-1,35.3],[0,35.3],[-2,0]]) {
+            const m=await prepare(catalog,{...initial,energy:25000,entry:0,entryX:0,
+                thickness:500,km:0,ks,alpha,sigma:3,sigmaT:10,sizeX:140,sizeY:1100});
+            await solver.solve(m);
+            const {nx,ny,dr,nz}=m.grid3d;
+            const b=exitDirections(m,await solver.readPlane(nz));
+            if(!b.rays.length || b.depth!==500)throw Error('Missing Laue exit rays');
+            let xx=0,xy=0;
+            for(let p=0;p<b.power.length;p++) {
+                const x=(Math.floor(p/nx)-ny/2)*dr, w=b.power[p], angle=b.values[2*p];
+                if(!(w>.01*b.peak) || !Number.isFinite(angle))continue;
+                xx+=x*x*w;
+                xy+=x*angle*w;
+            }
+            const expected=2*Math.sin(m.thetaB)*Math.sin(alpha*Math.PI/180)*ks;
+            if(!(xx>0 && Math.abs(xy/xx-expected)<1e-4))
+                throw Error('Unexpected Si111 sagittal slope '+xy/xx+' vs '+expected);
+            if(ks===-2 && alpha) {
+                const {pixels}=directionColors(b,'sagittal');
+                let left=false,right=false;
+                for(const ray of b.rays) {
+                    const x=ray.origin[1];
+                    if(Math.abs(x)<10)continue;
+                    const j=4*ray.p;
+                    if(x<0 && pixels[j]>pixels[j+2])left=true;
+                    if(x>0 && pixels[j+2]>pixels[j])right=true;
+                    for(const gain of [1,16000]) {
+                        const delta=rayOffset(b.chief,ray.slope,-1/expected,gain);
+                        if(Math.abs(x+delta[1])>.08)throw Error('Angular gain moved the sagittal focus');
+                    }
+                }
+                if(!left || !right)throw Error('Missing opposite exit directions');
+            }
+        }
         for (const change of [{forward:true},{sigma:3},{km:.2}]) {
             const m=await prepare(catalog,{...thick,...change});
             if (m.fan || (change.km && !m.undersampled))
@@ -256,7 +312,7 @@ async function test(browser) {
             const model=await prepare(catalog,cfg);
             if(thickness===5000 && !model.fan)
                 throw Error('Unexpected point-response solver at '+thickness+' µm');
-            const {exit}=await solver.solve(model);
+            const {exit,envelope}=await solver.solve(model);
             const cmd=device.createCommandEncoder();
             cmd.copyBufferToBuffer(solver.image,0,copy,0,copy.size);
             device.queue.submit([cmd.finish()]);
@@ -264,8 +320,11 @@ async function test(browser) {
             const raw=new Float32Array(copy.getMappedRange());
             const samples=[];
             for(let i=0;i<=STEPS;i+=STEPS/16)
-                samples.push(Array.from(raw.subarray(i*N,(i+1)*N)));
-            const face=samples[laue||forward ? 16 : 0];
+                samples.push(Array.from(raw.subarray(2*i*N,2*(i+1)*N)));
+            const surface=samples[laue||forward ? 16 : 0];
+            if(!envelope.every((v,i)=>v===surface[i]))
+                throw Error('Complex exit profile does not match the selected surface');
+            const face=Float32Array.from({length:N},(_,i)=>surface[2*i]**2+surface[2*i+1]**2);
             const profile=profileData(model,exit);
             if(model.fan) {
                 for (const i of [0,1,16,90,510,1023]) {
@@ -289,6 +348,13 @@ async function test(browser) {
         device.destroy();
         return rows;
     });
+    await page.goto(root+'?preset=sagittal');
+    await page.locator('#profile').waitFor();
+    assert.equal(await page.locator('#sigmaT').count(),0);
+    await page.goto(root+'?beam=3d&preset=sagittal');
+    await page.waitForFunction(()=>document.getElementById('rayCount').textContent.includes(' rays'));
+    assert.equal(await page.locator('#sigmaT').inputValue(),'10');
+    assert.ok(await page.locator('#showRays').isChecked());
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify(results));
 }

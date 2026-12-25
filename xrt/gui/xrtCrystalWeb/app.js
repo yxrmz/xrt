@@ -1,4 +1,4 @@
-import {beamSkew,createViewer,defaultPalette,slider as makeSlider,surfaceAzimuth} from './viewer.js';
+import {beam3d,beamSkew,createViewer,defaultPalette,slider as makeSlider,surfaceAzimuth,transverseWidth} from './viewer.js';
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 
@@ -35,11 +35,12 @@ function configure() {
     slider('beam','energy','Energy (eV)',5000,50000,1,10000);
     slider('beam','rock','Rocking (µrad)',-1000,1000,.5,0);
     controls.azimuth=beamSkew($('beam'),refresh);
-    slider('beam','sigma','Beam σ (µm)',0,15,.1,0);
+    slider('beam','sigma','Beam σ (µm)',0,15,.1,beam3d ? 3 : 0);
+    if(beam3d)controls.sigmaT=transverseWidth($('beam'),refresh);
     slider('beam','entryX','Entry X (µm)',-250,250,.5,0);
     slider('beam','entry','Entry Y (µm)',-500,500,.5,0);
-    slider('cut','sizeX','Width X (µm)',10,100000,1,500,true);
-    slider('cut','sizeY','Length Y (µm)',10,100000,1,1000,true);
+    slider('cut','sizeX','Width X (µm)',10,100000,1,beam3d ? 80 : 500,true);
+    slider('cut','sizeY','Length Y (µm)',10,100000,1,beam3d ? 110 : 1000,true);
     slider('cut','thickness','Thickness (µm)',5,5000,1,100);
     slider('cut','alpha','Asymmetry (°)',-55,55,.1,8);
     controls.surfaceAzimuth=surfaceAzimuth($('cut'),refresh);
@@ -129,7 +130,7 @@ function current() {
     limits();
     const data=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
     return {...data,crystal:$('crystal').value,hkl:$('hkl').value.trim(),
-        laue,pi:$('pol').value==='p',forward:$('component').value==='0'};
+        laue,pi:$('pol').value==='p',forward:$('component').value.startsWith('0')};
 }
 
 function onError(message,fatal) {
@@ -153,6 +154,17 @@ async function start() {
     catalog=await json('catalog');
     viewer=await createViewer(document,catalog,await json('palettes'),{current,onResult,onError});
     configure();
+    if(beam3d && new URLSearchParams(location.search).get('preset')==='sagittal') {
+        // Collimated Si(111) beam. The first-order sagittal focus is 5.47 m.
+        for(const [key,value] of Object.entries({energy:25000,thickness:500,alpha:35.3,
+                km:0,ks:-2,sigma:3,sigmaT:10,sizeX:140,sizeY:1100}))controls[key].update(value);
+        $('showRays').checked=true;
+        $('amplify').checked=false;
+        $('planes').checked=false;
+        $('trueScale').checked=true;
+        $('projection').value='orthographic';
+        viewer.sagittalView();
+    }
     refresh();
 }
 start().catch(e=>onError(e.message,true));

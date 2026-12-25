@@ -114,7 +114,10 @@ def reference(cfg, model):
         beam *= np.exp(1j*slab.entrance_phase(x))
     fields = tt.field(slab, x, beam, np.linspace(0, t, 17),
                       polarization='p' if cfg['pi'] else 's')
-    return abs(fields[0 if cfg['forward'] else 1])**2
+    field = fields[0 if cfg['forward'] else 1]
+    if not sigma:
+        field = field*np.exp(1j*q0*x)
+    return field
 
 
 class TestCrystalWeb(unittest.TestCase):
@@ -127,7 +130,7 @@ class TestCrystalWeb(unittest.TestCase):
 
     def test_export(self):
         for path in ('index.html', 'app.js', 'profile.js', 'view.wgsl', 'field.wgsl',
-                     'fan.wgsl', 'pytte_reduced.wgsl', 'data/fan.json',
+                     'fan.wgsl', 'beam3d.wgsl', 'beam3d.js', 'pytte_reduced.wgsl', 'data/fan.json',
                      'data/Chantler-Si.json', 'data/palettes.json'):
             self.assertGreater((self.site / path).stat().st_size, 0)
         catalog = json.loads((self.site / 'data/catalog.json').read_text())
@@ -138,6 +141,31 @@ class TestCrystalWeb(unittest.TestCase):
             for symbol in cell['atoms']:
                 self.assertTrue((self.site / 'data' / f'Chantler-{symbol}.json').is_file())
         self.assertEqual(np.shape(catalog['crystals']['Si']['compliance']), (6, 6))
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
+    def test_coherent_beam(self):
+        from tests.gui import benchmark_crystal_beam as bench
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        names = ('Narrow Laue π', 'Skew Laue π', 'Flat Bragg σ', 'Bent Bragg σ')
+        selected = [cfg for name, cfg in bench.cases() if name in names]
+        result = bench.capture(self.site, selected, 0)
+        if not result:
+            self.skipTest('No WebGPU adapter')
+        self.assertEqual(len(result['rows']), len(names))
+        for cfg, row in zip(selected, result['rows']):
+            with self.subTest(cfg=cfg):
+                self.assertFalse(row['model']['undersampled'])
+                errors = bench.check(cfg, row)
+                for quantity in ('field', 'intensity', 'exit'):
+                    self.assertLess(errors[quantity], 1e-3)
+                if cfg['forward'] and cfg['laue']:
+                    width = cfg['sigmaT']
+                    a0 = row['model']['grid3d']['a0']
+                    expected = np.hypot(width, a0*cfg['thickness']/width)
+                    self.assertAlmostEqual(row['width_um'], expected, places=5)
+                    self.assertGreater(row['width_um'], width*1.4)
 
     def test_fan_projection(self):
         # In the weak-coupling limit the normalized kernel is exp(-iu/2).
@@ -184,15 +212,19 @@ class TestCrystalWeb(unittest.TestCase):
                                                [slab.v0, slab.vh, slab.gradient,
                                                 2*slab.entrance_phase(1.).item()],
                                                rtol=2e-10, atol=1e-11)
-                actual = np.asarray(samples, dtype=float)
+                pairs = np.asarray(samples, dtype=float)
+                field = pairs[:, ::2] + 1j*pairs[:, 1::2]
+                actual = abs(field)**2
                 self.assertEqual(actual.shape, (17, 2048))
                 self.assertTrue(np.isfinite(actual).all())
                 self.assertLess(model['left'], 0)
                 self.assertGreater(model['right'], 0)
                 if model.get('fan'):
-                    self.check_two_phase(cfg, model, actual)
+                    self.check_two_phase(cfg, model, field)
                     continue
-                ref = reference(cfg, model)
+                expected = reference(cfg, model)
+                self.assertLess(np.linalg.norm(field-expected)/np.linalg.norm(expected), 1e-3)
+                ref = abs(expected)**2
                 self.assertLess(np.linalg.norm(actual-ref)/np.linalg.norm(ref), 5e-4)
                 self.assertLess(abs(actual-ref).max()/ref.max(), 1e-3)
                 face = -1 if cfg['laue'] or cfg['forward'] else 0
@@ -213,9 +245,10 @@ class TestCrystalWeb(unittest.TestCase):
                     self.assertLess(np.linalg.norm(actual[-1, j+1024]-exact) /
                                     np.linalg.norm(exact), 1e-3)
 
-    def check_two_phase(self, cfg, model, actual):
+    def check_two_phase(self, cfg, model, field):
         from tests.raycing.test_pytte_fourier import kummer
         slab = local_slab(cfg)
+        actual = abs(field)**2
         self.assertFalse(model['undersampled'])
         self.assertEqual(actual[0].max(), 0.)
         pol = 'p' if cfg['pi'] else 's'
@@ -229,7 +262,10 @@ class TestCrystalWeb(unittest.TestCase):
             valid = abs(local.gradient)*p < 120
             j, eta = j[valid], eta[valid]
             for sign in (1, -1):
-                ref = abs(kummer(local, eta if sign==1 else 1-eta, pol))**2
+                expected = kummer(local, eta if sign==1 else 1-eta, pol)
+                wave = field[depth, j if sign==1 else 2047-j]
+                self.assertLess(abs(wave-expected).max()/abs(expected[0]), 1e-3)
+                ref = abs(expected)**2
                 values = actual[depth, j if sign==1 else 2047-j]
                 self.assertLess(abs(values-ref).max()/ref[0], 3e-4)
 

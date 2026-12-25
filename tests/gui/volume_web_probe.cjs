@@ -13,7 +13,7 @@ async function test(browser) {
     await page.route('**/*',route=>{
         const url=route.request().url();
         if(!url.startsWith(root)) { errors.push(url);return route.abort(); }
-        const asset=url.slice(root.length)||'index.html';
+        const asset=url.slice(root.length).split('?')[0]||'index.html';
         assets.push(asset);
         return route.fulfill({path:path.join(process.argv[2],asset)});
     });
@@ -91,6 +91,9 @@ async function test(browser) {
     await ready();
     await page.selectOption('#family','crystal');
     await wait('faceLabel','Entrance face');
+    assert.equal(await v('sigmaT').count(),0);
+    assert.ok(await v('profile').isVisible());
+    assert.ok(!await v('showRays').isVisible());
     assert.equal(await main('angleUnit'),'urad');
     await units('mrad');
     assert.equal(await main('start'),'-0.08');
@@ -298,6 +301,66 @@ async function test(browser) {
     await set('sigma','3');
     await wait('grid','Gaussian');
     assert.equal(assets.filter(a=>a.endsWith('/fan.json')).length,1);
+    assert.equal(await v('sigmaT').count(),0);
+    assert.ok(!assets.some(asset=>asset.endsWith('beam3d.wgsl')));
+
+    // Only a direct link enables coherent beam controls.
+    await page.setViewportSize({width:1440,height:960});
+    await page.goto(root+'?beam=3d#volume');
+    await wait('grid','3D · Fresnel');
+    assert.equal(await v('sigmaT').inputValue(),'5');
+    await wait('faceLabel','Rear face');
+    await page.selectOption('#family','crystal');
+    await page.selectOption('#geometry','Bragg reflected');
+    await wait('faceLabel','Entrance face');
+    await wait('grid','3D · Fresnel');
+    assert.ok(await v('plane').isVisible());
+    assert.ok(!await v('profile').isVisible());
+    await v('sliceDepth').fill('64');
+    await v('sliceAcross').fill('8');
+    await wait('faceLabel','Depth');
+    await v('plane').hover();
+    await wait('exitValue','rad');
+    await v('component').selectOption('h-phase');
+    await wait('fieldTitle','TT phase');
+    assert.equal(await v('palette').inputValue(),'twilight');
+    assert.ok(await v('log').isDisabled());
+    assert.equal(await v('sliceDepth').inputValue(),'64');
+    assert.equal(await v('sliceAcross').inputValue(),'8');
+    await v('component').selectOption('0-phase');
+    await wait('faceLabel','Rear face');
+    await v('component').selectOption('0-amplitude');
+    await wait('fieldTitle','TT amplitude');
+    assert.ok(await v('log').isEnabled());
+    await v('component').selectOption('h');
+    await wait('faceLabel','Entrance face');
+    await v('toExit').click();
+    await wait('faceLabel','Entrance face');
+    assert.equal(await v('sliceAcross').inputValue(),'0');
+    await v('showRays').check();
+    await wait('rayCount',' rays');
+    assert.ok(parseInt(await v('rayCount').innerText())>0);
+    await wait('exitKind','Sagittal');
+    const timing=await v('timing').innerText();
+    await v('rayDistance').fill('5.47');
+    await v('rayGain').fill('16000');
+    await v('rayColor').selectOption('meridional');
+    await wait('exitKind','Meridional');
+    await v('sliceDepth').fill('45');
+    await wait('faceLabel','Depth');
+    await v('toExit').click();
+    await wait('exitKind','Meridional');
+    assert.equal(await v('timing').innerText(),timing);
+    await v('component').selectOption('0');
+    await wait('faceLabel','Rear face');
+    await wait('exitKind','Meridional');
+    await v('showRays').uncheck();
+    await v('component').selectOption('h');
+    await wait('faceLabel','Entrance face');
+    await set('sigmaT','0');
+    await wait('grid','Gaussian');
+    assert.ok(await v('profile').isVisible());
+    assert.ok(!await v('plane').isVisible());
     assert.deepEqual(errors,[]);
 }
 

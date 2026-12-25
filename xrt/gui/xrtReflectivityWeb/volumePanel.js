@@ -1,6 +1,6 @@
 // The scan owns the crystal and the incidence. The viewer owns the beam
 // skew, surface azimuth, footprint, entry point, camera and output component.
-import {beamSkew,createViewer,slider,surfaceAzimuth} from './viewer.js';
+import {beam3d,beamSkew,createViewer,slider,surfaceAzimuth,transverseWidth} from './viewer.js';
 import {readAsset} from './materials.js';
 import {names,colors} from './palette.js';
 import {fieldPoint} from './field.js';
@@ -112,7 +112,7 @@ async function workspace(root) {
         </aside>
         ${markup}
       </div>
-      <p class="hint">Drag to orbit · Scroll or pinch to zoom · Beam σ is measured along the entrance face. Zero gives a point source. The TT section uses the local tangent slab.</p>`;
+      <p class="hint">Drag to orbit · Scroll or pinch to zoom</p>`;
     // Moving a host into a dialog can cause link elements to reload.
     // Keep styles attached so the canvas never jumps to its backing size.
     const style=document.createElement('style');
@@ -144,11 +144,18 @@ export async function mountVolume(ui,options) {
     }
     controls.azimuth=beamSkew($('beam'),change);
     add('beam','sigma','Beam σ (µm)',0,15,.1,3);
+    if(beam3d)controls.sigmaT=transverseWidth($('beam'),change);
     add('beam','entryX','Entry X (µm)',-250,250,.5,0);
     add('beam','entry','Entry Y (µm)',-500,500,.5,0);
-    add('size','sizeX','Width X (µm)',10,100000,1,500,true);
-    add('size','sizeY','Length Y (µm)',10,100000,1,1000,true);
+    add('size','sizeX','Width X (µm)',10,100000,1,beam3d ? 80 : 500,true);
+    add('size','sizeY','Length Y (µm)',10,100000,1,beam3d ? 110 : 1000,true);
     $('sigma').title='RMS intensity width on the entrance surface. Zero gives a point source.';
+    if(beam3d) {
+        for(const [entry,size] of [['entryX','sizeX'],['entry','sizeY']]) {
+            const limit=controls[size].value/2;
+            for(const el of [controls[entry].number,controls[entry].range]) {el.min=-limit;el.max=limit;}
+        }
+    }
     // Use the same controls inside and outside the dialog. Their DOM
     // nodes must survive a scan result arriving in the middle of a drag.
     const shape={};
@@ -222,7 +229,7 @@ export async function mountVolume(ui,options) {
         controls.azimuth.setLimits(point.laue,point.alpha,point.theta);
         const values=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
         return {...point,...values,
-            pi:ui('fieldPol').value==='p',forward:$('component').value==='0'};
+            pi:ui('fieldPol').value==='p',forward:$('component').value.startsWith('0')};
     }
     let lastPoint;
     function showLocation(m) {
@@ -324,8 +331,10 @@ export async function mountVolume(ui,options) {
         unitsChanged() {if(lastPoint)showLocation(lastPoint);},
         pause() {host.hidden=true;dragging=false;viewer.pause(true);},
         set(cfg,x,angle,range,{x:axis,y,bounds}) {
-            if(cfg.geometry!==state?.cfg.geometry)
-                $('component').value=cfg.geometry.endsWith('transmitted')?'0':'h';
+            if(cfg.geometry!==state?.cfg.geometry) {
+                const beam=cfg.geometry.endsWith('transmitted')?'0':'h';
+                $('component').value=beam+$('component').value.slice(1);
+            }
             const first=y ? 0 : Number(ui('probe').min);
             const last=y ? axis.length : Number(ui('probe').max)+1;
             const changed=cfg!==state?.cfg;
