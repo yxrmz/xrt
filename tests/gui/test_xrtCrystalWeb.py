@@ -131,6 +131,7 @@ class TestCrystalWeb(unittest.TestCase):
     def test_export(self):
         for path in ('index.html', 'app.js', 'profile.js', 'view.wgsl', 'field.wgsl',
                      'fan.wgsl', 'beam3d.wgsl', 'beam3d.js', 'pytte_reduced.wgsl', 'data/fan.json',
+                     'screen.js', 'screenPlot.js', 'screen.wgsl',
                      'data/Chantler-Si.json', 'data/palettes.json'):
             self.assertGreater((self.site / path).stat().st_size, 0)
         catalog = json.loads((self.site / 'data/catalog.json').read_text())

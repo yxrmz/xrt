@@ -50,12 +50,14 @@ one color scale. The transverse coordinate follows the common drift of the two w
 The wafer outline only clips the drawing. Use **Fit field** after changing
 the geometry.
 
-### Outgoing rays
+### Outgoing rays and observation screen
 
 Open `?beam=3d&preset=sagittal` for a Si(111) Laue example at 25 keV, 500 µm
-thickness, 35.3° asymmetry and sagittal curvature −2 m⁻¹. The initial
-distance of 5.47 m is the expected geometric focus. Increase it to see
-the rays cross, or reverse the sagittal curvature to see them spread out.
+thickness, 35.3° asymmetry and sagittal curvature −2 m⁻¹. The incident
+Gaussian has RMS intensity widths of 3 µm in the diffraction plane and
+10 µm across it. The screen starts at 5.23 m, near the minimum sagittal
+RMS width of 2.11 µm. The geometric crossing is at 5.47 m. Move the screen
+past the crossing, or reverse the curvature to see the beam spread out.
 Use an orthographic view with bend magnification off and 1:1 axes for
 geometrical comparisons.
 
@@ -85,8 +87,32 @@ The bundle draws the brightest sample in each occupied tile. Line opacity
 scales with the fourth root of intensity. At distance L in metres, a
 slope of 1 µrad offsets the endpoint by L µm. **Angular magnification**
 divides only the displayed axial length by its value. Both sliders reuse
-the exit directions. These lines show local phase gradients. A propagated
-wave field would be needed to predict focal spot size and intensity.
+the exit directions. These lines show local phase gradients.
+
+**Screen** replaces the TT sections with the intensity on a movable plane
+normal to the nominal outgoing beam. **Propagation distance** moves that
+plane from the exit to 25 m. Turn off **Outgoing rays** to see the screen
+alone. Turn off **Screen** to return to the TT sections. Select D₀ or Dₕ
+to propagate the forward or diffracted field. The screen always shows
+intensity, regardless of the quantity displayed in the crystal.
+
+The close-up keeps a fixed scale and follows the centroid. **Full field**
+also fits secondary lobes down to 10⁻⁵ of peak intensity. **Log** covers
+four decades. The colour scale and sagittal projection are each normalised
+to their own maximum. The peak readout uses the incident peak as reference.
+Both RMS widths include the entire sampled field, including faint lobes.
+
+The calculation projects the complex TT envelope on the tangent exit face
+onto a transverse plane, to leading paraxial order. It includes the
+oblique sampling metric and assumes a locally planar interface with no
+side aperture. For transverse angular spatial frequency **q**, wave
+number k and distance L, free propagation multiplies the Fourier spectrum
+by exp(−i L |**q**|² / 2k). The WebGPU transform zero-pads both axes and
+increases the detector pitch at large distances through a scaled Fresnel
+transform. Only the output intensity is retained. The exit field is
+reused as the screen moves. Ray selection and magnification have no effect
+on this calculation. Check the sampling of the TT field and the screen
+before interpreting very tight spots or beams near grazing exit.
 
 ### Controls
 

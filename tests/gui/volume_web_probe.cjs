@@ -94,6 +94,7 @@ async function test(browser) {
     assert.equal(await v('sigmaT').count(),0);
     assert.ok(await v('profile').isVisible());
     assert.ok(!await v('showRays').isVisible());
+    assert.ok(!await v('showScreen').isVisible());
     assert.equal(await main('angleUnit'),'urad');
     await units('mrad');
     assert.equal(await main('start'),'-0.08');
@@ -337,6 +338,10 @@ async function test(browser) {
     await v('toExit').click();
     await wait('faceLabel','Entrance face');
     assert.equal(await v('sliceAcross').inputValue(),'0');
+    await v('showScreen').check();
+    await wait('sigmaS','µm');
+    assert.ok(!await v('rayHeading').isVisible());
+    await v('showScreen').uncheck();
     await v('showRays').check();
     await wait('rayCount',' rays');
     assert.ok(parseInt(await v('rayCount').innerText())>0);
@@ -355,6 +360,12 @@ async function test(browser) {
     await wait('faceLabel','Rear face');
     await wait('exitKind','Meridional');
     await v('showRays').uncheck();
+    await v('showScreen').check();
+    await wait('sigmaS','µm');
+    await v('rayDistance').fill('2');
+    await wait('screenPosition','2.00 m');
+    assert.ok(await v('spot').isVisible());
+    await v('showScreen').uncheck();
     await v('component').selectOption('h');
     await wait('faceLabel','Entrance face');
     await set('sigmaT','0');

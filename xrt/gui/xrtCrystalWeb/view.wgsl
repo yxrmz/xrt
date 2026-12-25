@@ -18,6 +18,7 @@ fn vertex(@location(0) pos:vec3f, @location(1) uv:vec2f,
 
 @group(0) @binding(4) var<uniform> quantity:u32;
 @group(0) @binding(5) var<storage,read> directions:array<u32>;
+@group(0) @binding(6) var<storage,read> screen:array<u32>;
 
 // Exit map uses the same moving FFT window and across-axis orientation as
 // the TT slices. Its depth stays fixed when browsing interior sections.
@@ -86,6 +87,10 @@ fn sectionSample(v:f32,x:f32) -> vec2f {
 @fragment
 fn fragment(in:Vertex) -> @location(0) vec4f {
     if (in.uv.x<0.) { return in.color; }
+    if(in.color.b>2.5) {
+        let pixel=vec2u(clamp(in.uv*256.,vec2f(0),vec2f(255)));
+        return unpack4x8unorm(screen[256u*pixel.y+pixel.x]);
+    }
     let x = mix(p[5].x,p[5].y,in.uv.x);
     if(in.color.b>1.5) { return exitColor(in.uv,x); }
     if(p[4].z==2. && in.uv.y<=0.) { return vec4f(0); }

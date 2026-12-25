@@ -270,8 +270,10 @@ of peak intensity.
 
 In the 3D viewer, enable **Outgoing rays** to display the local directions
 of the selected beam on its exit face. Use **Angular magnification** and
-**Propagation distance** to trace the bundle. The [Si(111) example and
-direction conventions](../xrtCrystalWeb/README.md#outgoing-rays) describe
+**Propagation distance** to trace the bundle. **Screen** propagates the
+complex exit field to that distance and shows the focal spot, sagittal
+projection and RMS widths. It also works with the rays hidden.
+The [Si(111) example and direction conventions](../xrtCrystalWeb/README.md#outgoing-rays-and-observation-screen) describe
 the projection and sampling limits.
 
 **Rocking** changes the angle to the lattice planes. **Beam skew** rotates

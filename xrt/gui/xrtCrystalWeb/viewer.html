@@ -32,9 +32,10 @@
           <label><input type="checkbox" id="amplify" checked>Magnify bend</label>
           <label><input type="checkbox" id="trueScale">1:1 axes</label>
           <label id="rayToggle" hidden><input type="checkbox" id="showRays">Outgoing rays</label>
+          <label id="screenToggle" hidden><input type="checkbox" id="showScreen">Screen</label>
         </div>
         <div id="rayPanel" hidden>
-          <div class="row rayHeading">
+          <div class="row rayHeading" id="rayHeading">
             <label for="rayColor">Exit direction</label>
             <select id="rayColor">
               <option value="sagittal">Sagittal</option>
@@ -59,6 +60,20 @@
             <option value="h-phase">Diffracted · arg Dₕ</option>
             <option value="0-phase">Forward · arg D₀</option>
           </select>
+        </div>
+        <div id="screenDisplay" hidden>
+          <div class="row screenOptions">
+            <b id="screenPosition"></b>
+            <label><input type="checkbox" id="fullSpot">Full field</label>
+            <label><input type="checkbox" id="spotLog">Log</label>
+          </div>
+          <div id="spotBox"><canvas id="spot" aria-label="Fresnel intensity on a plane normal to the beam and its sagittal projection"></canvas></div>
+          <div id="screenStats">
+            <div>σ sagittal<b id="sigmaS"></b></div>
+            <div>σ meridional<b id="sigmaM"></b></div>
+            <div title="Intensity relative to the peak incident intensity">Peak I / I₀<b id="spotPeak"></b></div>
+          </div>
+          <div id="spotNote" role="status"></div>
         </div>
         <div id="slices" hidden>
           <label>Depth<input id="sliceDepth" type="range" min="0" max="128"><output id="depthValue"></output></label>

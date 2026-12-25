@@ -736,6 +736,7 @@ class TestWebReflectivity(unittest.TestCase):
                      'gratingBasis.js', 'volumePanel.js', 'volumePanel.css', 'volume.css',
                      'viewer.html', 'viewer.js', 'volumeGPU.js', 'model.js', 'renderer.js',
                      'beam3d.js', 'beam3d.wgsl',
+                     'screen.js', 'screenPlot.js', 'screen.wgsl',
                      'scene.js', 'orientation.js', 'profile.js', 'field.wgsl', 'view.wgsl',
                      'fan.wgsl', 'data/fan.json',
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',

@@ -160,7 +160,7 @@ export async function fieldSolver(device) {
         const exit=Float32Array.from({length:N},(_,i)=>envelope[2*i]**2+envelope[2*i+1]**2);
         return {peak:value,exit,envelope};
     }
-    return {image,peak,params,solve,
+    return {image,peak,params,roots,solve,
         slice:(z,r,m=completed)=>{if(completed && m===completed)beam.slice(z,r);},
         readPlane:(z,m=completed)=>completed && m===completed ? beam.readPlane(z) : null};
 }
