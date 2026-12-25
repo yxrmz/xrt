@@ -729,7 +729,7 @@ class TestWebReflectivity(unittest.TestCase):
                      'grating_binary.wgsl', 'zone_plate.wgsl', 'grating_multilayer.wgsl',
                      'field_slab.wgsl', 'field_synthesis.wgsl', 'field_tree.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
-        for name in ('index.html', 'app.js', 'worker.js', 'gpu.js', 'style.css',
+        for name in ('index.html', 'app.js', 'angleUnits.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
@@ -740,6 +740,35 @@ class TestWebReflectivity(unittest.TestCase):
                      'field.js', 'fieldPanel.js', 'fieldPlot.js', 'fieldWorker.js',
                      'fieldCrystal.js', 'fieldGrating.js', 'fieldMatrix.js', 'fieldGPU.js'):
             self.assertTrue((self.site / name).is_file())
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
+    def test_angle_units(self):
+        code = """
+import assert from 'node:assert/strict';
+import {grazing,rocking,scanAngle} from './angleUnits.js';
+import {fieldPosition} from './plot.js';
+assert.equal(scanAngle('angle',false),grazing);
+assert.equal(scanAngle('grazing',true),grazing);
+assert.equal(scanAngle('map',true),rocking);
+assert.equal(scanAngle('angle',true),rocking);
+assert.equal(scanAngle('energy',true),undefined);
+const samples = new Float64Array([.05, 1, 90]);
+for (const [key,value] of Object.entries({deg:1,mdeg:1000,mrad:Math.PI/0.18,
+        urad:Math.PI/.00018,arcsec:3600})) {
+    grazing.key = key;
+    assert.ok(Math.abs(grazing.values(samples)[1]/value-1)<1e-14);
+    assert.ok(Math.abs(grazing.read(value)-1)<1e-14);
+    assert.equal(grazing.read(grazing.input(90)),90);
+    assert.equal(rocking.input(-80),-80);
+}
+assert.deepEqual([...samples],[.05,1,90]);
+rocking.key='mrad';
+assert.equal(rocking.read(-.08),-80);
+assert.equal(fieldPosition({energy:8000,angle:1,offset:-80,dx:1,dy:.1}),
+    '8000 eV · Δθ -0.08 mrad · 3600 arcsec');
+"""
+        subprocess.run(['node', '--input-type=module', '-e', code],
+                       cwd=self.site, check=True)
 
     @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
     def test_volume_probe(self):

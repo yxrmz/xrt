@@ -80,6 +80,13 @@ Select **Au — Gold** to see **Au** in the schematic, plot subtitle and
 field map. Presets with the same formula, such as **SiO₂ — Quartz** and
 **SiO₂ — Silica**, retain their own editable default densities.
 
+Use **Angle unit** beside **1D scan** and **2D map** to switch between
+degrees, mrad, µrad, mdeg and arcsec. The limits, fixed grazing angle,
+sliders, readouts and CSV coordinates follow your selection. Changing
+units preserves the scan, zoom and probe. The calculator remembers
+separate choices for grazing angles and Bragg offsets during the session.
+Optic geometry and complex amplitude phase stay in degrees.
+
 - A module worker loads the selected elements on demand and caches the data.
   JavaScript uses FP64 for linear interpolation, composition, index offsets,
   normal wavevectors and propagation phases. A fixed energy scan evaluates each

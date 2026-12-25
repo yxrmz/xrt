@@ -1,5 +1,7 @@
 import {defaultMap, names} from './palette.js';
 import {fieldPlot} from './fieldPlot.js';
+import {fieldPosition} from './plot.js';
+import {grazing} from './angleUnits.js';
 
 function limits(input) {
     if (input.trim().toLowerCase()==='auto') return null;
@@ -12,7 +14,8 @@ function limits(input) {
 export function fieldPanel(ui,run,volumeOptions) {
     const panel = ui('fieldPanel'), fixed = ui('fixedSlider'), probe = ui('probe');
     const plot = fieldPlot(ui,request);
-    let cfg, axis, point, grid, worker, active, pending, range, fixedUnit, rangeKey;
+    let cfg, axis, point, grid, worker, active, pending, range, rangeKey, coordinates;
+    let angular, manualRange;
     let scanning = false, nextFixed;
     const counts = {};
     let periodKind;
@@ -65,6 +68,7 @@ export function fieldPanel(ui,run,volumeOptions) {
         if (!opened) cancel();
     }
     function fail(message) {
+        coordinates = null;
         generation++;
         volume?.pause();
         ui('volumeMessage').textContent = message;
@@ -85,7 +89,8 @@ export function fieldPanel(ui,run,volumeOptions) {
                     else {
                         plot.paint(data,!pending);
                         ui('fieldError').hidden = true;
-                        ui('fieldPosition').textContent = data.position;
+                        coordinates = data.coordinates;
+                        ui('fieldPosition').textContent = coordinates ? fieldPosition(coordinates) : data.position;
                         ui('fieldNote').textContent = data.note;
                         const ms = Math.round(performance.now()-active.start);
                         ui('fieldTime').textContent = `${data.backend ?? 'CPU FP64'} · ${ms} ms${pending ? ' · updating' : ''}`;
@@ -129,32 +134,43 @@ export function fieldPanel(ui,run,volumeOptions) {
         }
     }
     function showFixed(value) {
-        const text = `${+value.toPrecision(9)} ${fixedUnit}`;
+        const text = angular ? +grazing.display(value).toPrecision(9) + grazing.suffix :
+            +value.toPrecision(9) + ' eV';
         fixed.setAttribute('aria-valuetext',text);
         ui('fixedValue').textContent = text;
     }
+    function showRange() {
+        const unit = angular ? grazing.label : 'eV';
+        fixed.title = angular ? `Grazing angle (${unit})` : 'Photon energy (eV)';
+        fixed.setAttribute('aria-label',fixed.title);
+        ui('rangeTitle').textContent = `Slider range (${unit})`;
+        const input = ui('sliderRange');
+        if (angular && manualRange) input.value = manualRange.map(v => grazing.input(v)).join(', ');
+        input.placeholder = range.map(v => +(angular ? grazing.display(v) : v).toPrecision(7)).join(', ');
+        input.title = input.placeholder;
+        showFixed(cfg.fixed);
+    }
     function configureRange() {
-        const angular = ['energy','wavelength'].includes(cfg.axis);
-        fixedUnit = angular ? '°' : 'eV';
+        angular = ['energy','wavelength'].includes(cfg.axis);
         const key = [cfg.optic,cfg.geometry,cfg.axis,cfg.crystal,cfg.hkl].join();
         if (rangeKey!==key) {
             ui('sliderRange').value = 'auto';
+            manualRange = null;
             rangeKey = key;
         }
-        fixed.title = angular ? 'Grazing angle (°)' : 'Photon energy (eV)';
-        fixed.setAttribute('aria-label',fixed.title);
-        ui('rangeTitle').textContent = `Slider range (${fixedUnit})`;
         const span = cfg.crystal ? (angular ? .01 : cfg.axis==='grazing' ? 5 : .1*cfg.fixed) :
             angular ? (cfg.fixed>80 ? 5 : 2) : .5*cfg.fixed;
         try {
-            range = limits(ui('sliderRange').value) ??
+            if (!manualRange) {
+                const entered = limits(ui('sliderRange').value);
+                manualRange = angular && entered ? entered.map(v => grazing.read(v)) : entered;
+            }
+            range = manualRange ??
                 [Math.max(cfg.fixed-span,cfg.fixed*.1),Math.min(cfg.fixed+span,angular ? 90 : Infinity)];
             if (range[0]<=0 || (angular && range[1]>90) || cfg.fixed<range[0] || cfg.fixed>range[1])
-                throw new Error('Use positive limits containing the fixed value. Angles cannot exceed 90°.');
+                throw new Error(`Use positive limits containing the fixed value. Angles cannot exceed ${grazing.input(90)}${grazing.suffix}.`);
             fixed.disabled = false;
             fixed.value = 10000*(cfg.fixed-range[0])/(range[1]-range[0]);
-            ui('sliderRange').placeholder = range.map(v => +v.toPrecision(7)).join(', ');
-            ui('sliderRange').title = ui('sliderRange').placeholder;
             ui('sliderRange').setCustomValidity('');
         } catch (error) {
             range = [cfg.fixed,cfg.fixed];
@@ -163,7 +179,7 @@ export function fieldPanel(ui,run,volumeOptions) {
             ui('sliderRange').reportValidity();
             ui('sliderRange').setCustomValidity('');
         }
-        showFixed(cfg.fixed);
+        showRange();
     }
     function moveFixed() {
         const value = range[0]+fixed.valueAsNumber*(range[1]-range[0])/10000;
@@ -172,8 +188,8 @@ export function fieldPanel(ui,run,volumeOptions) {
     }
     function submitFixed(value) {
         if (scanning) { nextFixed = value; return; }
-        if (+ui('fixed').value===value) return;
-        ui('fixed').value = value;
+        if (cfg.fixed===value) return;
+        volumeOptions.setFixed(value);
         scanning = true;
         run(true);
     }
@@ -194,7 +210,10 @@ export function fieldPanel(ui,run,volumeOptions) {
         options.hidden = !options.hidden;
         ui('fieldSettings').setAttribute('aria-expanded',String(!options.hidden));
     };
-    ui('sliderRange').onchange = () => { if (cfg) configureRange(); };
+    ui('sliderRange').onchange = () => {
+        manualRange = null;
+        if (cfg) configureRange();
+    };
     panel.onchange = event => {
         if (event.target.name==='crystalMode') modes();
         if (event.target===ui('volumeHost')) return;
@@ -214,6 +233,12 @@ export function fieldPanel(ui,run,volumeOptions) {
     };
     return {
         request, visibility,
+        unitsChanged() {
+            if (!cfg || panel.hidden) return;
+            if (!point && range) showRange();
+            if (coordinates) ui('fieldPosition').textContent = fieldPosition(coordinates);
+            volume?.unitsChanged();
+        },
         clear() {
             plot.clear();
             scanning = false;

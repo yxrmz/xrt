@@ -1,6 +1,7 @@
 import {colors, defaultMap, names} from './palette.js';
 import {home, cameraFor, drawGrid, drawSoftware} from './surface.js';
 import {channels, formatSample as format, superscript, tickStep} from './plot.js';
+import {scanAngle} from './angleUnits.js';
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 
@@ -117,8 +118,9 @@ export function heatmap(ui, worker, refine, onProbe) {
             return;
         }
         const {x,y} = scan;
-        ui('position').textContent = `${format(x[cursor.col],x[1]-x[0])} eV · ${format(y[cursor.row],y[1]-y[0])}` +
-            (scan.offset ? ' µrad' : '°');
+        const unit = scanAngle('map',scan.offset);
+        ui('position').textContent = `${format(x[cursor.col],x[1]-x[0])} eV · ` +
+            format(unit.display(y[cursor.row]),unit.display(y[1]-y[0])) + unit.suffix;
         if (!sample) return;
         if (sample.error || !Number.isFinite(sample.fields[0])) {
             ui('position').textContent += ' · ' + (sample.error || 'Unconverged');
@@ -140,6 +142,8 @@ export function heatmap(ui, worker, refine, onProbe) {
         canvas.width = Math.round(w * ratio);
         canvas.height = Math.round(h * ratio);
         ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        const angle = scanAngle('map',scan.offset);
+        const yTicks = angle.values(scan.y);
         if (surface) {
             const width = w - (w < 460 ? 49 : 66);
             const frame = cameraFor(camera, zoom, width, h,
@@ -147,7 +151,7 @@ export function heatmap(ui, worker, refine, onProbe) {
             Object.assign(ui('viewport').style, {left:'0', top:'0', width:width+'px', height:h+'px'});
             Object.assign(image.style, {left:'0', top:'0', width:'100%', height:'100%'});
             ui('grid').style.width = width + 'px';
-            drawGrid(ui('grid'), frame, width, h, scan.x, scan.y, view, scan.offset);
+            drawGrid(ui('grid'), frame, width, h, scan.x, yTicks, view, scan.offset, angle.label);
             if (scan.fields) drawSoftware(cpu, frame, view, heights, scan.x.length);
             else worker.postMessage({type:'draw', id:scan.id, view:{...view, camera:frame}});
             colorBar(w, width, 27, h - 38);
@@ -191,14 +195,14 @@ export function heatmap(ui, worker, refine, onProbe) {
             }
         }
         ticks(x, c0, c1, Math.max(2, width / 75), px, true);
-        ticks(y, r0, r1, Math.max(2, height / 46), py, false);
+        ticks(yTicks, r0, r1, Math.max(2, height / 46), py, false);
         ctx.textAlign = 'center';
         ctx.font = '13px "Segoe UI", sans-serif';
         ctx.fillText('Photon energy (eV)', left + width / 2, h - 9);
         ctx.save();
         ctx.translate(12, top + height / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText(scan.offset ? 'Bragg offset Δθ (µrad)' : 'Grazing angle (°)', 0, 0);
+        ctx.fillText((scan.offset ? 'Bragg offset Δθ' : 'Grazing angle') + ` (${angle.label})`, 0, 0);
         ctx.restore();
         colorBar(w, right, top, bottom);
         if (cursor) drawCursor(px, py, left, top, right, bottom);
@@ -471,6 +475,11 @@ export function heatmap(ui, worker, refine, onProbe) {
     });
     return {
         options,
+        unitsChanged() {
+            if (!scan) return;
+            if (!surface) readout();
+            draw();
+        },
         clear() {
             clearTimeout(pickTimer);
             pointers.clear();

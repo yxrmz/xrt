@@ -1,6 +1,7 @@
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
+import {grazing, scanAngle} from './angleUnits.js';
 import {fieldPanel} from './fieldPanel.js';
 import {heatmap, limits as mapLimits} from './map.js';
 import {crystalSketch, gratingSketch, zoneSketch, plateSketch, materialColors as colors} from './diagrams.js';
@@ -8,6 +9,7 @@ import {crystalSketch, gratingSketch, zoneSketch, plateSketch, materialColors as
 const ui = id => document.getElementById(id);
 const form = ui('setup');
 const field = fieldPanel(ui,run,{
+    setFixed: value => setScanValue('fixed',value),
     get catalog() { return catalog; },
     get scanning() { return !result || !!volumeSelection; },
     apply: applyVolume
@@ -33,6 +35,26 @@ const cell = () => catalog.crystals[ui('crystal').value];
 const cut = () => reflection(cell(), ui('hkl').value);
 const laue = () => ui('geometry').value.startsWith('Laue');
 const fixedAngle = axis => axis === 'energy' || axis === 'wavelength';
+let scanUnits = {start:grazing, stop:grazing, amin:grazing, amax:grazing};
+const activeAngle = () => mapping() ? scanUnits.amin : scanUnits.start ?? scanUnits.fixed;
+// Preserve full precision across display changes, including repeated switches
+// between families. Only parse the rounded text if the user edited it.
+const displayed = new Map();
+function setScanValue(id, value) {
+    const unit = scanUnits[id];
+    if (unit && Number.isFinite(value)) {
+        ui(id).value = unit.input(value);
+        displayed.set(id,{value,text:ui(id).value});
+    } else {
+        displayed.delete(id);
+        ui(id).value = value;
+    }
+}
+function scanValue(id) {
+    const text = ui(id).value, cached = displayed.get(id);
+    if (!scanUnits[id] || !text.trim() || !Number.isFinite(+text)) return text;
+    return cached?.text === text ? cached.value : scanUnits[id].read(+text);
+}
 let volumeSelection;
 let catalog, revision = 0, config, timer, result, originalMap, runtimeTimer, percent, sliding;
 
@@ -211,6 +233,7 @@ function diagram() {
 
 function layout() {
     const grid = mapping();
+    angleLabels();
     show(ui('curveSettings'), !grid);
     show(ui('mapSettings'), grid);
     ui('curveTools').hidden = ui('plot').hidden = grid;
@@ -252,7 +275,7 @@ function layout() {
     ui('meanEfficiency').hidden = !whole();
     for (const field of ['s','p','mean']) ui(field).parentElement.hidden = whole();
     if (whole() && !radial()) {
-        ui('fixed').value = '90';
+        setScanValue('fixed',90);
         ui('fixed').disabled = true;
     }
     ui('zoneInfo').textContent = whole() ? (radial() ?
@@ -363,21 +386,52 @@ const crystalAxes = {
     wavelength: ['Wavelength', 'nm', .13773, .13779, 'auto']
 };
 
+function angleLabels() {
+    const axis = ui('axis').value;
+    const active = activeAngle();
+    ui('angleUnitLabel').hidden = !active;
+    if (active) ui('angleUnit').value = active.key;
+    const unit = scanUnits.start?.label ?? (crystal() ? crystalAxes[axis][1] : axis === 'radius' ? 'r/R' : 'eV');
+    ui('from').textContent = `Start (${unit})`;
+    ui('to').textContent = `Stop (${unit})`;
+    ui('fixedTitle').textContent = fixedAngle(axis) ? `Grazing angle (${grazing.label})` : 'Photon energy (eV)';
+    ui('aminTitle').textContent = `Min (${scanUnits.amin.label})`;
+    ui('amaxTitle').textContent = `Max (${scanUnits.amax.label})`;
+    for (const [id,angle] of Object.entries(scanUnits)) {
+        if (angle === grazing) ui(id).max = grazing.display(90);
+        if (id === 'amin' || id === 'amax') {
+            ui(id).min = crystal() ? -angle.input(1e6) : 0;
+            if (crystal()) ui(id).max = angle.input(1e6);
+        }
+    }
+}
+
+function changeAngleUnit() {
+    const active = activeAngle();
+    const entries = Object.keys(scanUnits).filter(id => scanUnits[id] === active)
+        .map(id => [id,scanValue(id)]);
+    active.key = ui('angleUnit').value;
+    for (const [id,value] of entries) setScanValue(id,value);
+    angleLabels();
+    if (result) {
+        ui('subtitle').textContent = describe(config);
+        if (result.y) map.unitsChanged();
+        else plot(result,config,true);
+    }
+    field.unitsChanged();
+}
+
 function swapAxis() {
     const axis = ui('axis').value;
     const angle = axis === 'angle';
-    const unit = crystal() ? crystalAxes[axis][1] : axis === 'radius' ? 'r/R' : (angle ? '°' : 'eV');
-    ui('from').textContent = `Start (${unit})`;
-    ui('to').textContent = `Stop (${unit})`;
-    ui('fixedTitle').textContent = fixedAngle(axis) ? 'Grazing angle (°)' : 'Photon energy (eV)';
+    const x = scanAngle(axis,crystal()), y = scanAngle('map',crystal());
+    scanUnits = {start:x, stop:x, fixed:fixedAngle(axis) ? grazing : null, amin:y, amax:y};
     ui('fixed').type = crystal() && fixedAngle(axis) ? 'text' : 'number';
     for (const id of ['start', 'stop','fixed']) {
-        const isAngle = id === 'fixed' ? fixedAngle(axis) : (crystal() ? axis === 'grazing' : angle);
         const offset = crystal() && id !== 'fixed' && (angle || axis === 'energyOffset');
         if (offset) ui(id).removeAttribute('min');
         else ui(id).min = 0;
         if (axis === 'radius' && id !== 'fixed') ui(id).max = 1;
-        else if (isAngle) ui(id).max = 90;
         else ui(id).removeAttribute('max');
     }
     const defaults = crystal() ? crystalAxes[axis].slice(2) :
@@ -386,7 +440,7 @@ function swapAxis() {
         optic() === 'blazed' ? (angle ? [.5, 4, 1000] : [500, 1200, 3]) :
         grating() ? (angle ? [0.5, 6, 1000] : [300, 2000, 3]) :
         angle ? [0.05, 3, 8050] : [200, 2000, 4.5];
-    [ui('start').value, ui('stop').value, ui('fixed').value] = defaults;
+    ['start','stop','fixed'].forEach((id,i) => setScanValue(id,defaults[i]));
 }
 
 const families = new Map();
@@ -395,7 +449,7 @@ let previousFamily = 'planar';
 function changeFamily() {
     const keys = ['axis','start','stop','fixed','points','emin','emax','amin','amax',
                   'columns','rows','substrate','substrateDensity','backend'];
-    families.set(previousFamily, keys.map(id => ui(id).value));
+    families.set(previousFamily, keys.map(scanValue));
     if (['planar','plate'].includes(previousFamily))
         structures.set(previousFamily,[form.elements.optic.value,ui('roughness').value,ui('substrateRms').value]);
     previousFamily = ui('family').value;
@@ -412,23 +466,17 @@ function changeFamily() {
     if (zone()) axes.push(new Option('Normalized radius','radius'));
     ui('axis').replaceChildren(...axes);
     ui('axis').value = saved?.[0] ?? (zone() || plate() ? 'energy' : axes.some(o => o.value === axis) ? axis : 'angle');
-    ui('aminTitle').textContent = crystal() ? 'Min (µrad)' : 'Min (°)';
-    ui('amaxTitle').textContent = crystal() ? 'Max (µrad)' : 'Max (°)';
-    for (const id of ['amin','amax']) {
-        ui(id).min = crystal() ? -1e6 : 0;
-        ui(id).max = crystal() ? 1e6 : 90;
-    }
+    swapAxis();
     const grid = crystal() ? [8000, 15000, -120, 160, 384, 256] :
         plate() ? [8000,20000,85,90,640,384] :
         zone() ? [300,2000,85,90,96,64] :
         optic() === 'blazed' ? [500, 1200, .5, 4, 96, 64] :
         grating() ? [500, 2000, .5, 6, 96, 64] : [4000, 15000, .05, 4, 640, 384];
-    ['emin','emax','amin','amax','columns','rows'].forEach((id, i) => ui(id).value = grid[i]);
+    ['emin','emax','amin','amax','columns','rows'].forEach((id, i) => setScanValue(id,grid[i]));
     ui('points').value = crystal() ? 901 : grating() || zone() ? 301 : 2001;
     ui('substrate').value = ['blazed','laminar'].includes(optic()) ? 'Au' : 'Si';
     ui('substrate').onchange();
-    swapAxis();
-    if (saved) keys.forEach((id, i) => ui(id).value = saved[i]);
+    if (saved) keys.forEach((id, i) => setScanValue(id,saved[i]));
     if (crystal()) checkBraggRange();
 }
 
@@ -446,8 +494,8 @@ function checkBraggRange() {
     if (axis === 'grazing') {
         const theta = Math.asin(cutoff/number('fixed'))*180/Math.PI + number('asymmetry');
         const center = laue() ? 90-theta : theta;
-        ui('start').value = (center-.01).toFixed(7);
-        ui('stop').value = (center+.01).toFixed(7);
+        setScanValue('start',+(center-.01).toFixed(7));
+        setScanValue('stop',+(center+.01).toFixed(7));
     }
     if (number('emin') <= cutoff) ui('emin').value = min;
     if (number('emax') <= number('emin')) ui('emax').value = min + 5000;
@@ -464,8 +512,8 @@ function radius(id) {
 function grazingAngle(cfg) {
     const value = ui('fixed').value.trim();
     if (value.toLowerCase() !== 'auto') {
-        const angle = Number(value);
-        if (!(angle > 0 && angle <= 90)) throw new Error('Use auto or a grazing angle in (0°, 90°].');
+        const angle = Number(scanValue('fixed'));
+        if (!(angle > 0 && angle <= 90)) throw new Error(`Use auto or a grazing angle in (0, ${grazing.input(90)}${grazing.suffix}].`);
         return angle;
     }
     const energy = cfg.axis === 'energy' ? (cfg.start+cfg.stop)/2 :
@@ -479,11 +527,11 @@ function parameters() {
     const cfg = {optic: optic(), backend: ui('backend').value, table: ui('table').value};
     if (mapping()) Object.assign(cfg, {
         axis: 'map', start: number('emin'), stop: number('emax'), points: number('columns'),
-        angleStart: number('amin'), angleStop: number('amax'), rows: number('rows')
+        angleStart: +scanValue('amin'), angleStop: +scanValue('amax'), rows: number('rows')
     });
     else Object.assign(cfg, {
-        axis: ui('axis').value, start: number('start'), stop: number('stop'),
-        fixed: number('fixed'), points: number('points')});
+        axis: ui('axis').value, start: +scanValue('start'), stop: +scanValue('stop'),
+        fixed: +scanValue('fixed'), points: number('points')});
     if (crystal() && fixedAngle(cfg.axis)) {
         cfg.autoAngle = ui('fixed').value.trim().toLowerCase()==='auto';
         cfg.fixed = grazingAngle(cfg);
@@ -543,17 +591,35 @@ function describe(cfg) {
     if (cfg.geometry === 'transmitted' && cfg.thickness) name += ` · ${cfg.thickness} mm`;
     if (cfg.order != null) name += ` · order ${cfg.order}`;
     const fixed = cfg.axis === 'map' ? (cfg.crystal ? 'Energy × Δθ' : 'Energy × angle') :
-        fixedAngle(cfg.axis) ? +cfg.fixed.toPrecision(8) + '° grazing' : cfg.fixed + ' eV';
+        fixedAngle(cfg.axis) ? +grazing.display(cfg.fixed).toPrecision(8) + grazing.suffix + ' grazing' : cfg.fixed + ' eV';
     return `${name}  ·  ${fixed}  ·  ${cfg.table}`;
 }
 
 function exportCsv({x, y, fields, efficiency, backend}, config) {
-    const angle = config.crystal ? 'bragg_offset_urad' : 'angle_deg';
-    const header = y ? 'energy_eV,' + angle :
-        {angle, radius:'radius_over_R', grazing:'angle_deg', energyOffset:'bragg_offset_eV', wavelength:'wavelength_nm', energy:'energy_eV'}[config.axis];
+    const unit = scanAngle(config.axis,config.crystal);
+    const metadata = {...config};
+    let header = {radius:'radius_over_R', energyOffset:'bragg_offset_eV',
+        wavelength:'wavelength_nm', energy:'energy_eV'}[config.axis];
+    if (unit) {
+        const offset = config.crystal && config.axis !== 'grazing';
+        header = (y ? 'energy_eV,' : '') + (offset ? 'bragg_offset_' : 'angle_') + unit.key;
+        metadata.angleUnit = unit.key;
+        if (y) {
+            y = unit.values(y);
+            metadata.angleStart = y[0];
+            metadata.angleStop = y.at(-1);
+        } else {
+            x = unit.values(x);
+            metadata.start = x[0];
+            metadata.stop = x.at(-1);
+        }
+    } else if (fixedAngle(config.axis)) {
+        metadata.angleUnit = grazing.key;
+        metadata.fixed = grazing.display(config.fixed);
+    }
     const fieldsHeader = config.whole ? 'efficiency' : config.geometry?.endsWith('transmitted') ?
         'Ts,Tp,T_unpolarized,ts_real,ts_imag,tp_real,tp_imag' : 'Rs,Rp,R_unpolarized,rs_real,rs_imag,rp_real,rp_imag';
-    const parts = ['# xrtReflectivity ' + backend, '# ' + JSON.stringify(config),
+    const parts = ['# xrtReflectivity ' + backend, '# ' + JSON.stringify(metadata),
         header + ',' + fieldsHeader].map(line => line + '\n');
     if (efficiency) parts.push(Array.from(x,(v,i) => `${v},${efficiency[i]}\n`).join(''));
     for (let row = 0; fields && row < (y?.length ?? 1); row++) {
@@ -602,7 +668,7 @@ function fail(message) {
 // Geometry sliders and expanded edits share the same probe and zoom.
 // A new probe alone can use the already computed array.
 function applyVolume(values, selection) {
-    for (const [key,value] of Object.entries(values)) ui(key).value = value ?? 'inf';
+    for (const [key,value] of Object.entries(values)) setScanValue(key,value ?? 'inf');
     if (Object.keys(values).length) {
         if (selection.inline) diagram();
         else layout();
@@ -769,6 +835,7 @@ async function init() {
     ui('backend').onchange = run;
     form.onsubmit = event => { event.preventDefault(); run(); };
     form.addEventListener('change', event => {
+        if (event.target.id === 'angleUnit') return changeAngleUnit();
         if (['mode', 'projection', 'crystalMode'].includes(event.target.name) ||
                 ['showField','family'].includes(event.target.id)) {
             let fragment = mapping() ? (form.elements.projection.value === 'surface' ? '#surface' : '#map') : '';

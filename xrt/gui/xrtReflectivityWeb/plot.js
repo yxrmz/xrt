@@ -1,9 +1,18 @@
+import {grazing, rocking, scanAngle} from './angleUnits.js';
+
 // Draw in CSS pixels and retain each complex sample for inspection and CSV.
 const tau = 2 * Math.PI;
 // Preserve enough significant digits to distinguish adjacent map cells.
 export function formatSample(value,step) {
     const digits = step>0 ? Math.max(7,2+Math.ceil(Math.log10(Math.abs(value)/step))) : 8;
     return String(+value.toPrecision(Math.min(15,digits)));
+}
+
+export function fieldPosition({energy,angle,offset,dx,dy}) {
+    const delta = offset == null ? '' :
+        ' · Δθ ' + formatSample(rocking.display(offset),rocking.display(dy)) + rocking.suffix;
+    return formatSample(energy,dx) + ' eV' + delta + ' · ' +
+        formatSample(grazing.display(angle),offset == null ? grazing.display(dy) : 0) + grazing.suffix;
 }
 export const superscript = n => String(n).split('').map(c => c === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[c]).join('');
 
@@ -35,6 +44,11 @@ export function chart(ui, onProbe) {
         ({x, fields, efficiency, transmit} = result);
         [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
             ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
+        const angle = scanAngle(config.axis,config.crystal);
+        if (angle) {
+            x = angle.values(x);
+            unit = angle.label;
+        }
         if (!keepProbe) {
             lo = 0;
             hi = x.length - 1;

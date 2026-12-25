@@ -2,7 +2,7 @@
 // raycing field_map, the propagated pair is (Ey, -Z0 Hx) or (Z0 Hy, Ex).
 import {material, multiply as mul, divide, root, exponential} from './materials.js';
 import {susceptibility} from './diffraction.js';
-import {formatSample} from './plot.js';
+import {fieldPosition} from './plot.js';
 
 const pi = Math.PI, one = [1,0], zero = [0,0];
 const plus = ([a,b],[x,y]) => [a+x,b+y];
@@ -169,7 +169,7 @@ export async function fieldMap(catalog,cfg,x,options) {
     const grazing = field.grazing ?? degrees;
     const dx = axis==='map' ? (cfg.stop-cfg.start)/(cfg.points-1) : 0;
     const dy = axis==='map' ? (cfg.angleStop-cfg.angleStart)/(cfg.rows-1) : 0;
-    const offset = cfg.crystal && axis==='map' ? ` · Δθ ${formatSample(degrees,dy)} µrad` : '';
-    const position = `${formatSample(energy,dx)} eV${offset} · ${formatSample(grazing,cfg.crystal ? 0 : dy)}°`;
-    return {...field,label,kind,position};
+    const offset = cfg.crystal && (axis==='map' || axis==='angle') ? degrees : null;
+    const coordinates = {energy,angle:grazing,offset,dx,dy};
+    return {...field,label,kind,coordinates,position:fieldPosition(coordinates)};
 }

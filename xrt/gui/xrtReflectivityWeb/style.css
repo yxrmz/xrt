@@ -132,6 +132,9 @@ canvas { position:absolute; width:100%; height:100%; cursor:crosshair; touch-act
 .settings:has(#curveSettings[hidden]) { grid-template-columns:repeat(6,minmax(0,1fr)) auto; gap:8px; }
 .mode { white-space:nowrap; }
 .scan-title { flex-wrap:wrap; }
+#angleUnitLabel { display:flex; align-items:center; gap:7px; }
+#angleUnit { margin:0; width:auto; height:34px; padding-inline:7px; }
+#status { margin-left:auto; }
 #gpuDetails { margin-top:8px; font-size:13px; color:var(--muted); }
 #gpuDetails summary { cursor:pointer; }
 #gpuDetails, #error { overflow-wrap:anywhere; overflow:auto; }
