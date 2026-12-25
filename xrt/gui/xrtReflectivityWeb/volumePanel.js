@@ -6,10 +6,12 @@ import {names,colors} from './palette.js';
 import {fieldPoint} from './field.js';
 import {reflection} from './crystal.js';
 import {crystal,crystalIncidence} from './diffraction.js';
+import {grazing,rocking,scanAngle} from './angleUnits.js';
 
 const axes = {
-    angle:'Rocking (µrad)', map:'Energy (eV)', energy:'Energy (eV)',
-    energyOffset:'ΔE (eV)', wavelength:'Wavelength (nm)', grazing:'Grazing angle (°)'
+    get angle() { return `Rocking (${rocking.label})`; },
+    get grazing() { return `Grazing angle (${grazing.label})`; },
+    map:'Energy (eV)', energy:'Energy (eV)', energyOffset:'ΔE (eV)', wavelength:'Wavelength (nm)'
 };
 
 // Cover every scan convention, including fixed incidence for ΔE. The
@@ -222,16 +224,23 @@ export async function mountVolume(ui,options) {
         return {...point,...values,
             pi:ui('fieldPol').value==='p',forward:$('component').value==='0'};
     }
-    function onResult(m,ms) {
-        $('location').textContent=+m.energy.toPrecision(9)+' eV · Δθ '+(+m.rock.toFixed(4))+' µrad'+
+    let lastPoint;
+    function showLocation(m) {
+        $('location').textContent=+m.energy.toPrecision(9)+' eV · Δθ '+
+            (+rocking.display(m.rock).toPrecision(8))+rocking.suffix+
             (m.azimuth ? ' · Beam skew '+m.azimuth+'°' : '')+
             (m.surfaceAzimuth ? ' · Surface azimuth '+m.surfaceAzimuth+'°' : '');
+    }
+    function onResult(m,ms) {
+        lastPoint=m;
+        showLocation(m);
         $('sample').textContent=m.crystal+' ('+m.hkl+') · '+(m.laue?'Laue':'Bragg');
         $('timing').textContent=(m.km || m.ks ? 'WebGPU · SGE · ' : 'WebGPU · ')+ms.toFixed(1)+' ms';
         const radius=k=>k ? +(1/k).toPrecision(5)+' m' : 'flat';
         $('radii').textContent='Rₘ '+radius(m.km)+' · Rₛ '+radius(m.ks);
     }
     function onError(message) {
+        lastPoint=null;
         $('timing').textContent='Check settings';
         $('location').textContent=message;
     }
@@ -312,6 +321,7 @@ export async function mountVolume(ui,options) {
         options.apply(values,selection);
     };
     return {
+        unitsChanged() {if(lastPoint)showLocation(lastPoint);},
         pause() {host.hidden=true;dragging=false;viewer.pause(true);},
         set(cfg,x,angle,range,{x:axis,y,bounds}) {
             if(cfg.geometry!==state?.cfg.geometry)
@@ -336,13 +346,17 @@ export async function mountVolume(ui,options) {
 function editScan($,state,change,shapeValues) {
     const {cfg,x,angle,range,axis,y,first}=state;
     for(const id of ['position','cut'])$(id).replaceChildren();
-    function sampled(key,title,axis,value) {
+    function sampled(key,title,axis,value,unit) {
+        if(unit) {
+            axis=unit.values(axis);
+            value=unit.display(value);
+        }
         const lo=axis[0],hi=axis.at(-1);
         const control=slider($('position'),key,title,lo,hi,'any',value,change,{samples:axis});
         return ()=>control.range.valueAsNumber;
     }
-    const col=sampled('scanX',axes[cfg.axis],axis,x);
-    const row=y && sampled('scanY',axes.angle,y,angle);
+    const col=sampled('scanX',axes[cfg.axis],axis,x,!y && scanAngle(cfg.axis,true));
+    const row=y && sampled('scanY',axes.angle,y,angle,rocking);
     const entries=[];
     function parameter(group,key,label,min,max,value,convert=v=>v) {
         const control=slider($(group),key,label,Math.min(min,value),Math.max(max,value),'any',value,change);
@@ -350,8 +364,10 @@ function editScan($,state,change,shapeValues) {
     }
     if(!row) {
         const fixedAngle=['energy','wavelength'].includes(cfg.axis);
-        parameter('position','fixed',fixedAngle ? axes.grazing :
-            cfg.axis==='energyOffset' ? 'Reference (eV)' : axes.energy,range[0],range[1],cfg.fixed);
+        if(fixedAngle)parameter('position','fixed',axes.grazing,grazing.display(range[0]),
+            grazing.display(range[1]),grazing.display(cfg.fixed),v=>grazing.read(v));
+        else parameter('position','fixed',cfg.axis==='energyOffset' ? 'Reference (eV)' : axes.energy,
+            range[0],range[1],cfg.fixed);
     }
     parameter('cut','thickness','Thickness (µm)',5,5000,cfg.thickness*1000,v=>v/1000);
     if(cfg.rotation!=null)parameter('cut','rotation','In-plane (°)',0,360,cfg.rotation);

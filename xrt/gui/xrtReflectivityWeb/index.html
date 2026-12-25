@@ -339,6 +339,15 @@
           <label><input type="radio" name="mode" value="curve" checked>1D scan</label>
           <label><input type="radio" name="mode" value="map">2D map</label>
         </div>
+        <label id="angleUnitLabel">Angle unit
+          <select id="angleUnit">
+            <option value="deg">°</option>
+            <option value="mrad">mrad</option>
+            <option value="urad">µrad</option>
+            <option value="mdeg">mdeg</option>
+            <option value="arcsec">arcsec</option>
+          </select>
+        </label>
         <output id="status" role="status">Loading materials…</output>
       </div>
       <details id="gpuDetails" hidden>
