@@ -20,15 +20,8 @@ fn indexDelta(base:u32, e:f32) -> vec2f {
     return mix(a.yz,b.yz,t)/(e*e);
 }
 
-// Crystal.get_amplitude for a thick symmetric Bragg reflector (b = -1).
-// Select the larger denominator to avoid cancellation on the weak tail.
-fn braggAmplitude(alpha:vec2f, h:vec2f, back:vec2f, pol:f32) -> vec2f {
-    let delta=principal_root(product(alpha,alpha)-pol*pol*product(h,back));
-    let den=select(alpha-delta,alpha+delta,dot(alpha,delta)>=0.);
-    return product(h*pol,den*vec2f(1,-1))/max(1e-30,dot(den,den));
-}
-
-fn braggPair(base:u32, e:f32, sine:f32, reference:vec2f, offset:f32) -> vec4f {
+fn braggPair(base:u32, e:f32, sine:f32, reference:vec2f, offset:f32,
+             incident:f32, outgoing:f32) -> vec4f {
     let i=interval(base,2u,e);
     let a=optics[i];
     let b=optics[i+2u];
@@ -37,13 +30,20 @@ fn braggPair(base:u32, e:f32, sine:f32, reference:vec2f, offset:f32) -> vec4f {
     let chi0=mix(a.yz,b.yz,t)*scale;
     let chi=mix(optics[i+1u],optics[i+3u],t)*scale;
     let s=optics[base].z/e;
-    if s>=1. {return vec4f(0);}
+    if s>=1. || incident<=0. || outgoing<=0. {return vec4f(0);}
     // Evaluate hc/(2d) - E sin(theta) near zero without rounding the
     // absolute energy or subtracting two independently rounded sines.
     let deviation=(reference.x-sine)*model.start.w+(reference.y-sine*offset);
-    let alpha=vec2f(2.*s*deviation/e,0)-chi0;
-    return vec4f(braggAmplitude(alpha,chi.xy,chi.zw,1.),
-                 braggAmplitude(alpha,chi.xy,chi.zw,1.-2.*s*s));
+    // xrtReflectivityWeb diffraction.js coefficients, with the common
+    // k/(2 gamma_h) absorbed in the thickness. Both cosines here are positive.
+    let ratio=outgoing/incident;
+    let d0=chi0*(1.+ratio)-vec2f(4.*s*deviation/e,0);
+    let B=ratio*chi.zw;
+    let H=chi.xy;
+    let pol=1.-2.*s*s;
+    let mm=optics[base].w;
+    let depth=select(-1.,5e6*mm*e/(optics[0].y*outgoing),mm>0.);
+    return sqrt(ratio)*vec4f(flat_bragg(d0,B,H,depth),flat_bragg(d0,B*pol,H*pol,depth));
 }
 
 fn amplitudes(element:Element, offset:f32, sine:f32) -> vec4f {
@@ -52,7 +52,7 @@ fn amplitudes(element:Element, offset:f32, sine:f32) -> vec4f {
     let spec=optics[base];
     let kind=u32(spec.x);
     let k=e/optics[0].y;
-    if kind==4u {return braggPair(base,e,sine,element.outer.xy,offset);}
+    if kind==4u {return braggPair(base,e,sine,element.outer.xy,offset,sine,sine);}
     if kind==3u {
         // Coated uses the conjugated index and Q² + 8 k² (n−1).
         let film=indexDelta(u32(spec.y),e)*vec2f(1,-1);
@@ -100,7 +100,14 @@ fn applyPair(state:Polarization, incident:vec3f, normal:vec3f, f:vec4f) -> Polar
                                   product(rotated.zw,sp)));
 }
 
-fn interact(state:Polarization, incident:vec3f, normal:vec3f, element:Element, offset:f32) -> Polarization {
+fn interact(state:Polarization, incident:vec3f, outgoing:vec3f, normal:vec3f, element:Element, offset:f32) -> Polarization {
+    if element.z.w>=4 {
+        let d=normalize(incident);
+        let planes=element.y.xyz*element.outer.z+normal*element.outer.w;
+        let f=braggPair(u32(element.curve.w),model.start.w+offset,-dot(d,planes),element.outer.xy,
+                        offset,-dot(d,normal),dot(outgoing,normal));
+        return applyPair(state,d,outgoing,f);
+    }
     let f=amplitudes(element,offset,min(1.,abs(dot(normalize(incident),normal))));
     return applyPair(state,incident,normal,f);
 }

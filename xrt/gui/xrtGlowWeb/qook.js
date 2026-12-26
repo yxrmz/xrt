@@ -3,6 +3,8 @@
 import {maxElements,maxGridIndex,sourceAxes} from './propagation.js';
 import {spectrum} from './color.js';
 import {undulatorPlan} from './undulator.js';
+import {crystalTable} from './crystals.js';
+import {validSeed} from './figures.js';
 
 let tables;
 export function opticsData() {
@@ -158,7 +160,71 @@ function project(text) {
     });
     if(nodes.length<2 || nodes.length>128) throw Error('Expected 2–128 elements in the beamline.');
     const materials=new Map(children(child(root,'Materials')).map(m=>[m.localName,{...props(m),type:type(m)}]));
-    return {nodes,materials,alignE:props(line).alignE,errors:!!children(child(root,'FigureErrors')).length};
+    const figures=new Map(children(child(root,'FigureErrors')).map(entry=>
+        [entry.localName,{kind:type(entry),...props(entry)}]));
+    return {nodes,materials,alignE:props(line).alignE,figures};
+}
+
+function figureLayer(p) {
+    const {kind}=p;
+    const step=positive(number(p.gridStep,.5),'figure error grid step');
+    const range=v=>missing(v)?[-100,100]:limits(v);
+    const x=range(p.limPhysX),y=range(p.limPhysY);
+    if(!x || !y) throw Error('Invalid figure error bounds');
+    const size=([lo,hi])=>Math.max(128,2**Math.ceil(Math.log2((hi-lo)/step)));
+    const layer={kind,x,y,nx:size(x),ny:size(y)};
+    const length=(key,value)=>positive(number(p[key],value),key);
+    if(kind==='GaussianBump') {
+        return {...layer,bumpHeight:number(p.bumpHeight,10),cX:number(p.cX,0),cY:number(p.cY,0),
+            sigmaX:length('sigmaX',10),sigmaY:length('sigmaY',10)};
+    }
+    if(kind==='Waviness') {
+        return {...layer,amplitude:number(p.amplitude,10),
+            xWaveLength:length('xWaveLength',20),yWaveLength:length('yWaveLength',50)};
+    }
+    if(kind!=='RandomRoughness') throw Error('Unsupported figure error '+kind);
+    // Preserve all bits of Qook's decimal NumPy seed. A missing seed gets
+    // a fixed default so that opening the same URL always gives the same map.
+    const seed=missing(p.seed)?'0':p.seed;
+    if(!validSeed(seed)) throw Error('Invalid roughness seed');
+    const rmsKind=p.rmsKind||'height',values=missing(p.rms)?[1]:vector(p.rms);
+    if(!['height','slope'].includes(rmsKind) || !(values.length===1 && values[0]>=0 ||
+        rmsKind==='slope' && values.length===2 && values.every(v=>v>0)))
+        throw Error('Invalid roughness RMS');
+    const corrLength=p.corrLength==='None'?null:number(p.corrLength,5);
+    if(corrLength<0) throw Error('Invalid correlation length');
+    return {...layer,rmsKind,rms:values.length===1?values[0]:values,corrLength,seed};
+}
+
+// Resolve only referenced profiles, in base-first order. An unknown or
+// cyclic chain must not silently produce a different, partial surface.
+function figureReader(definitions) {
+    const layers=[],indices=new Map();
+    let samples=0,omitted=false;
+    function resolve(key,seen,pending=0) {
+        if(missing(key)) return null;
+        if(indices.has(key)) return indices.get(key);
+        if(!definitions.has(key) || seen.has(key) || seen.size>=32) throw Error('Invalid figure error chain');
+        seen.add(key);
+        const p=definitions.get(key),layer=figureLayer(p);
+        pending+=layer.nx*layer.ny;
+        if(samples+pending>4194304) throw Error('Figure error grids too large');
+        layer.base=resolve(p.baseFE,seen,pending);
+        samples+=layer.nx*layer.ny;
+        indices.set(key,layers.length);
+        layers.push(layer);
+        return layers.length-1;
+    }
+    function attach(step,p,type,material) {
+        if(missing(p.figureError)) return;
+        try {
+            if(!['OE','ToroidMirror','BentFlatMirror'].includes(type) ||
+                !missing(material?.hkl) || !missing(p.gratingDensity))
+                throw Error('Figure errors require a reflecting mirror');
+            step.figureIndex=resolve(p.figureError,new Set());
+        } catch(error) { omitted=error.message; }
+    }
+    return {attach,config:()=>({figures:layers,figureErrors:omitted})};
 }
 
 const sourceTypes=['GeometricSource','Wiggler','BendingMagnet','Undulator'];
@@ -236,9 +302,49 @@ function source({p,type},constants) {
             diffraction:constants.diffractionFactor*period*periods,perEV:p.distE==='eV'}};
 }
 
+function crystalSpec(p) {
+    if(p.geom && p.geom!=='Bragg reflected') throw Error('Unsupported crystal geometry '+p.geom);
+    const spec={type:p.type,hkl:vector(p.hkl),table:p.table||'Chantler',
+        factDW:positive(number(p.factDW,1),'Debye-Waller factor'),
+        thickness:missing(p.t)?0:positive(number(p.t),'crystal thickness')};
+    if(p.type==='CrystalSi') Object.assign(spec,{element:'Si',tK:number(p.tK,297.15)});
+    if(p.type==='CrystalFromCell') {
+        spec.name=missing(p.name)?'Crystal':p.name;
+        const a=number(p.a),atoms=items(p.atoms).map(v=>v.replace(/['"]/g,''));
+        const lengths=[a,number(p.b,a),number(p.c,a)];
+        const angles=[p.alpha,p.beta,p.gamma].map(v=>number(v,90));
+        const fractions=vector(p.atomsFraction);
+        // Parse triples with the same restricted arithmetic as other Qook
+        // fields (the quartz cell contains 1./3 and 2./3).
+        if(!atoms.length || atoms.length>4096 || !p.atomsXYZ)
+            throw Error('Expected 1–4096 atomic sites');
+        const sites=p.atomsXYZ.slice(1,-1).trim().split(/[\])]\s*,\s*[\[(]/)
+            .map(v=>vector(v.replace(/^[\[(]|[\])]$/g,'')));
+        if(sites.length!==atoms.length || sites.some(x=>x.length!==3) ||
+            fractions.length && (fractions.length!==atoms.length || fractions.some(f=>f<0 || f>1)))
+            throw Error('Inconsistent crystal sites or occupancies');
+        Object.assign(spec,{lengths,angles,atoms,sites,fractions});
+    }
+    return spec;
+}
+
+async function projectCrystals({nodes,materials}) {
+    const keys=new Set(nodes.flatMap(({p})=>[p.material,p.material2]));
+    const crystals=new Map();
+    await Promise.all([...keys].map(async key=>{
+        const p=materials.get(key);
+        if(missing(p?.hkl)) return;
+        // Defer errors to the node using this material. A supported source
+        // prefix must remain usable when later optics are unavailable.
+        try { crystals.set(key,await crystalTable(crystalSpec(p))); }
+        catch(error) { crystals.set(key,{error}); }
+    }));
+    return crystals;
+}
+
 // Coefficients for a project are appended after the shared read-only tables.
 // Keep XML names local to a single project. Never trust an address from XML.
-function materialReader(specs,{materials,rows}) {
+function materialReader(specs,{materials,rows,crystals}) {
     const extra=[],cache=new Map();
     function resolve(key,thickness=0,depth=0) {
         if(missing(key)) return {};
@@ -255,28 +361,25 @@ function materialReader(specs,{materials,rows}) {
             info={optical,response:(rows.length+extra.length)/4};
             extra.push(3,film.response,substrate.response,optical.cThickness,
                 optical.surfaceRoughness**2,optical.substRoughness**2,0,0);
+        } else if(!missing(p.hkl)) {
+            const crystal=crystals.get(key);
+            if(!crystal || crystal.error) throw Error(key+': '+(crystal?.error?.message||'Missing crystal data'));
+            const {optical,braggEnergy}=crystal;
+            info={optical,braggEnergy,crystalOffset:extra.length,response:(rows.length+extra.length)/4};
+            for(const value of crystal.rows) extra.push(value);
         } else {
             const elements=items(p.elements).map(x=>x.replace(/['"]/g,''));
             const amounts=vector(p.quantities);
-            const hkl=vector(p.hkl);
-            const data=materials.find(m=>m.table===p.table &&
+            const data=materials.find(m=>!m.hkl && m.table===p.table &&
                 (m.elements ? m.elements.join()===elements.join() && m.quantities.join()===amounts.join() :
-                    elements.length===1 && elements[0]===m.element) &&
-                (m.hkl||[]).join()===hkl.join() && (!hkl.length || m.tK===number(p.tK,297.15)));
+                    elements.length===1 && elements[0]===m.element));
             if(!data) throw Error('No optical coefficients for '+key);
-            if(hkl.length) {
-                if(p.type!=='CrystalSi' || !missing(p.t) || p.geom!=='Bragg reflected')
-                    throw Error('Unsupported crystal geometry for '+key);
-                const {response,braggEnergy,...optical}=data;
-                info={optical,response,braggEnergy};
-            } else {
-                const rho=positive(number(p.rho),'density');
-                info={optical:{element:data.element,rho,table:p.table},response:(rows.length+extra.length)/4};
-                const start=4*data.response,count=rows[start+1];
-                extra.push(thickness?2:1,count,thickness,0);
-                for(let i=start+4;i<=start+4*count;i+=4)
-                    extra.push(rows[i],rows[i+1]*rho,rows[i+2]*rho,0);
-            }
+            const rho=positive(number(p.rho),'density');
+            info={optical:{element:data.element,rho,table:p.table},response:(rows.length+extra.length)/4};
+            const start=4*data.response,count=rows[start+1];
+            extra.push(thickness?2:1,count,thickness,0);
+            for(let i=start+4;i<=start+4*count;i+=4)
+                extra.push(rows[i],rows[i+1]*rho,rows[i+2]*rho,0);
         }
         cache.set(id,info);
         return info;
@@ -292,7 +395,7 @@ function materialReader(specs,{materials,rows}) {
         const t=(energy-extra[i])/(extra[i+4]-extra[i]);
         return -(extra[i+1]+t*(extra[i+5]-extra[i+1]))/energy**2;
     }
-    return {resolve,decrement,bragg:(info,energy)=>braggAngle(rows,info,energy),extra};
+    return {resolve,decrement,bragg:(info,energy)=>braggAngle(extra,info,energy),extra};
 }
 
 const lensTypes=['ParaboloidFlatLens','DoubleParaboloidLens',
@@ -329,12 +432,19 @@ function lensParameters(type,p,method,reader,info) {
 export function braggAngle(rows,info,energy) {
     const theta=Math.asin(info.braggEnergy/energy);
     if(!Number.isFinite(theta) || theta<=0 || theta>=Math.PI/2) throw Error('Invalid Bragg energy');
-    const base=4*info.response;
+    const base=info.crystalOffset??4*info.response;
+    if(energy<rows[base+4] || energy>rows[base+4+8*(rows[base+1]-1)])
+        throw Error('Alignment energy outside crystal data');
     let i=base+4;
     while(i<base+4+8*(rows[base+1]-2) && rows[i+8]<energy) i+=8;
     const t=(energy-rows[i])/(rows[i+8]-rows[i]);
     const chi=(rows[i+1]+t*(rows[i+9]-rows[i+1]))/energy**2;
-    return theta-chi/Math.sin(2*theta);
+    // Crystal.get_dtheta, rationalized for the near-normal limit.
+    const cut=info.alpha||0;
+    if(Math.abs(cut)>=theta) throw Error('Asymmetry exceeds the Bragg angle');
+    const g0=Math.sin(theta+cut),gh=-Math.sin(theta-cut);
+    const shift=(g0-gh)*chi/Math.sin(2*theta);
+    return theta-shift/(g0+Math.sqrt(g0*g0-Math.abs(Math.cos(theta+cut))*shift));
 }
 
 // Missing sides stay null until GPU packing. Neither display limits nor
@@ -435,6 +545,7 @@ function traceable(project,data) {
     const src=source(first,data.source);
     spectrum(src);
     const reader=materialReader(materials,data);
+    const surfaces=figureReader(project.figures);
     const steps=[{kind:'source',center:first.center,name:first.type==='Wiggler'?'Wiggler':first.name}];
     const energy=missing(alignE)||auto(alignE)?(src.energies[0]+(src.distE==='flat'?src.energies[1]:src.energies[0]))/2:number(alignE);
     // Resolve global beam names in execution order. A new output leaves
@@ -449,6 +560,7 @@ function traceable(project,data) {
         current=missing(output)?key:output;
         if(autoCenter.every(Boolean)) throw Error('Automatic center needs a fixed coordinate');
         const step={name,center,autoCenter,autoZ,inputs:[parent]};
+        surfaces.attach(step,p,type,materials.get(p.material));
         const positionRoll=angle(p.positionRoll),roll=positionRoll+angle(p.roll),yaw=angle(p.yaw);
         if(lensTypes.includes(type)) {
             const info=reader.resolve(p.material);
@@ -468,7 +580,11 @@ function traceable(project,data) {
                 throw Error('Unsupported rotation sequence');
             if([p.extraPitch,p.extraRoll,p.extraYaw].some(v=>angle(v)))
                 throw Error('Secondary element rotations');
-            if(angle(p.alpha)) throw Error('Asymmetric crystal cut');
+            if(angle(p.alpha)) {
+                if(type!=='OE' || missing(materials.get(p.material)?.hkl))
+                    throw Error('Asymmetric cuts require a single flat crystal');
+                step.alpha=angle(p.alpha);
+            }
             Object.assign(step,{positionRoll,roll:angle(p.roll),yaw});
         } else if(Math.abs(Math.sin(roll))>1e-6 || yaw) throw Error('Off-plane aperture rotations');
         if(type==='GridAperture' || type==='GridBeamStop') {
@@ -505,7 +621,7 @@ function traceable(project,data) {
                 throw Error('Missing grating density');
             const info=reader.resolve(p.material);
             const autoPitch=auto(p.pitch);
-            const pitch=autoPitch?reader.bragg(info,energy):angle(p.pitch);
+            const pitch=autoPitch?reader.bragg({...info,alpha:step.alpha},energy):angle(p.pitch);
             const face=bounds(p);
             const depth=face.every(v=>Math.abs(v)===1000) ? .6 : 6;
             Object.assign(step,info,{kind:'mirror',bounds:face,pitch,autoPitch,
@@ -532,7 +648,7 @@ function traceable(project,data) {
     }
     const linear=steps.every((s,k)=>!k || s.inputs[0]===k-1);
     const simple=linear && !steps.some(s=>s.grating) && toroid(nodes,src);
-    if(simple) return simple;
+    if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex};
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
     if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some((s,k)=>k && s.center[1]<=steps[s.inputs[0]].center[1]))
         throw Error('Expected forward aperture and screen positions');
@@ -542,15 +658,15 @@ function traceable(project,data) {
     // Successive auto-pitched crystals select a very small part of the
     // spectrum. Use the requested source statistics to set their poses.
     const alignmentRays=steps.filter(s=>s.autoPitch).length>1?number(first.p.nrays,0):0;
-    return {...src,steps,coefficients,alignmentRays,
+    return {...src,...surfaces.config(),steps,coefficients,alignmentRays,
         hasJJ:linear && !!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
         singleCrystal:steps.length===3 && steps[1].crystal};
 }
 
 export async function readQook(text,path) {
     const parsed=project(text);
-    const data=await opticsData();
-    const base={name:path,xml:parsed.nodes,figureErrors:parsed.errors};
+    const data={...await opticsData(),crystals:await projectCrystals(parsed)};
+    const base={name:path,xml:parsed.nodes};
     try {
         return {...base,...traceable(parsed,data)};
     } catch(error) {

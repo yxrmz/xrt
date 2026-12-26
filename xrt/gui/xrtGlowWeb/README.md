@@ -386,11 +386,13 @@ materials. Clear it to compare the same launch sequence and geometry with
 unit efficiency. Changing the switch starts a new accumulation. The mesh
 finish is independent of the optical material.
 
-* The build samples desktop xrt on each element's own scattering-factor
-  grid. The browser looks up the material coefficients and applies the
-  XML density, coating and filter thickness at load time. It exports `(n − 1) E²` or the three complex crystal susceptibilities
-  times E² to `optics.bin`. The GPU interpolates before restoring the
-  wavelength dependence. Use energies within the tabulated range.
+* The build samples bulk materials on each element's scattering-factor
+  grid and stores `(n − 1) E²` in `optics.bin`. The browser applies the XML
+  density, coating and filter thickness at load time. For Qook crystals
+  it uses the reflectivity calculator's catalog, atomic tables and structure
+  factors. It samples χ₀, χₕ and χ₋ₕ times E² at the union of the constituent
+  energy knots. The GPU interpolates before restoring the wavelength
+  dependence. Use energies within the tabulated range.
 * Bulk mirrors use Fresnel amplitudes. The Rh coating on Si includes the
   film phase and roughness at both boundaries. The build takes these
   interface functions from the WebGPU reflectivity calculator.
@@ -398,11 +400,15 @@ finish is independent of the optical material.
   and Beer–Lambert attenuation along the refracted path. The exit ray
   follows the incident line. The small lateral shift and internal reflected
   beams are omitted.
-* The crystal kernel implements thick, perfect, symmetric Bragg diffraction.
-  Each bounce evaluates the σ and π amplitudes at the ray's own energy
-  and local incidence angle. The outgoing direction is specular in this
-  geometry. Asymmetric cuts, Laue geometry and bent crystals are outside
-  this model.
+* Perfect flat crystals use the calculator's WebGPU Bragg reflection
+  solver for both polarizations. An omitted thickness selects the
+  semi-infinite limit. Qook can specify a named calculator crystal,
+  temperature-dependent `CrystalSi` or a `CrystalFromCell` unit cell.
+  A signed cut on a single flat OE tilts the diffracting planes relative
+  to the surface. Auto alignment accounts for refraction and the trace
+  uses the tangential component of the reciprocal lattice vector for
+  each ray's exit direction. The DCM shortcut requires symmetric cuts.
+  Laue, transmitted and bent-crystal diffraction remain outside this model.
 
   The calculator computes the Bragg deviation in JavaScript FP64 before
   uploading its scan. Here the ray directions are only available on the
@@ -421,11 +427,12 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled XMLs open in the browser. Fourteen support full beamline tracing,
+All 16 bundled XMLs open in the browser. Fifteen support full beamline tracing,
 including the three single-crystal layouts, two BioXAS variants, Balder,
 three toroid examples, two lens examples, `testAlignment.xml`, `testGrating.xml` and
-`mask_tests.xml`. Figure errors are omitted. The other two templates offer
-individual source paths and a schematic view of the full beamline.
+`mask_tests.xml`, plus `4crystals.xml`.
+`canted_undulators.xml` offers individual source paths and a schematic view
+of the full beamline.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
@@ -586,7 +593,41 @@ The GPU computes its Gaussian width in bins before either filter pass as `min(4,
 
 `toroid_focus.xml` and `toroid_focus_lips.xml` use a 3 GeV bending magnet.
 Change the field or angular acceptance to see how the source changes.
-Figure errors are omitted. The second example rolls the mirror by 180°.
+The second example rolls the mirror by 180°.
+
+### Reproducible figure errors
+
+Both toroid examples combine 1 nm RMS roughness, a 100 nm Gaussian bump
+and 10 nm waviness. `BioXAS_Main_figerr.xml` applies seeded roughness to M1.
+Toggle **Apply figure errors** to compare the same source rays with an
+ideal surface. Expand the mirror in **Elements** to edit its profile.
+**Reset** restores the XML values. Changes to the surface restart the
+accumulation. View changes and new batches reuse the same surface.
+
+WebGlow reads `RandomRoughness`, `GaussianBump` and `Waviness` from Qook
+XML, following `baseFE` in order. This also works for direct XML URLs.
+The browser generates the maps in JavaScript FP64. Roughness uses sfc32
+with a decimal 128-bit seed, Gaussian noise, FFT correlation filtering
+and height or slope RMS normalization. An absent seed defaults to zero.
+The same seed reproduces the WebGlow pattern. NumPy generates a different
+realization with the same statistical settings. Pass seeds as strings in
+commands to preserve all digits, for example
+`{"figureError.baseFE.baseFE.seed":"130611874515324953496543486510706783452"}`
+for the toroid's nested roughness layer.
+
+Each layer resamples its base on its own grid. WebGlow fits cubic splines
+with the same not-a-knot boundary conditions as desktop xrt and uploads
+the coefficients in nm as FP32. WebGPU samples the height during intersection
+and uses both derivatives to rotate the reflecting normal. Beyond the map
+edges, xrt uses the height and slopes at the nearest edge. This matters for
+M1, which extends beyond its roughness grid.
+
+Figure errors are supported on flat, toroidal and bent flat mirrors.
+The XML reader limits chains to 32 layers and the total to 4,194,304
+grid points. Unsupported profiles, including imported metrology, are
+marked as omitted in the viewer.
+
+### Balder
 
 `Balder.xml` follows the 3 GeV wiggler through the diamond filter, the
 silicon collimator (VCM), two Si(111) reflections at 102.15 K and 133.15 K,
@@ -602,6 +643,8 @@ the fixed DCM angle in mrad. BioXAS uses an energy setpoint in eV relative
 to the incoming direction. Both models trace the gap in the first
 crystal's frame and preserve the incoming direction after two parallel
 reflections. Each crystal has its own diffraction response.
+
+### BioXAS
 
 `BioXAS_Main.xml` follows the 2.9 GeV wiggler through the front-end mask,
 diamond filter, white beam slits, M1, CM slits, both Si(220) crystals,
@@ -658,9 +701,11 @@ Open `canted_undulators.xml` and use **Beam path** above the color controls.
 Select **undulator02 → screen02** for the elliptical device or
 **undulator01 → screen01** for the planar device. Each trace follows one
 source, including its pitch and yaw. **Full layout** shows all three beams'
-hardware together. In `4crystals.xml`, **und → Screen01** traces the tuned
-36 mm device with 0.1% RMS energy spread. The asymmetric crystal cuts and
-quartz optics downstream remain schematic.
+hardware together. In `4crystals.xml`, the 36 mm undulator with 0.1% RMS
+energy spread illuminates two Si(111) crystals at 80 K with cuts of
++0.25 and −0.25 rad, then two α-quartz (102) crystals. The beam travels
+toward decreasing Y between the quartz crystals. Compare the three
+screen footprints and the transmitted spectrum over the source histogram.
 
 A single undulator with supported downstream optics opens directly in
 tracing mode. The XML can specify K, Kx and Ky, field strengths or targetE.
@@ -697,7 +742,9 @@ both branches of the twin toroids and exercises footprint scrolling.
 For each canted undulator, it compares cell probabilities and the complex
 polarization cross term against desktop NumPy at 18 grid points. It also
 checks the canted screen positions, a terminated near-field case and the
-first screen of the four-crystal project.
+final screen of the four-crystal project. A monochromatic test compares
+all four bounces with desktop xrt, and a finite Ge(111) wafer exercises
+the calculator catalog and asymmetric diffraction across an energy band.
 A separate 128-point scan compares σ and π intensities with desktop xrt
 at identical input energies and incidence angles for diamond, Rh/Si,
 Si(220), carbon, Si, both cryogenic Si(111) crystals and SiO₂.

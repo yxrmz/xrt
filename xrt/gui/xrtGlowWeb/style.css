@@ -72,8 +72,8 @@ aside select{min-width:0;padding:3px 8px;font-size:13px}
 #allColors{padding:2px 10px;color:var(--accent)}
 #population{min-height:17px}
 #spectrumKey{font-size:11px;margin:5px 0 0}
-#materialOption{display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;font-size:13px}
-#materialMode{accent-color:var(--accent)}
+#materialOption,#figureOption{display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;font-size:13px}
+#materialMode,#figureMode{accent-color:var(--accent)}
 #spectrum{font-size:13px;color:var(--secondary);margin-top:6px}
 #spectrum summary{cursor:pointer;color:var(--accent);overflow-wrap:anywhere}
 #spectrum .pair{margin-top:7px}
@@ -326,6 +326,8 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 .layers .segment{grid-column:1/-1;overflow-wrap:anywhere}
 #elements .property{display:grid;grid-template-columns:1fr minmax(75px,39%) 29px;align-items:center;gap:5px;min-height:26px;margin:2px 0;font-size:12px;color:var(--secondary)}
 #elements .property input,#elements .interval input{width:100%;padding:3px 5px}
+#elements .property.seed{grid-template-columns:1fr}
+#elements .seed input{color:var(--ink);background:var(--field);border:1px solid var(--outline);border-radius:4px;font:11px monospace}
 #elements output{text-align:right;color:var(--muted);padding-right:6px;overflow-wrap:anywhere}
 #elements .pair{font-size:12px;margin:5px 0}
 #elements .scan{font-size:12px}
@@ -342,7 +344,7 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 .scan p{margin-top:4px;font-size:11px}
 #layoutHint:not(:empty){line-height:1.5;margin-top:12px}
 body.layout #viewport{grid-row:1/3}
-body.layout :is(#colors,#footprints,#smoothing,#controls,#inspect,#toggle,#restart,#progress,#preview,#materialOption),
+body.layout :is(#colors,#footprints,#smoothing,#controls,#inspect,#toggle,#restart,#progress,#preview,#materialOption,#figureOption),
 body.layout .toolbar label:has(#rays,#caustic){display:none}
 body.layout #project{border-top:none}
 @media(max-width:1100px){.scene{gap:7px}.scene label{display:none}#libraries{padding:6px 8px}#scene{width:185px}}
