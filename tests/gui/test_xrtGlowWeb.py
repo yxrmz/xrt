@@ -49,7 +49,7 @@ class TestGlowWeb(unittest.TestCase):
             self.assertEqual(manifest['compatibility'][name], 'trace')
         self.assertEqual(manifest['compatibility']['Balder.xml'], 'trace')
         self.assertEqual(manifest['compatibility']['4crystals.xml'], 'trace')
-        self.assertEqual(manifest['compatibility']['canted_undulators.xml'], 'paths')
+        self.assertEqual(manifest['compatibility']['canted_undulators.xml'], 'trace')
         self.assertIn(settings['defaultTemplate'], files)
         self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
         for name in files:

@@ -129,14 +129,16 @@ export function geometry(p,maps,materials,line,cutaway=false) {
     const lensIndex=line.nodes.findIndex(n=>n.lens);
     const u=p.magnet?.undulator;
     const onAxis=u && !u.yaw && !u.pitch && line.count===2;
-    const spatial=line.xmlSteps && !onAxis && line.nodes.some((n,k)=>n.inputs?.[0]<k-1 || n.autoCenter?.[0] || n.yaw ||
+    const spatial=line.xmlSteps && !onAxis && line.nodes.some((n,k)=>n.emission || n.inputs?.[0]<k-1 || n.autoCenter?.[0] || n.yaw ||
         Math.abs(Math.sin((n.positionRoll||0)+(n.roll||0)))>1e-6);
     const sy=layout||!mirror||spatial?9000/span(1):6000/(mirror.center[1]||1);
     // Size a transmissive line by the lens aperture. Keep the short
     // downstream cone visible even when the screen spot is only a few µm.
     const straight=!layout && !mirror && lensIndex<0;
     const ref=line.nodes[line.reference];
-    const transverse=spatial?5*sy:straight?Math.max(sy,800/Math.max(.1,...(ref.bounds||[]).map(Math.abs),
+    const multiple=line.emitters?.length>1;
+    const transverse=multiple?Math.max(sy,Math.min(10*sy,4200/span(0))):
+        spatial?5*sy:straight?Math.max(sy,800/Math.max(.1,...(ref.bounds||[]).map(Math.abs),
         ...[0,1].map(j=>maps[4*line.screen+j]+Math.abs(maps[4*(maxMaps+line.screen)+j])))):
         lensIndex>=0 && !mirror?800/Math.max(.1,...line.nodes[lensIndex].bounds.map(Math.abs)):0;
     const small=layout && line.nodes.some(n=>n.grid || n.kind==='lens');
@@ -185,7 +187,7 @@ export function geometry(p,maps,materials,line,cutaway=false) {
                 [...(p.screenX||[-half,half]),...(p.screenZ||[-half,half])];
         }
     });
-    mesh.beamline(p,line,mark,cutaway);
+    mesh.beamline(p,line,mark,cutaway,k=>source(data,labels[k],1));
     const solidCount=data.length/stride;
     if(layout) {
         // Unbind all footprint indices so a previous trace cannot show through.
@@ -194,7 +196,7 @@ export function geometry(p,maps,materials,line,cutaway=false) {
     const targets=Object.create(null),anchors=labels.slice();
     // When a beam forks, orient shared elements toward the active detector.
     const toward=new Map();
-    if(!layout) for(let k=line.screen;k>0;k=line.nodes[k].inputs[0])
+    if(!layout) for(let k=line.screen;line.nodes[k].inputs?.length;k=line.nodes[k].inputs[0])
         toward.set(line.nodes[k].inputs[0],line.nodes[k]);
     const extents=line.nodes.map((n,k)=>{
         if(n.kind==='skip') return [0,0,0];
@@ -266,7 +268,11 @@ export function geometry(p,maps,materials,line,cutaway=false) {
         });
         lenses={center:lo.map((v,j)=>(v+hi[j])/2),half:lo.map((v,j)=>(hi[j]-v)/2),index:lensIndex};
     }
-    return {data:new Float32Array(data),scale,labels,layout,anchors,solidCount,extents,parts,targets,channel,lenses,
+    const mid=multiple?scale.map((_,i)=>{
+        const coords=labels.map(pt=>pt[i]);
+        return (Math.min(...coords)+Math.max(...coords))/2;
+    }):null;
+    return {data:new Float32Array(data),scale,labels,layout,anchors,solidCount,extents,parts,targets,channel,lenses,mid,multiple,
         straight,spatial,referenceName:referenceName(ref),elevation:p.slitY || line.xmlSteps ? .33 : p.flip*.53};
 }
 
@@ -281,7 +287,8 @@ function center(scene,inspecting,name,detail) {
     }
     if(inspecting) return [0,4000,0];
     if(detail && (scene.channel||scene.lenses)) return (scene.channel||scene.lenses).center;
-    return scene.size?(detail?[0,0,0]:scene.mid):scene.labels.at(-1).map(v=>v/2);
+    if(scene.size && detail) return [0,0,0];
+    return scene.mid??scene.labels.at(-1).map(v=>v/2);
 }
 
 export function centerView(view,name,mode='center') {
@@ -344,6 +351,7 @@ function frame(scene,factors,inspecting,az,el,width,height,detail=false) {
 }
 
 export function home(scene,factors,inspecting,detail=false) {
+    if(scene.multiple && !inspecting) return frame(scene,factors,false,-.45,.69,0,0);
     if(scene.spatial && !inspecting) return frame(scene,factors,false,-.55,.38,0,0);
     if(scene.straight && !inspecting) return frame(scene,factors,false,-.48,.29,0,0);
     if((scene.channel||scene.lenses) && !inspecting) {

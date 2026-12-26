@@ -541,27 +541,47 @@ function traceable(project,data) {
     const {nodes,materials,alignE}=project;
     const first=nodes[0],last=nodes.at(-1);
     if(last.type!=='Screen') throw Error('Expected a terminal screen');
-    if(nodes.slice(1).some(n=>sourceTypes.includes(n.type))) throw Error('Multiple independent sources');
     const src=source(first,data.source);
     spectrum(src);
     const reader=materialReader(materials,data);
     const surfaces=figureReader(project.figures);
     const steps=[{kind:'source',center:first.center,name:first.type==='Wiggler'?'Wiggler':first.name}];
-    const energy=missing(alignE)||auto(alignE)?(src.energies[0]+(src.distE==='flat'?src.energies[1]:src.energies[0]))/2:number(alignE);
+    function branch(node,emission) {
+        const [lo,hi]=emission.energies;
+        const energy=missing(alignE)||auto(alignE)?(emission.distE==='flat'?(lo+(hi??lo))/2:lo):number(alignE);
+        return {xml:[node],energy};
+    }
+    const branches=[branch(first,src)];
     // Resolve global beam names in execution order. A new output leaves
     // its input available to siblings. In-place apertures and intermediate
     // monitors advance only the segment for the beam they consume.
-    const beams=new Map([[first.output,0]]);
+    const beams=new Map([[first.output,{parent:0,path:branches[0]}]]);
     let current=first.output;
-    for(const {type,name,center,autoCenter,autoZ,p,input,output,method} of nodes.slice(1)) {
+    for(const node of nodes.slice(1)) {
+        const {type,name,center,autoCenter,autoZ,p,input,output,method}=node;
+        if(sourceTypes.includes(type)) {
+            const emission=source(node,data.source);
+            spectrum(emission);
+            const path=branch(node,emission);
+            branches.push(path);
+            current=output;
+            beams.set(current,{parent:steps.length,path});
+            steps.push({kind:'source',center,name,emission});
+            continue;
+        }
         const key=missing(input)?current:input;
-        const parent=beams.get(key);
-        if(parent===undefined) throw Error('Unknown input beam '+key+' at '+name);
+        if(!beams.has(key)) throw Error('Unknown input beam '+key+' at '+name);
+        const {parent,path}=beams.get(key);
+        path.xml.push(node);
+        const {energy}=path;
         current=missing(output)?key:output;
         if(autoCenter.every(Boolean)) throw Error('Automatic center needs a fixed coordinate');
         const step={name,center,autoCenter,autoZ,inputs:[parent]};
         surfaces.attach(step,p,type,materials.get(p.material));
         const positionRoll=angle(p.positionRoll),roll=positionRoll+angle(p.roll),yaw=angle(p.yaw);
+        const mirror=['OE','ToroidMirror','BentFlatMirror','DCM'].includes(type);
+        if((mirror || lensTypes.includes(type)) && !autoCenter[1] && center[1]<=path.xml[0].center[1])
+            throw Error('Non-forward beamline');
         if(lensTypes.includes(type)) {
             const info=reader.resolve(p.material);
             const lens=lensParameters(type,p,method,reader,info);
@@ -571,10 +591,9 @@ function traceable(project,data) {
             steps.push({...step,...face,...info,name:name+' in'});
             steps.push({...face,exit:true,inputs:[steps.length-1],name:name+' out',
                 center:[center[0],center[1]+lens.length,center[2]]});
-            beams.set(current,steps.length-1);
+            beams.set(current,{parent:steps.length-1,path});
             continue;
         }
-        const mirror=['OE','ToroidMirror','BentFlatMirror','DCM'].includes(type);
         if(mirror) {
             if(!missing(p.rotationSequence) && p.rotationSequence!=='RzRyRx')
                 throw Error('Unsupported rotation sequence');
@@ -636,21 +655,19 @@ function traceable(project,data) {
             }
         } else throw Error(type);
         steps.push(step);
-        beams.set(current,steps.length-1);
+        beams.set(current,{parent:steps.length-1,path});
     }
-    if(steps.some(s=>(s.kind==='mirror'||s.lens) && !s.autoCenter?.[1] && s.center[1]<=first.center[1]))
-        throw Error('Non-forward beamline');
     for(const [i,s] of steps.entries()) {
         if(!s.lens || s.exit) continue;
         const end=s.center[1]+s.lens.length+(s.lens.double?s.lens.zmax:0);
         if(steps.some(next=>next.inputs?.includes(i+1) && end>next.center[1]-(next.lens?.zmax||0)))
             throw Error('Lens extends into the next element');
     }
-    const linear=steps.every((s,k)=>!k || s.inputs[0]===k-1);
+    const linear=branches.length===1 && steps.every((s,k)=>!k || s.inputs[0]===k-1);
     const simple=linear && !steps.some(s=>s.grating) && toroid(nodes,src);
     if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex};
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
-    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some((s,k)=>k && s.center[1]<=steps[s.inputs[0]].center[1]))
+    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some(s=>s.inputs && s.center[1]<=steps[s.inputs[0]].center[1]))
         throw Error('Expected forward aperture and screen positions');
     const coefficients=new Float32Array(reader.extra);
     if(!coefficients.every(Number.isFinite)) throw Error('Invalid material coefficients');
@@ -658,7 +675,12 @@ function traceable(project,data) {
     // Successive auto-pitched crystals select a very small part of the
     // spectrum. Use the requested source statistics to set their poses.
     const alignmentRays=steps.filter(s=>s.autoPitch).length>1?number(first.p.nrays,0):0;
-    return {...src,...surfaces.config(),steps,coefficients,alignmentRays,
+    // Keep the isolated views, using the same named-beam routing even if
+    // the XML interleaves sources and their downstream optics.
+    const sourcePaths=branches.length>1?branches.map(({xml},stream)=>({
+        xml,stream,...traceable({...project,nodes:xml},data)
+    })):undefined;
+    return {...src,...surfaces.config(),steps,coefficients,alignmentRays,sourcePaths,
         hasJJ:linear && !!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
         singleCrystal:steps.length===3 && steps[1].crystal};
 }
@@ -668,7 +690,9 @@ export async function readQook(text,path) {
     const data={...await opticsData(),crystals:await projectCrystals(parsed)};
     const base={name:path,xml:parsed.nodes};
     try {
-        return {...base,...traceable(parsed,data)};
+        const scene={...base,...traceable(parsed,data)};
+        for(const path of scene.sourcePaths||[]) path.name=base.name;
+        return scene;
     } catch(error) {
         // Keep unsupported projects inspectable without inventing trajectories.
         const scene={...base,layout:layout(parsed,data),reason:error.message};

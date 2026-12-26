@@ -427,12 +427,8 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled XMLs open in the browser. Fifteen support full beamline tracing,
-including the three single-crystal layouts, two BioXAS variants, Balder,
-three toroid examples, two lens examples, `testAlignment.xml`, `testGrating.xml` and
-`mask_tests.xml`, plus `4crystals.xml`.
-`canted_undulators.xml` offers individual source paths and a schematic view
-of the full beamline.
+All 16 bundled Qook XML templates support full beamline tracing, including
+`4crystals.xml` and the three independent beams in `canted_undulators.xml`.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
@@ -440,12 +436,12 @@ preserve the XML's vertical-to-horizontal ratios. The screen follows the
 chief ray. The bending magnet and wiggler examples are described below.
 
 All traceable templates compile into the same WebGPU propagation model. It
-supports one source, rectangular apertures, grid apertures and grid beam
+supports multiple independent sources, rectangular apertures, grid apertures and grid beam
 stops, flat, bent flat and toroidal mirrors, reflective gratings, parabolic lenses,
 intermediate screens and one or more terminal detectors in up to 20 steps. Each DCM reflection occupies
 one step. Intermediate screens record footprints and pass the original
 beam to the next element. Apertures update their input beam in place.
-A shared screen takes up to two disjoint inputs. Arbitrary Qook flows,
+A shared screen takes up to two disjoint inputs from one source. Arbitrary Qook flows,
 absolute flux and coherent propagation between elements are outside this
 prototype.
 
@@ -697,11 +693,23 @@ These grids were tested on the narrow energy bands in the XML.
 
 ## Undulators
 
-Open `canted_undulators.xml` and use **Beam path** above the color controls.
-Select **undulator02 → screen02** for the elliptical device or
-**undulator01 → screen01** for the planar device. Each trace follows one
-source, including its pitch and yaw. **Full layout** shows all three beams'
-hardware together. In `4crystals.xml`, the 36 mm undulator with 0.1% RMS
+`canted_undulators.xml` opens with **All sources**. The bending magnet
+illuminates **screen03** through the rectangular aperture. The elliptical
+undulator feeds **screen02**, and the planar one feeds **screen01**.
+**Detector** selects the caustic, screen color coordinates, transmission
+and scan readout. Expand either undulator in **Elements** to change its
+pitch or yaw. Its auto-centered screen follows that beam. **Beam path**
+opens an individual source with its original XML settings.
+
+Each source has its own radiation table, random stream and retained rays.
+The header and command ray counts are per source. Flux uses the number
+launched by the source feeding that map. The source histograms pool
+equal numbers of rays on common axes. The sources have no absolute
+brightness weighting or mutual interference. Try **Source X′** to see
+the narrow undulator beams near ±43.66 mrad on either side of the
+bending magnet's fan. Select one peak to isolate that beam in the scene.
+
+In `4crystals.xml`, the 36 mm undulator with 0.1% RMS
 energy spread illuminates two Si(111) crystals at 80 K with cuts of
 +0.25 and −0.25 rad, then two α-quartz (102) crystals. The beam travels
 toward decreasing Y between the quartz crystals. Compare the three
@@ -741,7 +749,8 @@ beamlines against desktop geometric transmission and spot sizes, tests
 both branches of the twin toroids and exercises footprint scrolling.
 For each canted undulator, it compares cell probabilities and the complex
 polarization cross term against desktop NumPy at 18 grid points. It also
-checks the canted screen positions, a terminated near-field case and the
+compares combined and isolated ray positions, checks source isolation
+by angle and energy, and tests a terminated near-field case and the
 final screen of the four-crystal project. A monochromatic test compares
 all four bounces with desktop xrt, and a finite Ge(111) wafer exercises
 the calculator catalog and asymmetric diffraction across an energy band.

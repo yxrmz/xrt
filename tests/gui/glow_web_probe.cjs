@@ -539,8 +539,48 @@ async function run(browser) {
         const ge=await germanium();
         async function compareUndulators() {
             const {packMagnet}=await import('./propagation.js');
-            const paths=projects.find(p=>p.name==='canted_undulators.xml').sourcePaths;
-            check(paths?.length===3,'Expected three canted sources');
+            const project=projects.find(p=>p.name==='canted_undulators.xml');
+            const paths=project.sourcePaths;
+            check(!project.layout && paths?.length===3,'Expected three canted sources');
+            await sim.reset(project);
+            const {nodes,outputs}=sim.line;
+            check(sim.streams.length===3 && outputs.join()==='2,4,6' &&
+                sim.line.reference===5 && sim.line.start.join()==='10,500,0','Combined canted graph');
+            check(nodes[4].center[0]<-77 && nodes[6].center[0]>53,'Canted detectors in common frame');
+            const pilots=[];
+            for(const s of sim.streams) {
+                const pilot=await read(s.paths),src=s.emitter.index;
+                for(let i=0;i<batch;i++) {
+                    const j=i*pathFloats+4;
+                    check(pilot[j+4*src+3]===1,'Missing emission point');
+                    for(const [k,n] of nodes.entries()) {
+                        const parent=pilot[j+4*k+3];
+                        if(n.sourceIndex!==src) check(parent===0,'Ray crossed into another source path');
+                        else if(k!==src && parent) check(Math.abs(parent)===n.inputs[0]+1,'Wrong segment parent');
+                    }
+                }
+                pilots.push(pilot.slice(0,128*pathFloats));
+            }
+            await sim.advance(batch);
+            const combined=await sim.resolve('raw');
+            check(combined.accepted.slice(0,7).every(n=>n>0) &&
+                combined.accepted[2]<combined.rays && combined.accepted[4]>.99*combined.rays &&
+                combined.accepted[6]>.99*combined.rays && sum(combined.histogram)===3*combined.rays,
+                'Missing or double-counted canted rays');
+            const angles=await recolor('xp');
+            check(sim.limits[0]<-43.6 && sim.limits[1]>43.6 && angles.selected===3*combined.rays,
+                'Combined source angle limits');
+            const right=await recolor('xp',[43,sim.limits[1]]);
+            check(!right.accepted.slice(0,5).some(Boolean) && right.accepted[6]===combined.accepted[6],
+                'Selection did not isolate the positive-angle source');
+            await sim.reset({...project,detector:2});
+            const bm=await sim.resolve('raw');
+            check(sim.line.reference===1 && bm.accepted[7]>0 && bm.accepted[8]>0,
+                'Bending magnet aperture caustic');
+            for(const [j,s] of sim.streams.entries()) {
+                const rays=await read(s.paths);
+                check(pilots[j].every((v,i)=>i%pathFloats===2 || v===rays[i]),'Detector changed a canted ray');
+            }
             const result=[];
             for(const p of paths.slice(1)) {
                 await sim.reset(p,'xp');
@@ -549,6 +589,13 @@ async function run(browser) {
                 check(sim.limits[0]<center && sim.limits[1]>center,'Canted X′ color range');
                 const [cx,cy]=sim.line.nodes[sim.line.screen].center;
                 const rays=await read(sim.paths);
+                const together=pilots[p.stream],end=outputs[p.stream],src=nodes[end].sourceIndex;
+                check(sim.streams.length===1 && Math.abs(cx+10-nodes[end].center[0])<.0001,
+                    'Isolated detector alignment differs from combined view');
+                for(let j=0;j<together.length;j+=pathFloats)
+                    check(rays[j]===together[j] && rays[j+3]===together[j+3] &&
+                        rays[j+4]===together[j+4+4*src] && Math.abs(rays[j+8]-together[j+4+4*end])<.0001,
+                        'Isolated and combined undulator launches or hits disagree');
                 let meanX=0;
                 for(let i=0;i<batch;i++) {
                     const j=i*pathFloats;
@@ -589,6 +636,25 @@ async function run(browser) {
             return result;
         }
         const undulators=await compareUndulators();
+        // Two interleaved geometric sources with disjoint photon energies.
+        const pair=await readQook(`<Project><line><_object>BeamLine</_object>
+            <a><_object>GeometricSource</_object><properties><center>[0,0,0]</center>
+            <energies>[8000]</energies></properties><shine><_object>shine</_object>
+            <output><beamGlobal>A</beamGlobal></output></shine></a>
+            <b><_object>GeometricSource</_object><properties><center>[1,50,0]</center>
+            <energies>[9000]</energies></properties><shine><_object>shine</_object>
+            <output><beamGlobal>B</beamGlobal></output></shine></b>
+            <one><_object>Screen</_object><properties><center>[0,300,0]</center></properties>
+            <expose><_object>expose</_object><parameters><beam>A</beam></parameters></expose></one>
+            <two><_object>Screen</_object><properties><center>[1,300,0]</center></properties>
+            <expose><_object>expose</_object><parameters><beam>B</beam></parameters></expose></two>
+            </line></Project>`,'pair.xml');
+        check(pair.sourcePaths?.[0].xml[1].id==='one' && pair.steps[3].inputs[0]===1,'Named source routing');
+        await sim.reset(pair);
+        const pairStats=await sim.resolve('raw');
+        check(pairStats.histogram[0]===batch && pairStats.histogram[255]===batch,'Shared physical energy axis');
+        const highEnergy=await recolor('energy',[8999,9001]);
+        check(highEnergy.accepted.slice(0,4).join()===[0,batch,0,batch].join(),'Cross-source energy filtering');
         // Exercise the actual scene shader with a known material. The green
         // channel is identical in the material and the beam, so a dark halo
         // from compositing against plot paper would change it.
@@ -1476,9 +1542,26 @@ async function run(browser) {
     assert.ok(await page.isVisible('#footprints'));
     assert.ok(Math.abs(+await page.inputValue('#strength')-2.2061476)<1e-6);
     await page.selectOption('#scene','canted_undulators.xml');
-    await page.waitForFunction(()=>document.querySelector('#sourcePath').options.length===4);
-    await page.selectOption('#sourcePath','2');
+    await page.waitForFunction(()=>document.querySelector('#sourcePath').options.length===4 &&
+        window.webGlow.results()?.maps?.length===7);
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
+    assert.equal(await page.textContent('#sourcePath option:checked'),'All sources');
+    assert.equal(await page.locator('#detector option').count(),3);
+    assert.equal(await page.locator('article:not([hidden])').count(),7);
+    assert.equal(await page.inputValue('#phaseDeg-3'),'45');
+    assert.equal(await page.inputValue('#Kx-5'),'0');
+    await page.selectOption('#detector','4');
     await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen02');
+    assert.equal(await page.textContent('article.detector strong'),'screen02');
+    const centers=()=>page.evaluate(()=>window.webGlow.beamline().elements.map(e=>e.properties['center.x'].value));
+    const beforeYaw=await centers();
+    await page.evaluate(()=>window.webGlow.command({command:'modify',object_type:'oe',
+        uuid:'undulator02',kwargs:{yaw:.04}}));
+    const afterYaw=await centers();
+    assert.ok(afterYaw[4]>beforeYaw[4]+7 && afterYaw[6]===beforeYaw[6]);
+    await page.selectOption('#sourcePath','2');
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen02' &&
+        window.webGlow.results()?.maps?.length===2);
     assert.equal(await page.inputValue('#phaseDeg'),'45');
     await page.selectOption('#sourcePath','3');
     await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen01');

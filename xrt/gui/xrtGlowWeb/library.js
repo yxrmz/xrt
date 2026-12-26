@@ -8,8 +8,7 @@ const encodePath=path=>path.split('/').map(encodeURIComponent).join('/');
 // A catalog can describe unopened projects. Once a file is read, the
 // browser's actual result takes precedence, even for a stale catalog.
 export function compatibility(scene) {
-    if(scene.sourcePaths) return 'paths';
-    if(scene.layout) return 'layout';
+    if(scene.layout) return scene.sourcePaths?'paths':'layout';
     if(scene.parts) return 'mounted';
     return scene.figureErrors?'idealized':'trace';
 }
