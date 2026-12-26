@@ -186,9 +186,10 @@ export function colorControls(recolor,redraw) {
         get selection(){return selection;},get intensity(){return intensity;}};
 }
 
-export function energyControls(parent,p,change) {
+export function energyControls(parent,p,change,suffix='') {
     const panel=document.createElement('details');
-    panel.id='spectrum';
+    panel.id='spectrum'+suffix;
+    panel.className='spectrum';
     panel.innerHTML=`<summary></summary><form>
         <label class="pair">Distribution<select id="distE">
             <option value="lines">Lines</option><option value="flat">Flat</option>
@@ -197,7 +198,8 @@ export function energyControls(parent,p,change) {
         <label class="pair"><b></b><input id="energyParam"></label>
         <button>Apply spectrum</button><p role="alert"></p></form>`;
     parent.append(panel);
-    const type=$('distE'),first=$('energies'),second=$('energyParam');
+    const type=panel.querySelector('select'),[first,second]=panel.querySelectorAll('input');
+    for(const field of [type,first,second]) field.id+=suffix;
     const [a,b]=panel.querySelectorAll('b');
     const error=panel.querySelector('[role=alert]');
     function summary() {

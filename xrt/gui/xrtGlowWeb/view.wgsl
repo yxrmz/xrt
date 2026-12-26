@@ -250,7 +250,7 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let endpoint = paths[ray].points[k];
     let parent = u32(max(0.0,abs(endpoint.w)-1.0));
     let input=select(0u,1u,model.nodes[k].y.w==f32(parent));
-    if (view.hiddenSegments[input] & (1u<<k))!=0u {
+    if endpoint.w==0. || model.nodes[k].center.w==0. || (view.hiddenSegments[input] & (1u<<k))!=0u {
         return Vertex(vec4f(0,0,-1,1),vec4f(0),vec2f(0),-1,vec3f(0),0,vec3f(0));
     }
     let j = select(parent,k,index%2u==1u && endpoint.w!=0.0);

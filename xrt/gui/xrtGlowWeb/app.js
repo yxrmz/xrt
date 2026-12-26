@@ -165,18 +165,20 @@ function jjControls(root,p,update) {
 function parameters(p,update,sync) {
     const root=$('controls');
     root.replaceChildren();
-    function group(name,fields) {
+    function group(name,fields,params=p,suffix='') {
         const section=document.createElement('div');
         section.className='group';
         const title=document.createElement('h3');
         title.textContent=name;
         section.append(title);
         for(const [key,label,min,max,step,unit] of fields) {
-            const show=slider(section,key,label,p[key],min,max,step,unit,val=>{p[key]=val;update();});
-            sync.push(()=>show(p[key]));
+            const show=slider(section,key+suffix,label,params[key],min,max,step,unit,val=>{params[key]=val;update();});
+            sync.push(()=>show(params[key]));
         }
         root.append(section);
     }
+    const sources=p.steps?.flatMap((step,k)=>step.kind==='source'?[{name:step.name,params:step.emission||p,k}]:[])||[];
+    const multiple=sources.length>1;
     const mode=$('materialMode');
     const materials=new Set();
     const crystalName=o=>(o.name||o.element||o.type)+'('+o.hkl.join(o.hkl.some(i=>i<0 || i>=10)?',':'')+')';
@@ -199,6 +201,7 @@ function parameters(p,update,sync) {
     function describe() {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
         if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
+        else if(multiple) $('preview').textContent=sources.length+' independent sources · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
             (grating?(mode.checked?' · Mirror reflectivity for all orders':' · Equal order weights'):'')+
             (lenslets?' · '+lenslets+(lenslets===1?' lenslet':' lenslets'):'')+
@@ -215,35 +218,44 @@ function parameters(p,update,sync) {
     }
     mode.onchange=()=>{p.materials=mode.checked;describe();update();};
     describe();
-    if(p.parts || p.steps && !p.magnet) {
-        group('Geometric source',[]);
+    function geometric(params,name,suffix) {
+        group(name,[]);
         const section=root.lastElementChild;
-        p.profiles.forEach((profile,i)=>{
+        params.profiles.forEach((profile,i)=>{
             if(!profile) return;
             const unit=i<2?'µm':'mrad',axis=['X','Z','X′','Z′'][i];
             const label=axis+(profile==='flat'?' full width':' RMS');
-            slider(section,'width'+i,label,p.widths[i]*1000,0,i<2?5000:5,i<2?1:.001,unit,
-                val=>{p.widths[i]=val/1000;update();});
+            slider(section,'width'+i+suffix,label,params.widths[i]*1000,0,i<2?5000:5,i<2?1:.001,unit,
+                val=>{params.widths[i]=val/1000;update();});
         });
-        slider(section,'angleX','X′ offset',0,-10,10,.01,'mrad',val=>{p.angleX=val;update();});
-        energyControls(section,p,update);
-        return;
+        slider(section,'angleX'+suffix,'X′ offset',0,-10,10,.01,'mrad',val=>{params.angleX=val;update();});
+        energyControls(section,params,update,suffix);
     }
-    if(p.magnet) {
-        const m=p.magnet;
-        if(m.undulator) group('Undulator · '+m.periods+' × '+m.period+' mm',[
+    function magnetic(params,name,suffix) {
+        const m=params.magnet;
+        const label=name||(m.undulator?'Undulator':m.K?'Wiggler':'Bending magnet');
+        const title=label+(m.periods?' · '+m.periods+' × '+m.period+' mm':'');
+        if(m.undulator) group(title,[
             ['strength','Ky',0,60,.001,''],
             ['Kx','Kx',0,60,.001,''],
             ['phaseDeg','Phase',-360,360,.1,'°'],
             ['xPrimeMax','X′ half-angle',.001,1.5,.001,'mrad'],
             ['zPrimeMax','Z′ half-angle',.001,1,.001,'mrad']
-        ]);
-        else group(m.K?'Wiggler · '+m.periods+' × '+m.period+' mm':'Bending magnet',[
+        ],params,suffix);
+        else group(title,[
             m.K?['strength','K',.001,60,.001,'']:['strength','Field',.4,2.5,.01,'T'],
-            ['xPrimeMax','X′ half-angle',.02,1.5,.001,'mrad'],
-            ['zPrimeMax','Z′ half-angle',.02,1,.001,'mrad']
-        ]);
-    } else {
+            ['xPrimeMax','X′ half-angle',.001,Math.max(1.5,params.xPrimeMax),.001,'mrad'],
+            ['zPrimeMax','Z′ half-angle',.001,Math.max(1,params.zPrimeMax),.001,'mrad']
+        ],params,suffix);
+    }
+    if(multiple) {
+        for(const {params,name,k} of sources)
+            (params.magnet?magnetic:geometric)(params,name,k?'-'+k:'');
+    } else if(p.parts || p.steps && !p.magnet) {
+        geometric(p,'Geometric source','');
+        return;
+    } else if(p.magnet) magnetic(p,'','');
+    else {
         group('Geometric source',[
             ['size','RMS width',10,350,1,'µm'],
             ['divergence','RMS divergence',.02,.7,.01,'mrad']
@@ -344,7 +356,7 @@ async function start() {
     }
     function change(scanning=false,force=false,rays=0) {
         cancel();
-        if(config.magnet?.undulator) {
+        if(config.magnet?.undulator || config.steps?.some(n=>n.emission?.magnet?.undulator)) {
             $('error').hidden=true;
             $('restart').disabled=false;
         }
@@ -368,7 +380,7 @@ async function start() {
         cancel();
         const picker=$('sourcePath'),paths=project.sourcePaths||[];
         $('pathPicker').hidden=!paths.length;
-        picker.replaceChildren(new Option('Full layout','0'),...paths.map(({xml},i)=>
+        picker.replaceChildren(new Option(project.layout?'Full layout':'All sources','0'),...paths.map(({xml},i)=>
             new Option(xml[0].name+' → '+xml.at(-1).name,String(i+1))));
         picker.value=String(path);
         picker.onchange=()=>reset(project,opening,Number(picker.value));
@@ -382,6 +394,7 @@ async function start() {
         config={...scene};
         if(path) config.pathName=scene.name+'#'+scene.xml[0].id;
         if(scene.steps) config.steps=structuredClone(scene.steps);
+        if(scene.magnet) config.magnet=structuredClone(scene.magnet);
         if(scene.figures) config.figures=structuredClone(scene.figures);
         currentLine=currentMaps=null;
         document.body.classList.toggle('layout',!!config.layout);
@@ -506,7 +519,7 @@ async function start() {
             sim.converged?'Converged':
             done?'Ray limit':paused?'Paused':'Refining';
         $('status').dataset.idle=paused||done;
-        $('total').textContent=sim.rays.toLocaleString('en-US')+' rays';
+        $('total').textContent=sim.rays.toLocaleString('en-US')+(sim.streams.length>1?' rays/source':' rays');
         $('toggle').textContent=sim.canExtend?'Continue':done?'Replay':paused?'Resume':'Pause';
         $('toggle').title=sim.canExtend?'Keep frozen maps and increase the launch limit fourfold':'';
     }
@@ -527,7 +540,8 @@ async function start() {
             return (rate>0 && rate<10?rate.toPrecision(3):rate.toFixed(1))+'%';
         };
         $('transmission').textContent=flux(screen)+(weighted?' screen flux':' in screen map');
-        $('transmission').title='Visible intensity in the screen map as a fraction of all launched rays';
+        $('transmission').title='Visible intensity in '+sim.line.nodes[screen].name+
+            ' as a fraction of rays launched by '+sim.line.nodes[sim.line.nodes[screen].sourceIndex].name;
         $('sigma').textContent=mode==='raw'?(weighted?'Unfiltered intensity':'Unfiltered counts'):
             'Screen σ = '+sigmas[screen].toFixed(2)+' bins';
         plots.forEach((plot,k)=>{

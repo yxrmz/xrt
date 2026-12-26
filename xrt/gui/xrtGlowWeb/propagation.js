@@ -1,7 +1,7 @@
 import {packUndulator} from './undulator.js';
 
-// One source, ordered optical operations and one or more detectors. Positions
-// are in mm relative to the source. Axes are physical unit vectors.
+// Ordered optical operations and independent sources share one coordinate
+// frame in mm relative to the first source. Axes are physical unit vectors.
 // Hit stores XYZ and parent, power and axial divergence for each surface.
 export const maxElements=20, maxMaps=maxElements+2;
 // Bound the number of solid cells and walls allocated for a user-supplied grid.
@@ -26,17 +26,18 @@ export function detectors(nodes) {
 // multiple disjoint last mirrors, with at most one hit per ray.
 function references(nodes,screen) {
     const upstream=new Set([screen]),powered=[];
-    let slit=0;
+    let slit,source=0;
     for(let i=screen;i>0;i--) {
         if(!upstream.has(i)) continue;
         const n=nodes[i];
-        if(n.kind==='mirror'||n.exit) powered.push(i);
+        if(n.kind==='source') source=i;
+        else if(n.kind==='mirror'||n.exit) powered.push(i);
         else {
             if(!slit && n.kind==='slit') slit=i;
             for(const input of n.inputs) upstream.add(input);
         }
     }
-    return powered.length?powered:[slit];
+    return powered.length?powered:[slit??source];
 }
 
 export function referenceIndex(nodes,screen=nodes.length-1) {
@@ -139,10 +140,14 @@ function place(nodes,k,origin,direction) {
 
 // Seed the survey from a central ray. This also gives downstream hardware
 // a well-defined pose if an upstream slit completely blocks the pilot.
-function nominalLine(nodes,axis,axisEnergy) {
+function nominalLine(nodes) {
     const outgoing=[];
     for(const [k,n] of nodes.entries()) {
-        let [origin,direction]=k?outgoing[n.inputs[0]]:[zero,axis];
+        if(n.kind==='source') {
+            outgoing.push([n.center,n.axes[1]]);
+            continue;
+        }
+        let [origin,direction]=outgoing[n.inputs[0]];
         place(nodes,k,origin,direction);
         if(n.kind==='mirror' && n.gap===undefined) {
             const normal=n.axes[2];
@@ -153,7 +158,7 @@ function nominalLine(nodes,axis,axisEnergy) {
                 if(n.alpha) {
                     // Preserve the tangential component of k+H, then choose
                     // the outward wave. The survey refines this central ray.
-                    const shift=2*n.braggEnergy*Math.sin(n.alpha)/(n.energy??axisEnergy);
+                    const shift=2*n.braggEnergy*Math.sin(n.alpha)/(n.energy??nodes[n.sourceIndex].energyOrigin);
                     const tangent=offset(offset(direction,normal,-dn),n.axes[1],shift);
                     direction=offset(tangent,normal,Math.sqrt(Math.abs(1-dot(tangent,tangent))));
                 } else direction=offset(direction,normal,-2*dn);
@@ -178,7 +183,7 @@ export function compileLine(p) {
     const source=steps[0].center;
     const nodes=steps.map((step,k)=>{
         const {center,axes=identity}=p.targets?.[step.name]||step;
-        if(!(step.kind in kinds) || (k && (!step.inputs.length || step.inputs.length>2 ||
+        if(!(step.kind in kinds) || (step.kind!=='source' && (!step.inputs?.length || step.inputs.length>2 ||
             step.inputs.some(i=>!Number.isInteger(i)||i<0||i>=k))))
             throw Error('Invalid optical inputs for '+step.name);
         const node={...step,axes,center:center.map((v,i)=>v-source[i])};
@@ -199,21 +204,33 @@ export function compileLine(p) {
     const planes=references(nodes,screen),reference=planes[0];
     for(const i of planes) nodes[i].reference=true;
     const xmlSteps=!!p.steps && !p.parts;
-    if(p.magnet?.undulator) {
-        const {yaw,pitch}=p.magnet.undulator;
-        nodes[0].axes=sourceAxes(yaw,pitch);
+    const emitters=[];
+    for(const [k,node] of nodes.entries()) {
+        if(node.kind!=='source') {
+            node.sourceIndex=nodes[node.inputs[0]].sourceIndex;
+            continue;
+        }
+        const params=node.emission||p;
+        node.sourceIndex=k;
+        node.energyOrigin=params.energies[0];
+        node.magnet=params.magnet;
+        if(params.magnet?.undulator) {
+            const {yaw,pitch}=params.magnet.undulator;
+            node.axes=sourceAxes(yaw,pitch);
+        }
+        const widths=params.widths||Array.from(optics(params).slice(0,4));
+        const profiles=params.profiles||Array(4).fill('normal');
+        emitters.push({index:k,params,stream:p.stream??emitters.length,widths,profiles,
+            angle:(params.angleX||0)/1000,energyOrigin:node.energyOrigin});
     }
-    if(xmlSteps) nominalLine(nodes,nodes[0].axes[1],energyOrigin);
+    if(xmlSteps) nominalLine(nodes);
     const start=nodes[reference].center.slice();
     // Use one reference line for a detector receiving multiple paths.
     if(nodes[screen].inputs.length>1) {
         const parents=nodes[screen].inputs;
         for(let j=0;j<3;j++) start[j]=parents.reduce((sum,k)=>sum+nodes[k].center[j],0)/parents.length;
     }
-    const widths=p.widths||Array.from(optics(p).slice(0,4));
-    const profiles=p.profiles||Array(4).fill('normal');
-    return {nodes,source,screen,outputs,reference,count,start,widths,profiles,xmlSteps,
-        weightFrom,energyOrigin,angle:(p.angleX||0)/1000};
+    return {nodes,source,screen,outputs,reference,count,start,emitters,xmlSteps,weightFrom,energyOrigin};
 }
 
 // A source applies pitch followed by yaw to both the orbit and the rays.
@@ -224,12 +241,13 @@ export function sourceAxes(yaw,pitch) {
 
 // Layout shared by trace.wgsl and view.wgsl. A missing secondary input
 // uses -1 so index 0 always means the actual source.
-export function packLine(line,align=0,samples=0) {
-    const {nodes,count,reference,screen,widths,profiles,start,angle}=line;
+export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
+    const {nodes,count,reference,screen,start}=line;
+    const {widths,profiles,angle,energyOrigin,index,stream}=emitter;
     const data=new Float32Array(16+28*maxElements);
     data.set(widths);
     data.set(profiles.map(p=>p==='flat'?2:p==='normal'?1:0),4);
-    data.set([count,reference,screen,angle,...start,line.energyOrigin],8);
+    data.set([count,reference,screen,angle,...start,energyOrigin],8);
     nodes.forEach(({center,axes,kind,inputs=[],bounds=extent,outer=extent,round,r,R,physical,
                     response,braggEnergy,alpha,gap,along,lens,grid,grating,figureAddress},k)=>{
         if(!align && line.weightFrom===maxMaps) response=0;
@@ -240,8 +258,8 @@ export function packLine(line,align=0,samples=0) {
         // A crystal has no aperture mask. Use its outer field for the
         // reference Bragg sine and the residual in eV, computed in FP64.
         if(braggEnergy) {
-            const sine=Math.fround(braggEnergy/line.energyOrigin);
-            outer=[sine,braggEnergy-line.energyOrigin*sine,Math.sin(alpha||0),Math.cos(alpha||0)];
+            const sine=Math.fround(braggEnergy/energyOrigin);
+            outer=[sine,braggEnergy-energyOrigin*sine,Math.sin(alpha||0),Math.cos(alpha||0)];
         }
         if(gap!==undefined) outer=[outer[0],outer[1],along,gap];
         if(grating) outer=[grating.offset,grating.orders.length,outer[2],
@@ -256,6 +274,9 @@ export function packLine(line,align=0,samples=0) {
             outer=[grid.px,grid.pz,0,0];
         } else if(kind==='slit') bounds=bounds.map((v,i)=>v??extent[i]);
         const code=grid?(grid.stop?6:5):kinds[kind];
+        // Source zero's unused outer box carries the active launch node,
+        // independent random stream and offset into the shared energy axis.
+        if(!k) outer=[index,stream,energyOrigin-line.energyOrigin,0];
         const face=grating?3:gap!==undefined?2:(alpha?4:0)+Number(!!round);
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
             ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,

@@ -43,11 +43,9 @@ export async function simulation(device) {
     const buffer = (size,usage=UNIFORM|COPY_DST)=>device.createBuffer({size,usage});
     const domains=8+4*Math.ceil(maxMaps/4);
     const words=new Uint32Array(domains+4*axes.length),floats=new Float32Array(words.buffer);
-    const model=buffer((16+28*maxElements)*4), maps=buffer(32*maxMaps), color=buffer(words.byteLength);
+    const maps=buffer(32*maxMaps), color=buffer(words.byteLength);
     const jobs=buffer(16*maxMaps),kernels=buffer(64*maxMaps,STORAGE);
     const style=buffer(16);
-    const paths=buffer(batch*pathFloats*4,STORAGE|COPY_SRC); // Hit has 16-byte alignment.
-    const rayColors=buffer(batch*maxElements*16,STORAGE|COPY_SRC);
     // Map bounds, automatic screen height, then per-ray divergence extrema.
     const extent=buffer(16*(maxMaps+2),STORAGE|COPY_SRC|COPY_DST);
     const maxAlignment=16*batch;
@@ -68,7 +66,7 @@ export async function simulation(device) {
         return name.endsWith('.bin')?file.arrayBuffer():file.text();
     }));
     const [trace,filter]=await Promise.all([shader(device,'trace.wgsl',source),shader(device,'filter.wgsl')]);
-    const magnet=buffer(48),bessel=buffer(table.byteLength,STORAGE|COPY_DST);
+    const bessel=buffer(table.byteLength,STORAGE|COPY_DST);
     device.queue.writeBuffer(bessel,0,table);
     // Keep the surface block separate from the project tables so a source
     // or geometry edit cannot overwrite an already uploaded profile.
@@ -96,40 +94,74 @@ export async function simulation(device) {
         for(const n of nodes) if(n.figureIndex!=null)
             n.figureAddress=surfaceStart/16+figureOffsets.get(n.figureIndex);
     }
-    const cdf=buffer(Math.max(1024*(2*256+1),undulatorWords)*4,STORAGE|COPY_SRC|COPY_DST);
+    // Each emission model has a private launch table and retained pilot.
+    // All streams deposit directly into one atlas using global node indices.
+    function createStream() {
+        return {
+            model:buffer((16+28*maxElements)*4),
+            paths:buffer(batch*pathFloats*4,STORAGE|COPY_SRC),
+            rayColors:buffer(batch*maxElements*16,STORAGE|COPY_SRC),
+            magnet:buffer(48),
+            cdf:buffer(Math.max(1024*(2*256+1),undulatorWords)*4,STORAGE|COPY_SRC|COPY_DST)
+        };
+    }
+    const streams=[createStream()];
     const undulator=undulatorSolver(device);
-    let previousMagnet;
-    let energyTable,sums,bins;
+    let sums,bins;
     async function command(module,entryPoint,resources) {
         const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
-        let group,table,cache,materials;
-        return (cmd,x,y=1)=>{
-            if(!group || cache!==sums || (module===trace && (table!==energyTable || materials!==optical))) {
-                cache=sums;
-                table=energyTable;
-                materials=optical;
-                group=bindings(device,pipe,resources());
+        const groups=new WeakMap();
+        return (cmd,x,y=1,stream=streams[0])=>{
+            let cached=groups.get(stream);
+            if(!cached || cached.sums!==sums || cached.optical!==optical || cached.table!==stream.energyTable) {
+                cached={sums,optical,table:stream.energyTable,group:bindings(device,pipe,resources(stream))};
+                groups.set(stream,cached);
             }
             const pass=cmd.beginComputePass();
             pass.setPipeline(pipe);
-            pass.setBindGroup(0,group);
+            pass.setBindGroup(0,cached.group);
             pass.dispatchWorkgroups(x,y);
             pass.end();
         };
     }
     const [integrate,marginal,align,pilot,surveyExit,binPilot,refine,tally,gaussian,blurX,blurY]=await Promise.all([
-        command(trace,'integrate',()=>[...Array(10),magnet,bessel,cdf]),
-        command(trace,'integrateRows',()=>[...Array(12),cdf]),
-        command(trace,'surveyAlignment',()=>[model,...Array(7),energyTable,null,magnet,null,cdf,null,null,optical,alignment]),
-        command(trace,'pilot',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
-        command(trace,'surveyExit',()=>[model,paths,extent,...Array(5),energyTable,null,magnet,null,cdf,null,null,optical]),
-        command(trace,'binPilot',()=>[model,paths,null,counts,maps,color,bins,histogram,null,rayColors,...Array(4),sums]),
-        command(trace,'refine',()=>[model,null,null,counts,maps,color,bins,histogram,energyTable,null,magnet,null,cdf,null,sums,optical]),
+        command(trace,'integrate',s=>[...Array(10),s.magnet,bessel,s.cdf]),
+        command(trace,'integrateRows',s=>[...Array(12),s.cdf]),
+        command(trace,'surveyAlignment',s=>[s.model,...Array(7),s.energyTable,null,s.magnet,null,s.cdf,null,null,optical,alignment]),
+        command(trace,'pilot',s=>[s.model,s.paths,extent,...Array(5),s.energyTable,null,s.magnet,null,s.cdf,null,null,optical]),
+        command(trace,'surveyExit',s=>[s.model,s.paths,extent,...Array(5),s.energyTable,null,s.magnet,null,s.cdf,null,null,optical]),
+        command(trace,'binPilot',s=>[s.model,s.paths,null,counts,maps,color,bins,histogram,null,s.rayColors,...Array(4),sums]),
+        command(trace,'refine',s=>[s.model,null,null,counts,maps,color,bins,histogram,s.energyTable,null,s.magnet,null,s.cdf,null,sums,optical]),
         command(filter,'tally',()=>[maps,null,counts,null,null,stats,bins,style,null,jobs,partials]),
         command(filter,'gaussian',()=>[null,kernels,null,null,null,stats,null,null,null,jobs,partials]),
         command(filter,'horizontal',()=>[maps,kernels,counts,tmp,null,null,bins,style,sums,jobs]),
         command(filter,'vertical',()=>[maps,kernels,null,tmp,texture.createView(),stats,null,null,null,jobs])
     ]);
+    async function prepareSource(s,p) {
+        const {data}=spectrum(p);
+        s.bandwidth=p.distE==='lines'?data.length>4:data[3]>0;
+        if(s.energyTable?.size!==data.byteLength) {
+            s.energyTable?.destroy();
+            s.energyTable=buffer(data.byteLength,STORAGE|COPY_DST);
+        }
+        device.queue.writeBuffer(s.energyTable,0,data);
+        const params=packMagnet(p);
+        const coherent=p.magnet?.undulator;
+        // Pitch and yaw rotate sampled rays without changing the local orbit.
+        const orbit=coherent && {...p.magnet,undulator:{...coherent,yaw:0,pitch:0}};
+        const key=JSON.stringify(coherent?[...params,orbit,p.energies,p.strength,
+            p.Kx,p.phaseDeg,p.terminationPeriods]:[...params]);
+        if(key===s.previousMagnet) return;
+        if(coherent) device.queue.writeBuffer(s.cdf,0,await undulator(p));
+        device.queue.writeBuffer(s.magnet,0,params);
+        if(p.magnet && !coherent) {
+            const cmd=device.createCommandEncoder();
+            integrate(cmd,16,1,s);
+            marginal(cmd,1,1,s);
+            device.queue.submit([cmd.finish()]);
+        }
+        s.previousMagnet=key;
+    }
     async function submit(cmd,buffer,bytes=buffer.size) {
         cmd.copyBufferToBuffer(buffer,0,read,0,bytes);
         if(buffer===stats) {
@@ -166,36 +198,27 @@ export async function simulation(device) {
             // Selection, four pairs of weight moments, then divergence and screen RGB.
             bins=buffer(12*mapBytes+(axes.length-xzprimeIndex)*rgbBytes,STORAGE|COPY_DST);
         }
-        const {data}=spectrum(config);
-        if(energyTable?.size!==data.byteLength) {
-            energyTable?.destroy();
-            energyTable=buffer(data.byteLength,STORAGE|COPY_DST);
+        for(const s of streams.splice(line.emitters.length)) {
+            for(const key of ['model','paths','rayColors','magnet','cdf','energyTable']) s[key]?.destroy();
         }
-        device.queue.writeBuffer(energyTable,0,data);
-        const params=packMagnet(config);
-        const coherent=config.magnet?.undulator;
-        const key=JSON.stringify(coherent?[...params,config.magnet,config.energies,config.strength,
-            config.Kx,config.phaseDeg,config.terminationPeriods]:[...params]);
-        if(key!==previousMagnet) {
-            if(coherent) device.queue.writeBuffer(cdf,0,await undulator(config));
-            device.queue.writeBuffer(magnet,0,params);
-            if(config.magnet && !coherent) {
-                const cmd=device.createCommandEncoder();
-                integrate(cmd,16);
-                marginal(cmd,1);
-                device.queue.submit([cmd.finish()]);
-            }
-            previousMagnet=key;
+        for(const [i,emitter] of line.emitters.entries()) {
+            const s=streams[i]??=createStream();
+            s.emitter=emitter;
+            await prepareSource(s,emitter.params);
         }
         const screen=line.nodes[line.screen];
+        const streamFor=node=>streams.find(s=>s.emitter.index===node.sourceIndex);
+        const active=streamFor(screen);
         let initial=true;
         async function survey() {
-            device.queue.writeBuffer(model,0,packLine(line));
             const cmd=device.createCommandEncoder();
             if(initial) {cmd.clearBuffer(counts);cmd.clearBuffer(stats);}
             initial=false;
             cmd.clearBuffer(extent);
-            pilot(cmd,batch/128);
+            for(const s of streams) {
+                device.queue.writeBuffer(s.model,0,packLine(line,0,0,s.emitter));
+                pilot(cmd,batch/128,1,s);
+            }
             return submit(cmd,extent);
         }
         if(line.xmlSteps) {
@@ -204,9 +227,10 @@ export async function simulation(device) {
             const groups=Math.ceil(samples/128);
             for(const [k,node] of line.nodes.entries()) {
                 if(!node.autoCenter?.some(Boolean) && !node.autoPitch && !(node.bragg && !node.absolute)) continue;
-                device.queue.writeBuffer(model,0,packLine(line,k,samples));
+                const s=streamFor(node);
+                device.queue.writeBuffer(s.model,0,packLine(line,k,samples,s.emitter));
                 const cmd=device.createCommandEncoder();
-                align(cmd,groups);
+                align(cmd,groups,1,s);
                 alignNode(line,k,await submit(cmd,alignment,32*groups));
             }
             line.start=line.nodes[line.reference].center.slice();
@@ -227,7 +251,7 @@ export async function simulation(device) {
             if(hits<128) {
                 sparse=true;
                 const cmd=device.createCommandEncoder();
-                surveyExit(cmd,Math.min(8192,Math.ceil(batch/Math.max(1,hits))));
+                surveyExit(cmd,Math.min(8192,Math.ceil(batch/Math.max(1,hits))),1,active);
                 dataBounds=await submit(cmd,extent);
             }
         }
@@ -245,12 +269,12 @@ export async function simulation(device) {
                 const opening=slit.bounds;
                 const dx=Math.max(.01,x),dz=Math.max(.01,z);
                 slit.bounds=[cx-dx,cx+dx,cz-dz,cz+dz];
-                device.queue.writeBuffer(model,0,packLine(line));
+                device.queue.writeBuffer(active.model,0,packLine(line,0,0,active.emitter));
                 const cmd=device.createCommandEncoder();
-                surveyExit(cmd,Math.ceil(batch/Math.max(1,initialHits)));
+                surveyExit(cmd,Math.ceil(batch/Math.max(1,initialHits)),1,active);
                 narrow=await submit(cmd,extent);
                 slit.bounds=opening;
-                device.queue.writeBuffer(model,0,packLine(line));
+                device.queue.writeBuffer(active.model,0,packLine(line,0,0,active.emitter));
             }
             if(new Uint32Array(narrow)[4*maxMaps+1]>=32) dataBounds=narrow;
         }
@@ -263,8 +287,7 @@ export async function simulation(device) {
             floats.set(domain(config,ranges,key,line).map(v=>v-offset),domains+4*i);
             // A monochromatic beam has no bandwidth to compare. Avoid
             // serializing every screen ray on one FP32 atomic in that case.
-            if(key==='energy') floats[domains+4*i+2]=Number(line.weightFrom<line.count &&
-                (config.distE==='lines'?data.length>4:data[3]>0));
+            if(key==='energy') floats[domains+4*i+2]=Number(line.weightFrom<line.count && active.bandwidth);
         });
         launches=new Uint32Array(line.count+2);
         device.queue.writeBuffer(maps,0,ranges);
@@ -292,7 +315,7 @@ export async function simulation(device) {
         } else next.clearBuffer(histogram,histogram.size-4,4);
         if(selection && replay) next.clearBuffer(bins,0,6*mapBytes);
         const cached=replay && !selection;
-        binPilot(next,batch/128);
+        for(const s of streams) binPilot(next,batch/128,1,s);
         device.queue.submit([next.finish()]);
         colored=cached?rays:batch;
         lastStyle=null;
@@ -304,7 +327,7 @@ export async function simulation(device) {
         words.set([colored,Number(replay)],5);
         device.queue.writeBuffer(color,0,words);
         const cmd=device.createCommandEncoder();
-        refine(cmd,n/128);
+        for(const s of streams) refine(cmd,n/128,1,s);
         device.queue.submit([cmd.finish()]);
         colored+=n;
         if(!replay) rays+=n;
@@ -376,7 +399,8 @@ export async function simulation(device) {
                 intensity:Array.from({length:width*height},(_,i)=>rgba[4*i+3])};
         } finally {copy.destroy();}
     }
-    return {reset,recolor,advance,resolve,screenHistogram,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,
+    const {paths,magnet,cdf,model,rayColors}=streams[0];
+    return {reset,recolor,advance,resolve,screenHistogram,streams,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,
         get optical(){return optical;},
         get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
         get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},

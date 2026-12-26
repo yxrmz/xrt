@@ -6,7 +6,7 @@
   "Balder.xml": "trace",
   "BioXAS_Main.xml": "trace",
   "BioXAS_Main_figerr.xml": "trace",
-  "canted_undulators.xml": "paths",
+  "canted_undulators.xml": "trace",
   "glow_toroid.xml": "trace",
   "lens1.xml": "trace",
   "lens3.xml": "trace",

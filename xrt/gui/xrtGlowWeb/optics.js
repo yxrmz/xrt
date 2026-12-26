@@ -225,14 +225,15 @@ export function hardware(data,materials,scale=[1,1,1]) {
             }
         }
     }
-    function beamline(p,line,mark,cutaway) {
+    function beamline(p,line,mark,cutaway,geometricSource) {
         line.nodes.forEach((node,k)=>{
             if(!k || node.kind==='skip') return;
             mark(node.name,k);
             const {center,axes}=node;
             const [cx,y,z]=center;
             if(node.kind==='source') {
-                magnet(node.magnet||{},center,axes);
+                if(node.magnet) magnet(node.magnet,center,axes);
+                else geometricSource(k);
             } else if(node.lens) {
                 lens(node,k,cutaway);
             } else if(node.kind==='lens') {

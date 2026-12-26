@@ -93,7 +93,7 @@ fn undulator(seed:u32) -> Hit {
     let sigma2=magnet.orbit.z*cdf[pol+3u*cells+e]/(magnet.beam.x+deltaE);
     let xz=gaussian(seed+6u)*sqrt(model.widths.xy*model.widths.xy+sigma2);
     let slopes=tan(thetaPsi+gaussian(seed+8u)*model.widths.zw);
-    let d=axes(model.nodes[0])*vec3f(slopes.x,1,slopes.y);
+    let d=axes(model.nodes[sourceIndex()])*vec3f(slopes.x,1,slopes.y);
     let cell=pol+row*nx+col;
     var hit:Hit;
     hit.power[0]=cdf[cell];

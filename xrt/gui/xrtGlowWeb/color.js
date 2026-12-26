@@ -61,26 +61,33 @@ export function spectrum(p) {
     return {data:new Float32Array(data),range:[lo,hi]};
 }
 
-export function domain(p,maps,axis,line) {
+function sourceDomain({params:p,index,widths,profiles,angle},axis,line) {
     if(axis==='energy') return spectrum(p).range;
-    if(axis==='xzprime') return line.divergence;
     const k={xp:2,zp:3,x:0,z:1}[axis];
     if(k!==undefined) {
         if(p.magnet && k>=2) {
             if(p.magnet.undulator) {
-                const d=line.nodes[0].axes[1];
+                const d=line.nodes[index].axes[1];
                 const center=1000*d[k===2?0:2]/d[1];
-                const half=1000*(packMagnet(p)[k+2]+3*line.widths[k])/(d[1]*d[1]);
+                const half=1000*(packMagnet(p)[k+2]+3*widths[k])/(d[1]*d[1]);
                 return [center-half,center+half];
             }
             const half=k===2?p.xPrimeMax:p.zPrimeMax;
-            const spread=Math.hypot(line.widths[k],k===2 && !p.magnet.K?1/p.magnet.gamma:0);
+            const spread=Math.hypot(widths[k],k===2 && !p.magnet.K?1/p.magnet.gamma:0);
             const width=half+3000*spread;
             return [-width,width];
         }
-        const center=axis==='xp'?line.angle*1000:0;
-        const half=line.widths[k]*1000*(line.profiles[k]==='flat' ? .5 : 3)||1;
+        const center=axis==='xp'?angle*1000:0;
+        const half=widths[k]*1000*(profiles[k]==='flat' ? .5 : 3)||1;
         return [center-half,center+half];
+    }
+}
+
+export function domain(p,maps,axis,line) {
+    if(axis==='xzprime') return line.divergence;
+    if(['energy','xp','zp','x','z'].includes(axis)) {
+        const spans=line.emitters.map(e=>sourceDomain(e,axis,line));
+        return [Math.min(...spans.map(r=>r[0])),Math.max(...spans.map(r=>r[1]))];
     }
     const ref=line.nodes[line.reference];
     const screen=axis==='sx'||axis==='sz';

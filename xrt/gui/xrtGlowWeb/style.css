@@ -74,13 +74,13 @@ aside select{min-width:0;padding:3px 8px;font-size:13px}
 #spectrumKey{font-size:11px;margin:5px 0 0}
 #materialOption,#figureOption{display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;font-size:13px}
 #materialMode,#figureMode{accent-color:var(--accent)}
-#spectrum{font-size:13px;color:var(--secondary);margin-top:6px}
-#spectrum summary{cursor:pointer;color:var(--accent);overflow-wrap:anywhere}
-#spectrum .pair{margin-top:7px}
-#spectrum b{font-weight:400}
-#spectrum input{width:56%;border:1px solid var(--outline);background:var(--field);border-radius:4px;padding:3px 6px}
-#spectrum button{margin-top:8px;padding:3px 10px}
-#spectrum [role=alert]{color:#ffbd92;margin-top:5px}
+.spectrum{font-size:13px;color:var(--secondary);margin-top:6px}
+.spectrum summary{cursor:pointer;color:var(--accent);overflow-wrap:anywhere}
+.spectrum .pair{margin-top:7px}
+.spectrum b{font-weight:400}
+.spectrum input{width:56%;border:1px solid var(--outline);background:var(--field);border-radius:4px;padding:3px 6px}
+.spectrum button{margin-top:8px;padding:3px 10px}
+.spectrum [role=alert]{color:#ffbd92;margin-top:5px}
 #fixed{margin-top:12px}
 p{font-size:12px;color:var(--muted)}#sigma{margin-top:9px}#preview{color:#ffc56d;padding-bottom:14px}
 #viewport{position:relative;overflow:hidden;background:#0a101b}
@@ -158,7 +158,7 @@ article.expanded{position:fixed;inset:10% 14%;z-index:3;padding:20px;background:
 [data-theme=light] .switch{background:#e7eef5}
 [data-theme=light] .switch button{color:#40566e;background:none}
 [data-theme=light] .switch button[aria-pressed=true]{color:#fff;background:var(--accent)}
-[data-theme=light] #spectrum [role=alert],[data-theme=light] #preview{color:#904705}
+[data-theme=light] .spectrum [role=alert],[data-theme=light] #preview{color:#904705}
 [data-theme=light] #viewport{background:#fff}
 [data-theme=light] .label,[data-theme=light] #sectionLabels .label{color:#124f93;text-shadow:0 0 4px white,0 0 3px white,0 0 2px white}
 [data-theme=light] .label:after{border-color:#46647f}

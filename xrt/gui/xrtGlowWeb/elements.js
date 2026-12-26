@@ -26,12 +26,12 @@ function properties(p,element,rows) {
             get=()=>step.center[j];
             set=v=>{step.center[j]=v;};
             if(j===1) limits=()=>{
-                const prev=step.inputs[0],parent=p.steps[prev];
-                const before=parent.exit || parent.gap!==undefined?p.steps[prev-1]:parent;
+                const prev=step.inputs?.[0],parent=p.steps[prev];
+                const before=parent?.exit || parent?.gap!==undefined?p.steps[prev-1]:parent;
                 const next=p.steps.filter(n=>n.inputs?.includes(k+(node.bragg||node.lens?1:0)));
                 const upstream=n=>n.lens?.zmax||0;
                 const downstream=n=>n.lens?n.lens.length+(n.lens.double?n.lens.zmax:0):0;
-                return [before.center[1]+downstream(before)+upstream(node)+.001,
+                return [before?before.center[1]+downstream(before)+upstream(node)+.001:-1e6,
                     Math.min(1e6,...next.map(n=>n.center[1]-upstream(n)-downstream(step)-.001))];
             };
         } else if(simple && k && j===1) {
@@ -51,6 +51,12 @@ function properties(p,element,rows) {
         }
         add('center.'+axis,'Center '+axis.toUpperCase()+(auto?' · auto':''),'mm',get,set,limits,j===1?100:.1);
     });
+    if(node.kind==='source' && editable && node.magnet?.undulator) {
+        const u=node.magnet.undulator;
+        for(const key of ['yaw','pitch'])
+            add(key,key==='yaw'?'Yaw':'Pitch','mrad',()=>1000*u[key],v=>{u[key]=v/1000;},
+                ()=>[-Math.PI*499,Math.PI*499],.1);
+    }
     if(node.grid && editable) {
         const grid=step.grid;
         for(const axis of ['x','z']) {
@@ -243,7 +249,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
     tree.replaceChildren();
     project.hidden=false;
     project.open=true;
-    $('layoutHint').textContent=p.sourcePaths?'Choose a beam path above to trace rays to the first screen. '+
+    $('layoutHint').textContent=p.layout && p.sourcePaths?'Choose a beam path above to trace rays to the first screen. '+
         'Full layout only. '+p.reason+'.':p.layout?'Schematic layout only. Propagation unavailable for '+p.reason+'.':'';
     const elements=[],byStep=[];
     p.viewOptions=line.nodes.map(node=>({

@@ -139,8 +139,12 @@ export async function renderer(device,sim,presets,reveal) {
             depthStencil:scene?{format:'depth24plus',depthWriteEnabled:!ray&&!transparent,
                 depthCompare:'less-equal'}:undefined
         });
-        const group=bindings(device,pipeline,resources);
-        return pass=>{ pass.setPipeline(pipeline); pass.setBindGroup(0,group); };
+        const groups=new WeakMap();
+        return (pass,stream=sim.streams[0])=>{
+            if(!groups.has(stream)) groups.set(stream,bindings(device,pipeline,ray?resources(stream):resources));
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0,groups.get(stream));
+        };
     }
     const shadowMap=device.createTexture({size:[2048,2048],format:'depth24plus',
         usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}).createView();
@@ -151,7 +155,7 @@ export async function renderer(device,sim,presets,reveal) {
             depthBias:4,depthBiasSlopeScale:2}
     });
     const solids=[atlas,sim.stats,sim.maps,uniform,null,null,sim.style,null,table,shadowMap,shadowSampler];
-    const paths=[null,null,null,uniform,sim.paths,sim.model,sim.style,sim.rayColors];
+    const paths=s=>[null,null,null,uniform,s.paths,s.model,sim.style,s.rayColors];
     // Additive rays saturate on a white background. Both pipelines share
     // the same paths and color buffer so a theme change is just a redraw.
     const [mesh,rays,lightRays,monitor,sections]=await Promise.all([
@@ -187,6 +191,23 @@ export async function renderer(device,sim,presets,reveal) {
     let inspecting=false,detail=false,sectionScale='',needsFit=true,pendingCenter='';
     const scales=scaleControls(redraw);
     const nav=navigation(canvas,()=>({scene,view,cam,inspecting}),redraw);
+    // A direct beam can cover less than one pixel in a shared overview.
+    // Reduce additive overdraw there and restore detail as the spot grows.
+    function visibleRays(stream) {
+        if(!scene.multiple || sim.selection) return 1024;
+        const k=stream.emitter.index;
+        const screen=scene.nodes.findIndex(n=>n.sourceIndex===k && n.kind==='screen');
+        if(screen<0 || scene.nodes.some((n,i)=>n.sourceIndex===k && i!==screen && i!==k)) return 1024;
+        const origin=scene.labels[screen],point=cam.project(origin);
+        if(!point) return 1024;
+        const radius=Math.max(...[0,2].map((axis,i)=>{
+            const edge=origin.slice();
+            edge[axis]+=scene.scale[axis]*scene.maps[4*screen+i];
+            const end=cam.project(edge);
+            return end?Math.hypot(end[0]-point[0],end[1]-point[1]):0;
+        }));
+        return Math.min(1024,Math.max(64,Math.round(64*radius)));
+    }
     function draw(includeMaps=false) {
         if (!scene) return;
         const cmd=device.createCommandEncoder();
@@ -247,11 +268,13 @@ export async function renderer(device,sim,presets,reveal) {
             pass.draw(6,1,start+(1-farX)*6);
         }
         if(!scene.layout && drawRays.checked&&!inspecting) {
-            (light?lightRays:rays)(pass);
-            pass.draw(2*(scene.labels.length-1),1024);
-            if(scene.extraRaysFrom) {
-                const start=scene.extraRaysFrom;
-                pass.draw(2*(scene.labels.length-1-start),batch-1024,2*start,1024);
+            for(const stream of sim.streams) {
+                (light?lightRays:rays)(pass,stream);
+                pass.draw(2*(scene.labels.length-1),visibleRays(stream));
+                if(scene.extraRaysFrom) {
+                    const start=scene.extraRaysFrom;
+                    pass.draw(2*(scene.labels.length-1-start),batch-1024,2*start,1024);
+                }
             }
         }
         pass.end();
@@ -287,11 +310,13 @@ export async function renderer(device,sim,presets,reveal) {
             const [x,y]=pos;
             label.style.left=x+'px';
             const lift=cam.verticalExtent(point,scene.extents[i],y);
-            const below=scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
+            const below=scene.multiple ? y-lift<80 || (scene.nodes[i].kind!=='screen' && y+lift+82<canvas.clientHeight) :
+                scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
                 scene.straight || scene.spatial ? i%2===1 && i<scene.labels.length-1 :
                 i===1 || i===2 || (y-lift<94 && y+lift+64<canvas.clientHeight);
             label.classList.toggle('below',below);
-            const top=y+(below?1:-1)*(lift+22);
+            const gap=scene.multiple && scene.nodes[i].kind==='slit'?42:22;
+            const top=y+(below?1:-1)*(lift+gap);
             label.style.top=top+'px';
             if(scene.size || scene.lenses || scene.straight || scene.labels.length>4) {
                 const half=label.offsetWidth/2,cy=top+(below?8:-8);
@@ -407,6 +432,7 @@ export async function renderer(device,sim,presets,reveal) {
         to.textContent=multiple?line.nodes[line.screen].name:'Screen';
         scene.options=p.viewOptions||[];
         scene.nodes=line.nodes;
+        scene.maps=maps;
         scene.parts.forEach((part,i)=>{
             part.count=(scene.parts[i+1]?.start??scene.solidCount)-part.start;
         });

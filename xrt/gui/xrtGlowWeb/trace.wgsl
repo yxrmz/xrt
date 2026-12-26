@@ -80,13 +80,17 @@ fn energy(i: u32) -> f32 {
     return spectrum[low].x;
 }
 
+// A dispatch owns one source. The geometry indices and footprint atlas
+// are shared, but the spectrum and launch coordinates are source-local.
+fn sourceIndex() -> u32 { return u32(model.nodes[0].outer.x); }
+
 fn colorValue(h: Hit, axis:u32) -> f32 {
     switch axis {
         case 0u: { return h.angles.x*1000.0; }
         case 1u: { return h.angles.y*1000.0; }
-        case 2u: { return h.points[0].x*1000.0; }
-        case 3u: { return h.points[0].z*1000.0; }
-        case 4u: { return h.angles.w; }
+        case 2u: { return h.points[sourceIndex()].x*1000.0; }
+        case 3u: { return h.points[sourceIndex()].z*1000.0; }
+        case 4u: { return h.angles.w+model.nodes[0].outer.z; }
         case 5u: { return h.points[u32(h.angles.z)].x; }
         case 6u: {
             let k=u32(h.angles.z);
@@ -289,27 +293,36 @@ fn diffract(e:Element,i:u32,k:u32,energyEV:f32,q:vec3f,incident:vec3f,normal:vec
 
 fn trace(i:u32,alignAt:u32) -> Hit {
     var h:Hit;
+    let src=sourceIndex();
+    // Offset within the 28-bit launch sequence. A solo view uses the same
+    // stream as its beam in the combined view, including during replay.
+    let sampleIndex=i^((u32(model.nodes[0].outer.y)*0x09e3779bu) & 0x0fffffffu);
     if magnet.beam.z>0 {
-        h=synchrotron(i);
+        h=synchrotron(sampleIndex);
     } else {
-        let sample=launch(i);
-        h.angles=vec4f(sample.zw,0,energy(i));
+        let sample=launch(sampleIndex);
+        h.angles=vec4f(sample.zw,0,energy(sampleIndex));
         h.points[0]=vec4f(sample.x,0,sample.y,1);
     }
     let horiz=select(1.,h.power[0],magnet.beam.z>0.);
     let jsp=vec2f(h.power[2],h.power[1]);
-    h.power[0]=1.;
+    let launchPoint=h.points[0];
+    h.points[0]=vec4f(0);
+    h.points[src]=launchPoint;
+    h.angles.z=f32(src);
+    h.power[0]=0.;
     h.power[1]=0.;
     h.power[2]=0.;
+    h.power[src]=1.;
     // Sibling beams inherit the same incident state independently.
     var polarization:array<Polarization,MAX_ELEMENTS>;
     let direction=vec3f(h.angles.x,1,h.angles.y);
-    let horizontal=normalize(cross(direction,model.nodes[0].z.xyz));
-    polarization[0]=Polarization(horizontal,vec4f(horiz,1.-horiz,jsp));
+    let horizontal=normalize(cross(direction,model.nodes[src].z.xyz));
+    polarization[src]=Polarization(horizontal,vec4f(horiz,1.-horiz,jsp));
     var beams:array<Ray,MAX_ELEMENTS>;
-    beams[0]=Ray(world(h,0u),0u,direction,true);
-    h.divergence[0]=axialDivergence(beams[0].direction);
-    for(var k=1u;k<u32(model.info.x);k++) {
+    beams[src]=Ray(world(h,src),src,direction,true);
+    h.divergence[src]=axialDivergence(direction);
+    for(var k=src+1u;k<u32(model.info.x);k++) {
         let e=model.nodes[k];
         if e.center.w==0 {continue;}
         var ray=beams[u32(e.x.w)];
@@ -450,7 +463,7 @@ fn pilot(@builtin(global_invocation_id) id:vec3u) {
     let h=trace(id.x,0u);
     paths[id.x]=h;
     let count=u32(model.info.x);
-    var lo=h.divergence[0];
+    var lo=h.divergence[sourceIndex()];
     var hi=lo;
     for(var k=0u;k<count;k++) {
         if h.points[k].w<=0 {continue;}
@@ -632,7 +645,7 @@ fn bin(h: Hit, i: u32) -> vec4f {
     // A ray stopped before a reference surface has no color there.
     let reached=h.points[u32(model.info.z)].w>0;
     var paint:Paint;
-    paint.eligible=select(select(5u,7u,h.angles.z>0),AXES,reached);
+    paint.eligible=select(select(5u,7u,u32(h.angles.z)!=sourceIndex()),AXES,reached);
     var rgba=vec4f(0);
     if color.axis<paint.eligible {
         let v=colorValue(h,color.axis);
