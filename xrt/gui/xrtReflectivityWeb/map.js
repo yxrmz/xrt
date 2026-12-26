@@ -475,6 +475,32 @@ export function heatmap(ui, worker, refine, onProbe) {
     });
     return {
         options,
+        simulation(link) {
+            if (link.reading) {
+                if (link.params.has('colormap')) {
+                    link.control(selector);
+                    selected[quantity()] = selector.value;
+                }
+                const orbit = link.list('camera',3);
+                if (orbit) {
+                    const [yaw,elevation,scale] = orbit;
+                    if (Math.abs(yaw)>360 || elevation<5 || elevation>88 || scale<.5 || scale>4)
+                        throw Error('Invalid map camera.');
+                    Object.assign(camera,{yaw,elevation,zoom:scale});
+                }
+                link.control(ui('height'));
+                ui('height').oninput();
+            } else {
+                link.control(selector);
+                link.number('energy',selection.energy);
+                link.number(scan.offset ? 'rocking' : 'angle',selection.angle);
+                if (scan.detail) link.list('zoom',4,[scan.x[0],scan.x.at(-1),scan.y[0],scan.y.at(-1)]);
+                if (surface) {
+                    link.list('camera',3,[camera.yaw,camera.elevation,camera.zoom]);
+                    link.control(ui('height'));
+                }
+            }
+        },
         unitsChanged() {
             if (!scan) return;
             if (!surface) readout();
@@ -496,7 +522,8 @@ export function heatmap(ui, worker, refine, onProbe) {
         },
         set(result,base,point) {
             if (point) {
-                selection = point;
+                selection = {energy:point.energy ?? result.x[Math.floor(result.x.length/2)],
+                    angle:point.angle ?? result.y[Math.floor(result.y.length/2)]};
                 target = point.range;
                 ui('unzoom').hidden = !target;
             }

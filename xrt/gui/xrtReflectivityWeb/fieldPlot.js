@@ -331,5 +331,22 @@ export function fieldPlot(ui,request) {
     new ResizeObserver(draw).observe(canvas);
     ui('fieldColors').onchange = () => { if (field) paint(field,false); };
     ui('fieldEdges').onchange = draw;
-    return {paint,clear,get view() { return view; }};
+    function simulation(link) {
+        // Keep the reset extent separate from the current panned window.
+        if (!link.reading) {
+            link.value('fieldDepth',home?.input ?? depth.value);
+            if (view) link.list('fieldZoom',8,[...view.limits,...view.xRange,...home.limits,...home.xRange]);
+            return;
+        }
+        link.control(depth);
+        const bounds = link.list('fieldZoom',8);
+        if (!bounds) return;
+        const [a,b,c,d,e,f,g,h] = bounds;
+        if (!(a<b && c<d && e<f && g<h && g<=c && d<=h)) throw Error('Invalid field zoom.');
+        home = {input:depth.value,limits:[e,f],xRange:[g,h]};
+        view = {limits:[a,b],xRange:[c,d]};
+        depth.value = view.limits.map(z => +z.toPrecision(12)).join(', ');
+        reset.disabled = false;
+    }
+    return {paint,clear,simulation,get view() { return view; }};
 }

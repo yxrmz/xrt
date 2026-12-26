@@ -3,11 +3,13 @@ import {reflection} from './crystal.js';
 import {chart, channels} from './plot.js';
 import {grazing, scanAngle} from './angleUnits.js';
 import {fieldPanel} from './fieldPanel.js';
+import {Simulation, shareButton} from './simulation.js';
 import {heatmap, limits as mapLimits} from './map.js';
 import {crystalSketch, gratingSketch, zoneSketch, plateSketch, materialColors as colors} from './diagrams.js';
 
 const ui = id => document.getElementById(id);
 const form = ui('setup');
+const buildId = document.querySelector('.commit a')?.textContent;
 const field = fieldPanel(ui,run,{
     setFixed: value => setScanValue('fixed',value),
     get catalog() { return catalog; },
@@ -662,7 +664,7 @@ function fail(message) {
     ui('light').className = 'light error';
     ui('error').hidden = false;
     ui('error').textContent = message;
-    ui('download').disabled = true;
+    ui('share').disabled = ui('download').disabled = true;
 }
 
 // Geometry sliders and expanded edits share the same probe and zoom.
@@ -685,7 +687,7 @@ function applyVolume(values, selection) {
     }
 }
 
-function run(fromSlider=false,selection=null) {
+function run(fromSlider=false,selection=null,link=null) {
     volumeSelection = selection;
     sliding = fromSlider===true;
     if (!sliding && !selection?.inline) field.clear();
@@ -695,7 +697,7 @@ function run(fromSlider=false,selection=null) {
     revision++;
     map.clear();
     originalMap = result = null;
-    ui('download').disabled = true;
+    ui('share').disabled = ui('download').disabled = true;
     if (!form.checkValidity()) {
         const invalid = form.querySelector(':invalid');
         fail(invalid.validationMessage);
@@ -703,6 +705,11 @@ function run(fromSlider=false,selection=null) {
     }
     try {
         config = parameters();
+        if (link) {
+            volumeSelection = link.selection(config);
+            if (mapping()) map.simulation(link);
+            field.simulation(link);
+        }
         ui('error').hidden = true;
         ui('error').textContent = '';
         ui('status').textContent = 'Calculating…';
@@ -718,7 +725,7 @@ function run(fromSlider=false,selection=null) {
 function refineMap(range,restore) {
     stopRuntime();
     config = {...config,...range};
-    ui('download').disabled = true;
+    ui('share').disabled = ui('download').disabled = true;
     ui('error').hidden = true;
     ui('error').textContent = '';
     ui('status').textContent = restore ? 'Restoring map…' : 'Refining map…';
@@ -754,7 +761,8 @@ worker.onmessage = ({data}) => {
         if (volumeSelection?.range && !data.detail) return refineMap(volumeSelection.range,false);
         map.set(data,originalMap,volumeSelection);
     }
-    else plot(data, config, sliding || !!volumeSelection, volumeSelection?.index);
+    else plot(data, config, sliding || Boolean(volumeSelection && !volumeSelection.zoom),
+        volumeSelection?.index, volumeSelection?.zoom);
     volumeSelection = null;
     ui('light').className = 'light ok';
     ui('subtitle').textContent = describe(config);
@@ -775,6 +783,7 @@ worker.onmessage = ({data}) => {
         ui('gpuDetails').hidden = false;
     }
     ui('download').disabled = false;
+    ui('share').disabled = field.restoring;
     ui('download').onclick = () => {
         if (data.fields || data.efficiency) return exportCsv(data, config);
         ui('download').disabled = true;
@@ -782,6 +791,138 @@ worker.onmessage = ({data}) => {
     };
     if (!data.y) field.set(config,{x:data.x,sliding});
 };
+
+// Apply the same defaults as an interactive family/axis change first.
+// A partial URL can then override any subset, including material densities.
+function prepareSimulation(link) {
+    const p = link.params;
+    const [family,structure] = link.system;
+    ui('family').value = family;
+    if (family !== 'planar') changeFamily();
+    if (structure) form.elements.optic.value = structure;
+    const mode = link.value('mode','curve',['curve','map','surface']);
+    form.elements.mode.value = mode === 'curve' ? 'curve' : 'map';
+    form.elements.projection.value = mode === 'surface' ? 'surface' : 'flat';
+    if (!mapping() && p.has('axis')) {
+        link.control(ui('axis'));
+        swapAxis();
+    }
+    if (crystal()) {
+        const geometry = p.get('geometry');
+        if (geometry && /^(bragg|laue)$/i.test(geometry))
+            p.set('geometry',(/laue/i.test(geometry) ? 'Laue' : 'Bragg') + ' reflected');
+        for (const key of ['rm','rs']) if (p.has(key)) p.set('R'+key[1],p.get(key));
+    }
+    if (p.has('thickness') && (crystal() || plate()) && !p.has('thicknessMm'))
+        p.set('thicknessMm',link.number('thickness')/1000);
+    if (p.has('material')) p.set(crystal() ? 'crystal' : zone() ? 'zone' : 'substrate',p.get('material'));
+    if (p.get('blazeBasis') === 'fixed') p.set('blazeBasis','');
+    // These selectors govern which other controls participate in the run.
+    if (crystal()) link.control(ui('crystal'));
+    if (zone()) link.controls(ui,['zoneMode','membrane']);
+    if (optic() === 'mlGrating') link.control(ui('preset'));
+    if (optic() === 'blazed') link.controls(ui,['blazeBasis','linkFacets']);
+    layout();
+}
+
+function simulationForm(link) {
+    const {params:p,reading} = link;
+    if (reading) prepareSimulation(link);
+    else {
+        const surface = form.elements.projection.value === 'surface';
+        p.set('mode',mapping() ? (surface ? 'surface' : 'map') : 'curve');
+        if (!mapping()) link.control(ui('axis'));
+    }
+    const names = {thickness:'thicknessMm',plateThickness:'thicknessMm',rm:'Rm',rs:'Rs'};
+    if (!reading) names.crystal = names.zone = 'material';
+    for (const el of form.querySelectorAll('.sample input[id]:enabled, .sample select[id]:enabled')) {
+        if (el.id === 'family') continue;
+        link.control(el,names[el.id] ?? el.id);
+        if (reading && Object.hasOwn(colors,el.id)) el.onchange();
+    }
+    if (!reading && p.get('blazeBasis') === '') p.set('blazeBasis','fixed');
+    if (reading) {
+        ui('aspect').oninput();
+        ui('blaze').oninput();
+        if (optic() === 'bent' && ui('geometry').value === 'Bragg transmitted')
+            throw Error('Bragg transmission is unavailable for bent crystals.');
+    }
+    link.control(ui('backend'));
+    simulationScan(link);
+    simulationView(link);
+}
+
+function simulationScan(link) {
+    const {params:p,reading} = link;
+    const angle = activeAngle();
+    if (angle) {
+        if (!reading) p.set('displayUnit',angle.key);
+        else if (p.has('displayUnit')) {
+            link.control(ui('angleUnit'),'displayUnit');
+            changeAngleUnit();
+        }
+    }
+    function scan(id, key=id) {
+        if (!reading) p.set(key,scanValue(id));
+        else if (p.has(key)) {
+            const auto = id === 'fixed' && crystal() && fixedAngle(ui('axis').value) && p.get(key) === 'auto';
+            setScanValue(id,auto ? 'auto' : link.number(key));
+        }
+    }
+    const fixedKey = p.has('fixed') ? 'fixed' : fixedAngle(ui('axis').value) ? 'angle' : 'energy';
+    if (reading && crystal()) {
+        // A grazing-angle scan needs the chosen energy to center its defaults.
+        if (!mapping() && ui('axis').value === 'grazing') scan('fixed',fixedKey);
+        checkBraggRange();
+    }
+    if (mapping()) {
+        for (const id of ['emin','emax','amin','amax']) scan(id);
+        link.controls(ui,['columns','rows','decades']);
+    } else {
+        scan('fixed',fixedKey);
+        scan('start');
+        scan('stop');
+        link.control(ui('points'));
+    }
+}
+
+function simulationView(link) {
+    const {reading} = link;
+    link.control(form.elements.quantity,'quantity');
+    link.control(ui('log'));
+    const channels = ['s','p','mean'];
+    const pol = link.value('polarization',mapping() ? channels[+ui('polarization').value] :
+        channels.filter(k => ui(k).checked).join(','));
+    if (reading) {
+        const selected = pol.split(',');
+        if (selected.some(k => !channels.includes(k)) || mapping() && selected.length !== 1)
+            throw Error('Choose s, p or mean for polarization.');
+        if (mapping()) ui('polarization').value = channels.indexOf(pol);
+        else for (const k of channels) ui(k).checked = selected.includes(k);
+        if (pol === 'p') ui('fieldPol').value = 'p';
+    }
+    const view = link.value('view',!ui('showField').checked ? 'none' :
+        crystal() && form.elements.crystalMode.value === 'volume' ? 'volume' : 'field',
+        crystal() ? ['none','field','volume'] : ['none','field']);
+    if (reading) {
+        ui('showField').checked = view !== 'none';
+        if (crystal()) form.elements.crystalMode.value = view === 'field' ? 'wave' : 'volume';
+    }
+}
+
+function simulationUrl() {
+    const link = new Simulation();
+    simulationForm(link);
+    if (mapping()) map.simulation(link);
+    else {
+        const probe = ui('probe');
+        const axis = config.axis === 'angle' && crystal() ? 'rocking' : config.axis;
+        link.params.set(axis,result.x[probe.valueAsNumber]);
+        if (!ui('reset').hidden) link.params.set('zoom',[probe.min,probe.max]);
+    }
+    field.simulation(link);
+    return link.url(location,ui('family').value,form.elements.optic.value,buildId);
+}
 
 async function init() {
     catalog = await (await readAsset('data/catalog.json')).json();
@@ -800,10 +941,10 @@ async function init() {
         ui('aspect').setCustomValidity(a > 0 && a <= 1 ? '' :
             'Land / period must be greater than 0 and at most 1.');
     };
-    const back = ui('antiblaze'), link = ui('linkFacets');
+    const back = ui('antiblaze'), facets = ui('linkFacets');
     let manualBack = back.value;
     function updateFacets() {
-        if (link.checked) {
+        if (facets.checked) {
             const angle = number('blaze');
             back.value = angle > 0 && angle < 90 ? +(90-angle).toPrecision(14) : '';
         }
@@ -814,8 +955,8 @@ async function init() {
         }
     }
     ui('blaze').oninput = back.oninput = updateFacets;
-    link.onchange = () => {
-        if (link.checked) manualBack = back.value;
+    facets.onchange = () => {
+        if (facets.checked) manualBack = back.value;
         else back.value = manualBack;
         updateFacets();
     };
@@ -831,7 +972,25 @@ async function init() {
         changeFamily();
     }
     if (mode === '#surface') form.elements.projection.value = 'surface';
+    let link, linkError;
+    const notice = ui('shareNotice');
+    const isSimulation = () => location.hash && !/^#(?:(?:map|surface)(?:-(?:field|volume))?|field|volume)$/.test(location.hash);
+    if (isSimulation()) {
+        try {
+            link = new Simulation(location.hash);
+            simulationForm(link);
+            const revision = link.params.get('rev');
+            if (revision && buildId && revision !== buildId) {
+                notice.textContent = 'Shared from build ' + revision + '. Recalculating with build ' + buildId + '.';
+                notice.hidden = false;
+            }
+        } catch (error) { linkError = error; }
+    }
     layout();
+    shareButton(ui,simulationUrl);
+    // Opening a different fragment in this tab must also start with fresh
+    // defaults, without inheriting the last simulation's controls or zoom.
+    window.addEventListener('hashchange',() => { if (isSimulation()) location.reload(); });
     ui('backend').onchange = run;
     form.onsubmit = event => { event.preventDefault(); run(); };
     form.addEventListener('change', event => {
@@ -853,11 +1012,12 @@ async function init() {
         if (['crystal','hkl','geometry','axis','asymmetry'].includes(event.target.id) && crystal()) checkBraggRange();
         layout();
         revision++;
-        ui('download').disabled = true;
+        ui('share').disabled = ui('download').disabled = true;
         clearTimeout(timer);
         timer = setTimeout(run, 120);
     });
     form.querySelector('button[type=submit]').disabled = false;
-    run();
+    if (linkError) fail(linkError.message);
+    else run(false,null,link);
 }
 init().catch(error => fail(error.message));

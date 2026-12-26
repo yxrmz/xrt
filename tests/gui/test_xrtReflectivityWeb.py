@@ -729,7 +729,7 @@ class TestWebReflectivity(unittest.TestCase):
                      'grating_binary.wgsl', 'zone_plate.wgsl', 'grating_multilayer.wgsl',
                      'field_slab.wgsl', 'field_synthesis.wgsl', 'field_tree.wgsl'):
             self.assertEqual((self.site / name).read_bytes(), (SHADERS / name).read_bytes())
-        for name in ('index.html', 'app.js', 'angleUnits.js', 'worker.js', 'gpu.js', 'style.css',
+        for name in ('index.html', 'app.js', 'simulation.js', 'angleUnits.js', 'worker.js', 'gpu.js', 'style.css',
                      'map.js', 'map.wgsl', 'palette.js', 'colormaps.js', 'surface.js',
                      'diffraction.js', 'zonePlate.js', 'collect.wgsl', 'crystal.js', 'bragg_transmit.wgsl',
                      'gratingCheck.js', 'diagrams.js', 'gratingGeometry.js', 'gratingStack.js',
@@ -880,6 +880,48 @@ for (const laue of [true,false]) {
                                  stdout=subprocess.PIPE, text=True, timeout=90)
         if run.stdout.strip() == 'no WebGPU':
             self.skipTest('Needs WebGPU in Chrome')
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
+    def test_simulation_links(self):
+        code = """
+import assert from 'node:assert/strict';
+import {Simulation} from './simulation.js';
+const curve = {axis:'angle', crystal:'Si', start:-80, stop:120, points:901};
+const link = new Simulation('#bent-crystal?geometry=Laue&Rm=3&Rs=-8&rocking=25');
+assert.deepEqual(link.system,['bent']);
+assert.equal(link.number('Rs'),-8);
+assert.equal(link.selection(curve).index,473);
+assert.equal(new Simulation('#mirror').selection(curve).index,undefined);
+const map = {...curve,axis:'map',start:8000,stop:10000,angleStart:-100,angleStop:100,rows:50};
+const grid = new Simulation('#flat-crystal?mode=map&energy=8800&zoom=8500,9500,-10,10');
+assert.deepEqual(grid.selection(map),{energy:8800,angle:undefined,
+    range:{start:8500,stop:9500,angleStart:-10,angleStop:10}});
+for (const query of ['zoom=0,0','zoom=0,901','zoom=4.5,500','rocking=Infinity','rocking=121'])
+    assert.throws(()=>new Simulation('#bent-crystal?'+query).selection(curve));
+for (const query of ['zoom=0,1,0,1','zoom=8500,9500,-10,-10','energy=1'])
+    assert.throws(()=>new Simulation('#flat-crystal?'+query).selection(map));
+assert.throws(()=>new Simulation('#mirror?v=2'));
+const out = new Simulation();
+out.value('hkl','1 -1 1');
+out.number('sigma',0);
+const url = new URL(out.url(new URL('https://example.org/xrt/?beam=3d&extra=no#volume'),
+    'bent',null,'abcdef12'));
+assert.equal(url.search,'?beam=3d');
+const decoded = new Simulation(url.hash);
+assert.equal(decoded.value('hkl'),'1 -1 1');
+assert.equal(decoded.number('sigma'),0);
+assert.equal(decoded.value('rev'),'abcdef12');
+"""
+        subprocess.run(['node', '--input-type=module'], input=code,
+                       cwd=self.site, text=True, check=True)
+
+    @unittest.skipUnless(shutil.which('node'), 'Requires Node.js')
+    def test_simulation_browser(self):
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        probe = Path(__file__).with_name('simulation_web_probe.cjs')
+        subprocess.run(['node', str(probe), str(self.site)], check=True, timeout=180)
 
     def test_material_selector(self):
         catalog = json.loads((self.site / 'data/catalog.json').read_text(encoding='utf-8'))

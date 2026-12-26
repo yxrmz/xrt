@@ -31,6 +31,52 @@ commit ID to the exact calculator revision on the fork. Local builds use
 the checkout's HEAD or show “Local build” when Git metadata is unavailable.
 The documentation, PyPI package and MIT license open in separate tabs.
 
+## Share a simulation
+
+Click **Share** beside **Export CSV** to copy a link. If the browser blocks
+clipboard access, copy the selected text in the dialog. Opening the link
+recalculates the scan locally. The link contains settings, including the
+selected sample and zoom. Use CSV to keep the numerical results. The link
+records the build ID when available and warns when the receiving calculator
+has a different revision. It always runs the installed build.
+
+You can also write a short link by hand. Append a fragment to the calculator
+URL and supply only the settings you want to change. For example,
+
+```text
+#bent-crystal?geometry=Laue&material=Si&hkl=111&energy=10000&Rm=3&Rs=-8&thicknessMm=0.1&asymmetry=5&rocking=25&sigma=0
+#multilayer?top=C&bottom=W&pairs=80&substrate=Si&mode=map
+#blazed-grating?density=600&order=-1&blaze=1.5&antiblaze=6&energy=1000
+#zone-plate?axis=radius&zoneMode=whole&outerWidth=30&energy=1000
+```
+
+Supported fragment names are `mirror`, `coated-mirror`, `multilayer`, `plate`,
+`coated-plate`, `multilayer-plate`, `flat-crystal`, `bent-crystal`,
+`laminar-grating`, `blazed-grating`, `multilayer-grating` and `zone-plate`.
+The original short view links such as `#map` and `#volume` still work.
+
+* `mode=curve` uses `axis`, `start`, `stop` and `points`. An angle scan
+  accepts fixed `energy` in eV. An energy scan accepts fixed `angle` in degrees
+  or `auto` for crystals. Give the scanned coordinate to select the nearest
+  sample, e.g. `rocking=25` for a crystal angle scan or `energy=9200` for an
+  energy scan. `probe` also accepts a value along the scan axis.
+* `mode=map` and `mode=surface` use `emin`, `emax`, `amin`, `amax`, `columns`
+  and `rows`. Select the probe with `energy` and `angle` (crystals use
+  `rocking`). All grazing angles are degrees and Bragg offsets are µrad.
+  `displayUnit` changes only the display, keeping the original precision.
+* Use `geometry=Bragg` or `geometry=Laue` for reflection and e.g.
+  `geometry=Laue+transmitted` for transmission. `Rm` and `Rs` are signed
+  radii in metres or `inf`. `asymmetry` and `rotation` are degrees.
+  Crystal and plate thickness uses `thicknessMm` in mm or `thickness` in µm.
+  Layer widths and groove depths use nm. `density` for gratings is lines/mm.
+* Choose `view=none`, `view=field` or, for crystals, `view=volume`.
+  `sigma`, `entryX`, `entry` (Y), `sizeX` and `sizeY` use µm. The opt-in
+  coherent viewer retains `?beam=3d` **before** the fragment.
+* `polarization` accepts `s`, `p` or `mean`, with comma-separated combinations
+  on curves. `fieldPol` sets the field independently. Checkboxes use 1 or 0.
+  For other options, set up the calculator and copy its link as a template.
+  Encode values with `URLSearchParams` or Python's `urllib.parse.urlencode`.
+
 ## Optional Google Analytics on GitHub Pages
 
 Use a GA4 web stream for [the calculator](https://yxrmz.github.io/xrt/).

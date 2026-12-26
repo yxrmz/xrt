@@ -40,7 +40,7 @@ export function chart(ui, onProbe) {
     let x, fields, efficiency, data, phase, log, axis, unit, transmit, lo, hi, cursor, drag, bounds, active;
     const probe = ui('probe');
     const linked = () => !ui('fieldPanel').hidden;
-    function setScan(result, config, keepProbe=false,index) {
+    function setScan(result, config, keepProbe=false,index,zoom) {
         ({x, fields, efficiency, transmit} = result);
         [axis, unit] = result.axisLabel ?? (config.axis === 'angle'
             ? ['Grazing angle', '°'] : ['Photon energy', 'eV']);
@@ -50,8 +50,7 @@ export function chart(ui, onProbe) {
             unit = angle.label;
         }
         if (!keepProbe) {
-            lo = 0;
-            hi = x.length - 1;
+            [lo,hi] = zoom ?? [0,x.length - 1];
         }
         drag = null;
         if (index!=null) cursor = Math.min(hi,Math.max(lo,index));
