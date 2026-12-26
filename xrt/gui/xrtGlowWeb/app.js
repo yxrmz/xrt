@@ -168,7 +168,9 @@ function parameters(p,update,sync) {
     function group(name,fields) {
         const section=document.createElement('div');
         section.className='group';
-        section.innerHTML='<h3>'+name+'</h3>';
+        const title=document.createElement('h3');
+        title.textContent=name;
+        section.append(title);
         for(const [key,label,min,max,step,unit] of fields) {
             const show=slider(section,key,label,p[key],min,max,step,unit,val=>{p[key]=val;update();});
             sync.push(()=>show(p[key]));
@@ -177,27 +179,33 @@ function parameters(p,update,sync) {
     }
     const mode=$('materialMode');
     const materials=new Set();
+    const crystalName=o=>(o.name||o.element||o.type)+'('+o.hkl.join(o.hkl.some(i=>i<0 || i>=10)?',':'')+')';
     const grating=p.steps?.some(n=>n.grating);
     let lenslets=0;
     for(const {kind,optical:o,thickness,lens} of p.steps||[]) {
         if(!o) continue;
         if(o.coating) materials.add(o.coating.element+'/'+o.substrate.element);
-        else if(o.hkl) materials.add('Si('+o.hkl.join('')+')');
+        else if(o.hkl) materials.add(crystalName(o));
         else if(lens) {materials.add(o.element);lenslets+=lens.count;}
         else if(kind==='slit') materials.add(o.element+' '+thickness*1000+' µm');
         else materials.add(o.element);
     }
     $('materialOption').hidden=!materials.size;
+    $('figureOption').hidden=!p.figures?.length;
+    $('figureMode').checked=p.applyFigures!==false;
+    $('figureMode').onchange=()=>{p.applyFigures=$('figureMode').checked;update();};
     mode.checked=materials.size>0 && p.materials!==false;
-    $('preview').hidden=!p.parts && !p.magnet && !p.steps;
+    $('preview').hidden=!p.parts && !p.magnet && !p.steps && !p.figureErrors;
     function describe() {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
         if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
             (grating?(mode.checked?' · Mirror reflectivity for all orders':' · Equal order weights'):'')+
             (lenslets?' · '+lenslets+(lenslets===1?' lenslet':' lenslets'):'')+
-            (p.figureErrors?' · Figure errors omitted':'')+
             ' · '+p.energies.join('–')+'\u00a0eV';
+        else $('preview').textContent='';
+        if(p.figureErrors) $('preview').textContent+=
+            ($('preview').textContent?' · ':'')+'Figure errors omitted ('+p.figureErrors+')';
         if($('channel')) {
             const first=p.steps.find(n=>n.bragg);
             const mrad=+(1000*first.bragg).toPrecision(10);
@@ -246,7 +254,7 @@ function parameters(p,update,sync) {
         if(p.hasJJ) sync.push(jjControls(root,p,update));
         const first=p.steps.find(n=>n.bragg);
         if(!first) return;
-        group('Si('+(first.optical?.hkl||[]).join('')+') DCM',[]);
+        group(first.optical?.hkl?crystalName(first.optical)+' DCM':'DCM',[]);
         const section=root.lastElementChild;
         const info=document.createElement('p');
         info.id='channel';
@@ -374,6 +382,7 @@ async function start() {
         config={...scene};
         if(path) config.pathName=scene.name+'#'+scene.xml[0].id;
         if(scene.steps) config.steps=structuredClone(scene.steps);
+        if(scene.figures) config.figures=structuredClone(scene.figures);
         currentLine=currentMaps=null;
         document.body.classList.toggle('layout',!!config.layout);
         document.querySelector('aside').scrollTop=0;

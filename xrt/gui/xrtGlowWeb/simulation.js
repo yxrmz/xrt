@@ -3,6 +3,7 @@ import {convergence,summaryWords} from './convergence.js';
 import {axes,domain,spectrum,defaultAxis,xzprimeIndex} from './color.js';
 import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
 import {undulatorSolver,undulatorWords} from './undulator.js';
+import {figureMaps} from './figures.js';
 
 // One queue owns both propagation and drawing. The pilot and all later
 // batches sample disjoint ranges of the same reproducible ray sequence.
@@ -69,19 +70,44 @@ export async function simulation(device) {
     const [trace,filter]=await Promise.all([shader(device,'trace.wgsl',source),shader(device,'filter.wgsl')]);
     const magnet=buffer(48),bessel=buffer(table.byteLength,STORAGE|COPY_DST);
     device.queue.writeBuffer(bessel,0,table);
-    const optical=buffer(coefficients.byteLength+1024*1024,STORAGE|COPY_DST);
+    // Keep the surface block separate from the project tables so a source
+    // or geometry edit cannot overwrite an already uploaded profile.
+    const surfaceStart=coefficients.byteLength+1024*1024;
+    let optical=buffer(surfaceStart,STORAGE|COPY_DST);
     device.queue.writeBuffer(optical,0,coefficients);
+    let figureKey,figureOffsets;
+    function prepareFigures(config,nodes) {
+        if(!config.figures?.length || config.applyFigures===false) return;
+        const indices=[...new Set(nodes.map(n=>n.figureIndex).filter(i=>i!=null))];
+        if(!indices.length) return;
+        const key=JSON.stringify([indices,config.figures]);
+        if(key!==figureKey) {
+            const {packed,offsets}=figureMaps(config.figures,indices);
+            const size=surfaceStart+packed.byteLength;
+            if(size>optical.size) {
+                optical.destroy();
+                optical=buffer(size,STORAGE|COPY_DST);
+                device.queue.writeBuffer(optical,0,coefficients);
+            }
+            device.queue.writeBuffer(optical,surfaceStart,packed);
+            figureKey=key;
+            figureOffsets=offsets;
+        }
+        for(const n of nodes) if(n.figureIndex!=null)
+            n.figureAddress=surfaceStart/16+figureOffsets.get(n.figureIndex);
+    }
     const cdf=buffer(Math.max(1024*(2*256+1),undulatorWords)*4,STORAGE|COPY_SRC|COPY_DST);
     const undulator=undulatorSolver(device);
     let previousMagnet;
     let energyTable,sums,bins;
     async function command(module,entryPoint,resources) {
         const pipe=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
-        let group,table,cache;
+        let group,table,cache,materials;
         return (cmd,x,y=1)=>{
-            if(!group || cache!==sums || (module===trace && table!==energyTable)) {
+            if(!group || cache!==sums || (module===trace && (table!==energyTable || materials!==optical))) {
                 cache=sums;
                 table=energyTable;
+                materials=optical;
                 group=bindings(device,pipe,resources());
             }
             const pass=cmd.beginComputePass();
@@ -123,8 +149,9 @@ export async function simulation(device) {
     async function reset(p,axis=defaultAxis(p.name),band=null) {
         config={...p};
         line=compileLine(config);
+        prepareFigures(config,line.nodes);
         if(config.coefficients?.length) {
-            if(config.coefficients.byteLength>optical.size-coefficients.byteLength)
+            if(config.coefficients.byteLength>surfaceStart-coefficients.byteLength)
                 throw Error('Project material table is too large.');
             device.queue.writeBuffer(optical,coefficients.byteLength,config.coefficients);
         }
@@ -349,7 +376,8 @@ export async function simulation(device) {
                 intensity:Array.from({length:width*height},(_,i)=>rgba[4*i+3])};
         } finally {copy.destroy();}
     }
-    return {reset,recolor,advance,resolve,screenHistogram,paths,magnet,bessel,cdf,optical,counts,texture,stats,maps,model,style,rayColors,
+    return {reset,recolor,advance,resolve,screenHistogram,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,
+        get optical(){return optical;},
         get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
         get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},
         extend(){if(this.canExtend) budget*=4;},

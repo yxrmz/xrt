@@ -1,4 +1,5 @@
 import {braggAngle} from './qook.js';
+import {validSeed} from './figures.js';
 import {compileLine,maxGridIndex} from './propagation.js';
 import {scanPanel} from './scan.js';
 import {editCommand,elementCommands} from './commands.js';
@@ -99,7 +100,8 @@ function properties(p,element,rows) {
         add('bragg','Bragg angle','mrad',()=>step.bragg*1000,v=>{step.bragg=v/1000;},
             ()=>[.001,Math.PI*500],.01);
     } else if((node.bragg || node.autoPitch) && editable) {
-        const base=4*step.response,low=rows[base+4],high=rows[base+4+8*(rows[base+1]-1)];
+        if(step.crystalOffset!=null) rows=p.coefficients;
+        const base=step.crystalOffset??4*step.response,low=rows[base+4],high=rows[base+4+8*(rows[base+1]-1)];
         add('bragg.energy','Energy','eV',()=>step.energy,v=>{
             const angle=braggAngle(rows,step,v);
             if(step.autoPitch) step.braggTarget=angle;
@@ -126,6 +128,34 @@ function properties(p,element,rows) {
         for(const [key,label] of [['roll','Roll'],['yaw','Yaw']]) {
             add(key,label,'mrad',()=>step[key]*1000,v=>{step[key]=v/1000;},()=>[-Math.PI*1000,Math.PI*1000],.1);
         }
+    }
+    let prefix='figureError.';
+    for(let i=node.figureIndex;i!=null;i=p.figures[i].base) {
+        const layer=p.figures[i];
+        const param=(key,label,unit='mm',min=-1e6)=>add(prefix+key,label,unit,
+            ()=>layer[key],v=>{layer[key]=v;},()=>[min,1e6]);
+        if(layer.kind==='Waviness') {
+            param('amplitude','Waviness','nm');
+            param('xWaveLength','Wavelength X','mm',1e-6);
+            param('yWaveLength','Wavelength Y','mm',1e-6);
+        } else if(layer.kind==='GaussianBump') {
+            param('bumpHeight','Bump height','nm');
+            param('sigmaX','Bump σX','mm',1e-6);
+            param('sigmaY','Bump σY','mm',1e-6);
+            param('cX','Bump center X');
+            param('cY','Bump center Y');
+        } else {
+            if(Array.isArray(layer.rms)) {
+                for(const [axis,label] of ['Pitch RMS','Roll RMS'].entries())
+                    add(prefix+'rms['+axis+']',label,'µrad',()=>layer.rms[axis],
+                        v=>{layer.rms[axis]=v;},()=>[1e-6,1e6]);
+            } else param('rms','Roughness RMS',layer.rmsKind==='height'?'nm':'µrad',0);
+            if(layer.corrLength!=null) param('corrLength','Correlation length','mm',0);
+            fields.push({path:prefix+'seed',label:'Roughness seed',text:true,accepts:validSeed,
+                hint:'Enter an unsigned 128-bit decimal seed as text',
+                get:()=>layer.seed,set:v=>{layer.seed=v;}});
+        }
+        prefix+='baseFE.';
     }
     return fields;
 }
@@ -265,6 +295,22 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             row.title=field.path;
             const control=create(field.set?'input':'output',row);
             control.dataset.path=field.path;
+            if(field.text) {
+                row.classList.add('seed');
+                control.type='text';
+                control.inputMode='numeric';
+                control.oninput=()=>control.setCustomValidity(field.accepts(control.value)?'':field.hint);
+                control.onchange=()=>{
+                    if(field.accepts(control.value)) apply(field,control.value);
+                    else {control.reportValidity();control.value=field.get();control.setCustomValidity('');}
+                };
+                control.onkeydown=e=>{
+                    if(e.key==='Escape') {control.value=field.get();control.setCustomValidity('');}
+                    if(e.key==='Enter'||e.key==='Escape') control.blur();
+                };
+                refresh.push(()=>{if(document.activeElement!==control) control.value=field.get();});
+                continue;
+            }
             if(field.set) {
                 Object.assign(control,{type:'number',step:field.integer?'1':'any',required:true});
                 control.onchange=()=>{
@@ -283,7 +329,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             });
             create('small',row,field.unit);
         }
-        const adjustable=fields.filter(f=>f.set && !f.integer);
+        const adjustable=fields.filter(f=>f.set && !f.integer && !f.text);
         if(adjustable.length) scan.attach(details,adjustable,apply);
     }
     function sync(line) {

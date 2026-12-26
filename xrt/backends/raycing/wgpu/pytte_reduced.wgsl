@@ -170,10 +170,10 @@ fn wing(y: Fields, d1: vec2f, d2: vec2f, g: f32, B: vec2f, H: vec2f,
     return Fields(one, divide(v, u));
 }
 
-// f0 = cosh(sqrt(q)), f1 = sinh(sqrt(q))/sqrt(q), f(j+1) = f'(j)/j.
-fn functions(q: vec2f) -> array<vec2f, 11> {
+// Common scaled cosh and sinhc for constant and strained slabs.
+fn slab_pair(q: vec2f, is_laue: bool) -> vec4f {
     let root = csqrt(q);
-    let scale = select(max(0.0, root.x - 4.0), 0.0, laue) * one;
+    let scale = select(max(0.0, root.x - 4.0), 0.0, is_laue) * one;
     let ep = cexp(root - scale);
     let em = cexp(-root - scale);
     let c = 0.5*(ep + em);
@@ -183,6 +183,29 @@ fn functions(q: vec2f) -> array<vec2f, 11> {
     } else {
         s = 0.5 * divide(ep - em, root);
     }
+    return vec4f(c, s);
+}
+
+// The zero-gradient Bragg interval with (u,v)=(1,0) at the rear.
+// WebGlow also uses the decaying eigenmode for a semi-infinite crystal.
+fn flat_bragg(d: vec2f, B: vec2f, H: vec2f, thickness: f32) -> vec2f {
+    let a = -0.5*times_i(d);
+    let q = mul(B, H) + mul(a, a);
+    if (thickness < 0.0) {
+        let z = csqrt(q);
+        let den = select(a-z, a+z, dot(a,z) >= 0.0);
+        return divide(times_i(H), den);
+    }
+    let f = slab_pair(q*(thickness*thickness), false);
+    let s = thickness*f.zw;
+    return divide(times_i(mul(H, s)), f.xy + mul(a, s));
+}
+
+// f0 = cosh(sqrt(q)), f1 = sinh(sqrt(q))/sqrt(q), f(j+1) = f'(j)/j.
+fn functions(q: vec2f) -> array<vec2f, 11> {
+    let pair = slab_pair(q, laue);
+    let c = pair.xy;
+    let s = pair.zw;
     var f: array<vec2f, 11>;
     f[0] = c;
     if (length(q) >= 121.0) {
@@ -247,6 +270,9 @@ fn propagate(ray: Ray, pol: f32) -> vec2f {
     let B = ray.cb * pol;
     let H = ray.ch * pol;
     let g = ray.gradient;
+    if (!laue && !transmitted && g == 0.0) {
+        return flat_bragg(ray.d0, B, H, params.thickness);
+    }
     let span = select(params.thickness, -params.thickness, laue);
     let sweep = g*span;
     let d1 = select(ray.d0 - sweep*one, ray.d0, laue);

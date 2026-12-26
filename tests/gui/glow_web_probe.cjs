@@ -421,6 +421,23 @@ async function run(browser) {
     assert.equal(await page.locator('#elements .scan circle').count(),0);
     await page.selectOption('#scene','toroid_focus_lips.xml');
     await page.waitForFunction(()=>document.querySelectorAll('article:not([hidden])').length===3);
+    assert.ok(await page.isChecked('#figureMode'));
+    const seedField=page.locator('[data-path="figureError.baseFE.baseFE.seed"]');
+    const originalSeed='130611874515324953496543486510706783452';
+    assert.equal(await seedField.inputValue(),originalSeed);
+    assert.equal(await page.inputValue('[data-path="figureError.baseFE.bumpHeight"]'),'100');
+    await page.locator('details[data-element]').nth(1).locator('summary').click();
+    const editedSeed=String(BigInt(originalSeed)+1n);
+    await seedField.fill(editedSeed);
+    await seedField.press('Enter');
+    const currentSeed=()=>page.evaluate(()=>window.webGlow.beamline().elements[1]
+        .properties['figureError.baseFE.baseFE.seed'].value);
+    assert.equal(await currentSeed(),editedSeed);
+    await page.uncheck('#figureMode');
+    await page.click('#reset');
+    assert.ok(await page.isChecked('#figureMode'));
+    assert.equal(await currentSeed(),originalSeed);
+    assert.equal(await seedField.inputValue(),originalSeed);
     assert.ok(await page.isVisible('#preview'));
     assert.equal(await page.inputValue('#scaleXValue'),'165');
     assert.equal(await page.inputValue('#scaleZValue'),'3');
@@ -477,6 +494,49 @@ async function run(browser) {
         const rows=[];
         const sum=a=>a.reduce((s,v)=>s+v,0);
         const check=(ok,why)=>{if(!ok)throw Error(why);};
+        async function fourCrystals() {
+            const p=projects.find(p=>p.name==='4crystals.xml');
+            check(p.steps.length===8 && p.steps[2].alpha===.25 && p.steps[3].alpha===-.25,
+                'Missing asymmetric crystal pair');
+            // One on-axis sigma ray at alignE. The references are from
+            // desktop BeamLine.auto_align and OE.reflect, including the
+            // signed refraction correction and the quartz backreflection.
+            const mono={...p,magnet:null,widths:[0,0,0,0],distE:'lines',energies:[2840],
+                alignmentRays:batch};
+            await sim.reset(mono);
+            const {nodes}=sim.line;
+            const first=(await read(sim.paths)).slice(0,pathFloats);
+            const powers=first.slice(4+4*maxElements,4+4*maxElements+8);
+            const reference=[1,1,.57605425,.33182118,.33182118,.15075892,.06849548,.06849548];
+            for(const [k,n] of nodes.entries()) {
+                const z=k<3?0:k<6?3336.571857:3269.791300;
+                check(Math.abs(n.center[2]-z)<.05,n.name+' center '+n.center[2]);
+                check(Math.abs(powers[k]-reference[k])<.004*reference[k],n.name+' flux '+powers[k]);
+            }
+            check(first[4+5*4+3]>0 && first[4+6*4+3]>0 && nodes[6].center[1]<nodes[5].center[1],
+                'Missing backward quartz segment');
+            await sim.reset({...mono,materials:false});
+            const ideal=(await read(sim.paths)).slice(0,pathFloats);
+            check(ideal[4+4*maxElements+7]===1 && first.slice(4,36).every((v,i)=>v===ideal[i+4]),
+                'Material toggle moved the diffraction path');
+        }
+        await fourCrystals();
+        // A finite asymmetric wafer from the calculator catalog, with no
+        // pre-exported WebGlow response. Return the GPU launches to NumPy.
+        async function germanium() {
+            const xml=await catalog.files.find(f=>f.path==='1crystal.xml').read();
+            const p=await readQook(xml.replace('materials.CrystalSi','materials.crystals.Ge')
+                .replace('<t type="param">None','<t type="param">0.002')
+                .replace('<alpha type="param">None','<alpha type="param">0.09'),'Ge.xml');
+            check(p.steps?.[1].optical.type==='Ge',p.reason||'Missing Ge preset');
+            await sim.reset({...p,magnet:null,widths:[0,0,0,0],energies:[9998,10002]});
+            const rays=await read(sim.paths);
+            return Array.from({length:1024},(_,i)=>{
+                const j=i*pathFloats;
+                return [9998+rays[j+3],rays[j+4+4*maxElements+1]];
+            });
+        }
+        const ge=await germanium();
         async function compareUndulators() {
             const {packMagnet}=await import('./propagation.js');
             const paths=projects.find(p=>p.name==='canted_undulators.xml').sourcePaths;
@@ -638,7 +698,29 @@ async function run(browser) {
                !(raw.peaks[3]>=b.peaks[3]) || !(b.peaks[4]>0 && b.peaks[5]>0))
                 throw Error('Unexpected histogram statistics for '+config.name);
             rows.push([config.name,Array.from(maps.slice(0,24)),pathFloats,Array.from(initial.slice(0,pathFloats*256))]);
+            if(config.name==='toroid_focus.xml') {
+                const xml=await catalog.files.find(f=>f.path===config.name).read();
+                const seed=config.figures[0].seed;
+                const altered=await readQook(xml.replace(seed,String(BigInt(seed)+1n)),'other.xml');
+                await sim.reset(altered);
+                const other=await read(sim.paths);
+                await sim.reset({...config,applyFigures:false});
+                const ideal=await read(sim.paths);
+                check(initial.some((v,i)=>i%pathFloats===18 && Math.abs(v-ideal[i])>.001),
+                    'No figure error at screen');
+                check(initial.some((v,i)=>i%pathFloats===18 && v!==other[i]),'Low seed bit ignored');
+                check(initial.every((v,i)=>i%pathFloats>=8 || v===ideal[i]),'Changed launch with ideal surface');
+                await sim.reset(await readQook(xml,'renamed.xml'));
+                check((await read(sim.paths)).every((v,i)=>v===initial[i]),'Reload changed seeded surface');
+                const cycle=await readQook(xml.replace('gaussianBump01</baseFE>','waviness01</baseFE>'),'cycle.xml');
+                check(compatibility(cycle)==='idealized','Circular figure error chain');
+            }
         }
+        const roughBio=projects.find(p=>p.name==='BioXAS_Main_figerr.xml');
+        check(roughBio.figures[0].seed==='309050513322318869414767123371457748157','Lost BioXAS seed bits');
+        await sim.reset(roughBio);
+        check(sim.line.nodes.some(n=>n.figureAddress) && (await read(sim.paths)).every(Number.isFinite),
+            'BioXAS roughness was not applied');
         const bio=scenes.find(s=>s.name==='BioXAS_Main.xml');
         const ranges=await sim.reset(bio);
         check(sim.limits[0]===7998 && sim.limits[1]===8002,'Default color axis is not energy');
@@ -1110,7 +1192,7 @@ async function run(browser) {
         }
         const gratings=await compareGratings();
         device.destroy();
-        return {rows,coefficients,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,undulators,
+        return {rows,coefficients,ge,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,undulators,
             scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the
@@ -1296,10 +1378,10 @@ async function run(browser) {
     const builtins=await choices();
     assert.ok(builtins.includes('lens1.xml') && builtins.includes('BioXAS_Main_figerr.xml'));
     assert.equal(await compatibilityOf('BioXAS_Main.xml'),'trace');
-    assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'idealized');
+    assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'trace');
     assert.equal(await compatibilityOf('Balder.xml'),'trace');
     assert.equal(await compatibilityOf('tripod_mirror.xml'),'mounted');
-    assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Source paths/);
+    assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Ray tracing/);
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     for(const name of ['lens1.xml','lens3.xml']) {
         assert.equal(await compatibilityOf(name),'trace');
@@ -1382,20 +1464,17 @@ async function run(browser) {
     assert.equal(await page.textContent('article.detector strong'),'LGScreen');
     assert.match(await page.textContent('#colorAxis option[value="my"]'),/Grating Y/);
     await page.selectOption('#scene','4crystals.xml');
-    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Layout only');
-    assert.equal(await page.getAttribute('#scene','data-compatibility'),'paths');
-    assert.match(await page.getAttribute('#scene','title'),/Asymmetric crystal cut/);
+    await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='Screen3' &&
+        window.webGlow.results().screen.flux>0);
+    assert.match(await page.textContent('#preview'),/Si\(111\).*alphaQuartz\(102\)/);
+    assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     assert.equal(await page.locator('#elements [data-center]').count(),8);
     await page.locator('#elements [data-center]').last().click();
     await openView();
     assert.equal(await page.inputValue('#viewTarget'),await page.locator('#elements summary span').last().textContent());
     await page.keyboard.press('Escape');
-    assert.ok(!await page.isVisible('#footprints'));
-    await page.selectOption('#sourcePath','1');
-    await page.waitForFunction(()=>window.webGlow.results()?.screen?.flux>0);
+    assert.ok(await page.isVisible('#footprints'));
     assert.ok(Math.abs(+await page.inputValue('#strength')-2.2061476)<1e-6);
-    await page.selectOption('#sourcePath','0');
-    await page.waitForFunction(()=>window.webGlow.beamline().layoutOnly);
     await page.selectOption('#scene','canted_undulators.xml');
     await page.waitForFunction(()=>document.querySelector('#sourcePath').options.length===4);
     await page.selectOption('#sourcePath','2');

@@ -81,7 +81,7 @@ function toroidLine(p) {
     const source={name:p.magnet?(p.magnet.K?'Wiggler':'Bending magnet'):'Source',kind:'source',center:zero};
     const mirror={name:'Toroidal mirror',kind:'mirror',inputs:[p.slitY?1:0],center:[0,p.mirrorY,0],
         axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]],bounds:[-p.halfX,p.halfX,-p.halfY,p.halfY],
-        r:m[10],R:m[11]};
+        r:m[10],R:m[11],figureIndex:p.figureIndex};
     const screen={name:'Screen',kind:'screen',inputs:[2],center:[0,p.mirrorY+m[12],m[13]]};
     const [x,z]=p.slitOffset||[0,0];
     return [
@@ -106,7 +106,7 @@ function orient(n,direction) {
         const b=dot(direction,y),v=dot(direction,z);
         const sine=Math.sin(n.braggTarget??n.bragg)/Math.hypot(b,v);
         if(Math.abs(sine)>1) throw Error('Cannot reach the Bragg angle at '+n.name);
-        pitch=Math.asin(sine)+Math.atan2(v,b);
+        pitch=Math.asin(sine)+Math.atan2(v,b)+(n.alpha||0);
     }
     const cp=Math.cos(pitch),sp=Math.sin(pitch);
     n.axes=[x,y.map((a,i)=>cp*a+sp*z[i]),z.map((a,i)=>cp*a-sp*y[i])];
@@ -139,7 +139,7 @@ function place(nodes,k,origin,direction) {
 
 // Seed the survey from a central ray. This also gives downstream hardware
 // a well-defined pose if an upstream slit completely blocks the pilot.
-function nominalLine(nodes,axis) {
+function nominalLine(nodes,axis,axisEnergy) {
     const outgoing=[];
     for(const [k,n] of nodes.entries()) {
         let [origin,direction]=k?outgoing[n.inputs[0]]:[zero,axis];
@@ -149,7 +149,14 @@ function nominalLine(nodes,axis) {
             if(n.bragg) origin=offset(n.center,normal,2*nodes[k+1].gap);
             else {
                 origin=n.center;
-                direction=offset(direction,normal,-2*dot(direction,normal));
+                const dn=dot(direction,normal);
+                if(n.alpha) {
+                    // Preserve the tangential component of k+H, then choose
+                    // the outward wave. The survey refines this central ray.
+                    const shift=2*n.braggEnergy*Math.sin(n.alpha)/(n.energy??axisEnergy);
+                    const tangent=offset(offset(direction,normal,-dn),n.axes[1],shift);
+                    direction=offset(tangent,normal,Math.sqrt(Math.abs(1-dot(tangent,tangent))));
+                } else direction=offset(direction,normal,-2*dn);
             }
         }
         outgoing.push([origin,direction]);
@@ -196,7 +203,7 @@ export function compileLine(p) {
         const {yaw,pitch}=p.magnet.undulator;
         nodes[0].axes=sourceAxes(yaw,pitch);
     }
-    if(xmlSteps) nominalLine(nodes,nodes[0].axes[1]);
+    if(xmlSteps) nominalLine(nodes,nodes[0].axes[1],energyOrigin);
     const start=nodes[reference].center.slice();
     // Use one reference line for a detector receiving multiple paths.
     if(nodes[screen].inputs.length>1) {
@@ -224,14 +231,17 @@ export function packLine(line,align=0,samples=0) {
     data.set(profiles.map(p=>p==='flat'?2:p==='normal'?1:0),4);
     data.set([count,reference,screen,angle,...start,line.energyOrigin],8);
     nodes.forEach(({center,axes,kind,inputs=[],bounds=extent,outer=extent,round,r,R,physical,
-                    response,braggEnergy,gap,along,lens,grid,grating},k)=>{
+                    response,braggEnergy,alpha,gap,along,lens,grid,grating,figureAddress},k)=>{
         if(!align && line.weightFrom===maxMaps) response=0;
         if(physical && R && !r) outer=[0,0,physical[2]**2,0];
+        // Plain mirrors have no mask. A negative W locates a surface map
+        // in the optics buffer, leaving Z free for a bent flat's support.
+        if(figureAddress) outer=[0,0,outer[2],-figureAddress];
         // A crystal has no aperture mask. Use its outer field for the
         // reference Bragg sine and the residual in eV, computed in FP64.
         if(braggEnergy) {
             const sine=Math.fround(braggEnergy/line.energyOrigin);
-            outer=[sine,braggEnergy-line.energyOrigin*sine,0,0];
+            outer=[sine,braggEnergy-line.energyOrigin*sine,Math.sin(alpha||0),Math.cos(alpha||0)];
         }
         if(gap!==undefined) outer=[outer[0],outer[1],along,gap];
         if(grating) outer=[grating.offset,grating.orders.length,outer[2],
@@ -246,7 +256,7 @@ export function packLine(line,align=0,samples=0) {
             outer=[grid.px,grid.pz,0,0];
         } else if(kind==='slit') bounds=bounds.map((v,i)=>v??extent[i]);
         const code=grid?(grid.stop?6:5):kinds[kind];
-        const face=grating?3:gap!==undefined?2:Number(!!round);
+        const face=grating?3:gap!==undefined?2:(alpha?4:0)+Number(!!round);
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
             ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,
             k?(response||0):line.weightFrom],16+28*k);

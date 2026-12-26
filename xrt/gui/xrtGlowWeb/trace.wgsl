@@ -1,7 +1,8 @@
 // Millimetres, radians, +Y along the incident beam, Z up.
 // Each ray is a pure function of its index. Only the first batch is retained.
 // Centers and axes are expressed in the source frame. W components store
-// the kind, upstream indices and face flags (1 round, 2 DCM exit, 3 grating).
+// the kind, upstream indices and face flags (1 round, 2 DCM exit, 3 grating,
+// 4 asymmetric crystal, 5 round asymmetric crystal).
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f,
@@ -148,6 +149,40 @@ fn passesGrid(e:Element, p:vec2f) -> bool {
     return inside!=(e.center.w==6.);
 }
 
+// Uniform cubic B-splines. Take differences before weighting the slopes
+// so small local derivatives survive on top of a large height offset.
+fn cubicWeights(t:f32) -> vec4f {
+    let v=1.-t;
+    return vec4f(v*v*v,4.-3.*t*t*(2.-t),4.-3.*v*v*(2.-v),t*t*t)/6.;
+}
+fn cubicSlope(t:f32) -> vec3f {
+    return vec3f(.5*(1.-t)*(1.-t),.5+t-t*t,.5*t*t);
+}
+fn figureSample(base:u32,xy:vec2f) -> vec3f {
+    let domain=optics[base];
+    let grid=optics[base+1u];
+    // RectBivariateSpline.ev clamps both height and derivatives at the edge.
+    let uv=clamp((xy-domain.xy)*domain.zw,vec2f(0),grid.xy);
+    let cell=min(floor(uv),grid.xy-1.);
+    let t=uv-cell;
+    let wx=cubicWeights(t.x);
+    let wy=cubicWeights(t.y);
+    let dx=cubicSlope(t.x);
+    let stride=u32(grid.z);
+    let first=u32(cell.y)*stride+u32(cell.x);
+    var z=vec4f(0);
+    var x=vec4f(0);
+    for(var j=0u;j<4u;j++) {
+        let i=first+j*stride;
+        let row=vec4f(tableValue(base+2u,i),tableValue(base+2u,i+1u),
+                      tableValue(base+2u,i+2u),tableValue(base+2u,i+3u));
+        z[j]=dot(row,wx);
+        x[j]=dot(row.yzw-row.xyz,dx);
+    }
+    let slopes=vec2f(dot(x,wy),dot(z.yzw-z.xyz,cubicSlope(t.y)))*domain.zw;
+    return vec3f(dot(z,wy),slopes)*1e-6; // nm to mm, then mm/mm
+}
+
 // Intersect in physical local coordinates. Start at the global Y of this
 // element so the small grazing-incidence correction isn't added to metres.
 fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
@@ -169,32 +204,52 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     var q=p+d*t;
     var normal=vec3f(0,0,1);
     q.z=0;
-    if e.curve.y!=0 {
+    let distorted=e.z.w<=1 && e.outer.w<0.;
+    if e.curve.y!=0 || distorted {
         let r=e.curve.x;
         let R=e.curve.y;
         for(var it=0;it<8;it++) {
             q=p+d*t;
             // BentFlatMirror is flat across X and pinned at the physical
             // ends. Toroids add sagittal curvature and pass through z=0.
-            var sag=.5*q.y*q.y/R;
-            normal=vec3f(0,-q.y/R,1);
-            if r!=0 {
-                if abs(q.x)>=r {return missed;}
-                let root=sqrt(r*r-q.x*q.x);
-                sag+=q.x*q.x/(r+root);
-                normal.x=-q.x/root;
-            } else {
-                sag=.5*(q.y*q.y-e.outer.z)/R;
+            var sag=0.;
+            if R!=0 {
+                normal=vec3f(0,-q.y/R,1);
+                if r!=0 {
+                    if abs(q.x)>=r {return missed;}
+                    let root=sqrt(r*r-q.x*q.x);
+                    sag=.5*q.y*q.y/R+q.x*q.x/(r+root);
+                    normal.x=-q.x/root;
+                } else {
+                    sag=.5*(q.y*q.y-e.outer.z)/R;
+                }
             }
-            let slope=dot(d,normal);
+            var perturb=vec3f(0);
+            if distorted {
+                perturb=figureSample(u32(-e.outer.w),q.xy);
+                sag+=perturb.x;
+            }
+            let slope=dot(d,normal-vec3f(perturb.yz,0));
             if slope>=-1e-8 {return missed;}
-            if abs(q.z-sag)<1e-6 {q.z=sag; break;}
+            if abs(q.z-sag)<1e-6 && (!distorted || it>0) {
+                q.z=sag;
+                if distorted {
+                    // raycing rotates the ideal normal by atan(dz/dy)
+                    // about X, followed by -atan(dz/dx) about Y.
+                    let nyz=vec2f(normal.y-perturb.z*normal.z,normal.z+perturb.z*normal.y)/
+                        sqrt(1.+perturb.z*perturb.z);
+                    let nxz=vec2f(normal.x-perturb.y*nyz.y,nyz.y+perturb.y*normal.x)/
+                        sqrt(1.+perturb.y*perturb.y);
+                    normal=vec3f(nxz.x,nyz.x,nxz.y);
+                }
+                break;
+            }
             if it==7 {return missed;}
             t-=(q.z-sag)/slope;
         }
     }
     if outside(q.xy,e.bounds) {return missed;}
-    if e.z.w==1 {
+    if e.z.w==1 || e.z.w==5 {
         let v=(2.0*q.xy-e.bounds.xz-e.bounds.yw)/(e.bounds.yw-e.bounds.xz);
         if dot(v,v)>1 {return missed;}
     }
@@ -202,30 +257,34 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     return Ray(q,ray.previous,reflect(ray.direction,*surface),true);
 }
 
-fn gratingValue(base:u32,index:u32) -> f32 {
+fn tableValue(base:u32,index:u32) -> f32 {
     return optics[base+index/4u][index%4u];
 }
 
 // OE._grating_deflection, reflected port. Use a separate random stream
 // per element, keyed by launch index so pilot and range replay agree.
-fn diffract(e:Element,i:u32,k:u32,energyEV:f32,q:vec3f,incident:vec3f,normal:vec3f) -> vec3f {
-    let base=u32(e.outer.x);
-    let count=u32(e.outer.y);
-    let draw=uniform01(i ^ hash(0x91e10da5u+k));
-    let order=gratingValue(base,u32(draw*f32(count)));
-    let alongX=e.outer.w>0.;
-    let coordinate=select(q.y,q.x,alongX);
-    var density=0.;
-    for(var j=u32(abs(e.outer.w));j>0u;j--) {
-        density=density*coordinate+gratingValue(base,count+j-1u);
-    }
+fn gratingExit(incident:vec3f,normal:vec3f,g:vec3f,shift:f32) -> vec3f {
     let d=normalize(incident);
-    let g=select(e.y.xyz,e.x.xyz,alongX);
-    let shift=order*optics[0].x*1e-7*density/energyEV;
     let dn=dot(d,normal);
     let u=dn*dn-shift*(2.*dot(d,g)+shift);
     // Match raycing's geometric convention even across the order cutoff.
     return normalize(d-normal*(dn-sqrt(abs(u)))+g*shift);
+}
+
+fn diffract(e:Element,i:u32,k:u32,energyEV:f32,q:vec3f,incident:vec3f,normal:vec3f) -> vec3f {
+    let base=u32(e.outer.x);
+    let count=u32(e.outer.y);
+    let draw=uniform01(i ^ hash(0x91e10da5u+k));
+    let order=tableValue(base,u32(draw*f32(count)));
+    let alongX=e.outer.w>0.;
+    let coordinate=select(q.y,q.x,alongX);
+    var density=0.;
+    for(var j=u32(abs(e.outer.w));j>0u;j--) {
+        density=density*coordinate+tableValue(base,count+j-1u);
+    }
+    let g=select(e.y.xyz,e.x.xyz,alongX);
+    let shift=order*optics[0].x*1e-7*density/energyEV;
+    return gratingExit(incident,normal,g,shift);
 }
 
 fn trace(i:u32,alignAt:u32) -> Hit {
@@ -319,12 +378,17 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         }
         if e.z.w==3 {
             hit.direction=diffract(e,i,k,model.start.w+h.angles.w,hit.origin,ray.direction,surface);
+        } else if e.z.w>=4 {
+            // The cut tilts H towards local +Y. The tangential shift is
+            // lambda/d * sin(alpha), independent of the material toggle.
+            let s=e.outer.x+(e.outer.y-e.outer.x*h.angles.w)/(model.start.w+h.angles.w);
+            hit.direction=gratingExit(ray.direction,surface,e.y.xyz,2.*s*e.outer.z);
         }
         if e.curve.z!=0 {h.angles.z=f32(k);}
         h.points[k]=vec4f(hit.origin,parent);
         var state=polarization[ray.previous];
         if e.curve.w>0. {
-            state=interact(state,ray.direction,surface,e,h.angles.w);
+            state=interact(state,ray.direction,hit.direction,surface,e,h.angles.w);
         }
         polarization[k]=state;
         h.power[k]=clamp(state.j.x+state.j.y,0.,1.);

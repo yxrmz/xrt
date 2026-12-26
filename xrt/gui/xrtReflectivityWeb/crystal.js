@@ -22,7 +22,7 @@ export function reflection(cell, text) {
     return {hkl, vector, d};
 }
 
-export async function structure(cell, {hkl, d}, table) {
+export async function structure(cell, {hkl, d}, table, grids) {
     // Sum site phases once per element. Each energy changes only f1 and f2.
     const atoms = await Promise.all(Object.entries(cell.atoms).map(async ([symbol, atom]) => {
         const {z, coeff, sites} = atom;
@@ -34,7 +34,7 @@ export async function structure(cell, {hkl, d}, table) {
             x += w*Math.cos(phase);
             y += w*Math.sin(phase);
         }
-        return {z, f0, count, x, y, scatter:await scattering(table, symbol)};
+        return {z, f0, count, x, y, scatter:await scattering(table, symbol, grids)};
     }));
     return (energy, wavelength) => {
         const chi0 = [0,0], ch = [0,0], cb = [0,0];

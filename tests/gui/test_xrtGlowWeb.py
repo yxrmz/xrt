@@ -25,12 +25,14 @@ class TestGlowWeb(unittest.TestCase):
 
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
-                     'propagation.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
+                     'propagation.js', 'figures.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
                      'undulator.js', 'source/constants.js', 'source/sources.js',
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
                      'qook.js', 'library.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
+                     'crystals.js', 'reflectivity/crystal.js', 'reflectivity/materials.js',
+                     'reflectivity/data/crystals.json', 'reflectivity/data/Chantler-O.json',
                      'trace.wgsl', 'lens.wgsl', 'filter.wgsl', 'view.wgsl', 'style.css'):
             self.assertTrue((self.site / name).is_file())
         from xrt.backends import raycing
@@ -43,10 +45,11 @@ class TestGlowWeb(unittest.TestCase):
         files = manifest['templates']
         self.assertEqual(set(manifest['compatibility']), set(files))
         self.assertEqual(manifest['compatibility']['BioXAS_Main.xml'], 'trace')
-        self.assertEqual(manifest['compatibility']['BioXAS_Main_figerr.xml'], 'idealized')
+        for name in ('BioXAS_Main_figerr.xml', 'toroid_focus.xml', 'toroid_focus_lips.xml'):
+            self.assertEqual(manifest['compatibility'][name], 'trace')
         self.assertEqual(manifest['compatibility']['Balder.xml'], 'trace')
-        for name in ('4crystals.xml', 'canted_undulators.xml'):
-            self.assertEqual(manifest['compatibility'][name], 'paths')
+        self.assertEqual(manifest['compatibility']['4crystals.xml'], 'trace')
+        self.assertEqual(manifest['compatibility']['canted_undulators.xml'], 'paths')
         self.assertIn(settings['defaultTemplate'], files)
         self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
         for name in files:
@@ -212,6 +215,7 @@ class TestGlowWeb(unittest.TestCase):
         self.check_projects(self.scenes)
         self.check_undulators(data['undulators'])
         self.check_materials(data['coefficients'])
+        self.check_germanium(data['ge'])
         self.check_lenses(data['lensRays'])
         self.check_grids(data['gridRays'])
         self.check_balder(data['balderRays'], data['balderCoefficients'])
@@ -228,7 +232,11 @@ class TestGlowWeb(unittest.TestCase):
                 self.assertGreater(good.sum(), 60)
                 x, y, z = rays[good, 12:15].T
                 mirror = ToroidMirror(r=p['sagittal'], R=p['meridional']*1000)
-                np.testing.assert_allclose(z, mirror.local_z(x, y), atol=2e-6)
+                surface = self.toroid_surface(p) if p.get('figures') else None
+                height = mirror.local_z(x, y)
+                if surface:
+                    height += surface.local_z_distorted(x, y)
+                np.testing.assert_allclose(z, height, atol=2e-6)
                 a = p['pitch'] / 1000
                 s, c, f = np.sin(a), np.cos(a), p['flip']
                 pos = np.array([x*f, p['mirrorY']+y*c-z*s, (y*s+z*c)*f])
@@ -241,6 +249,11 @@ class TestGlowWeb(unittest.TestCase):
                     slopes = (rays[good][:, [8, 10]]-rays[good][:, [4, 6]]).T / p['slitY']
                     np.testing.assert_allclose(incoming[[0, 2]]/incoming[1], slopes, atol=4e-10)
                 nx, ny, nz = mirror.local_n(x, y)
+                if surface:
+                    from xrt.backends import raycing
+                    pitch, roll = surface.local_n_distorted(x, y)
+                    ny, nz = raycing.rotate_x(ny, nz, np.cos(pitch), np.sin(pitch))
+                    nx, nz = raycing.rotate_y(nx, nz, np.cos(roll), np.sin(roll))
                 normal = np.array([nx*f, ny*c-nz*s, (ny*s+nz*c)*f])
                 reflected = incoming-2.*(incoming*normal).sum(axis=0)*normal
                 distance = p['distance']*1000
@@ -248,6 +261,58 @@ class TestGlowWeb(unittest.TestCase):
                 screen[2] -= distance*np.tan(2*a)*f
                 np.testing.assert_allclose(screen[[0, 2]].T, rays[good][:, [16, 18]],
                                            atol=0.001 if f < 0 or not p['slitY'] else 2e-5)
+
+    def js_roughness(self, spec):
+        """Recover the JS noise grid. Desktop uses a different normal stream."""
+        script = """
+import {profile} from './figures.js';
+const {data}=profile(JSON.parse(process.argv[1]));
+process.stdout.write(Buffer.from(data.buffer));
+"""
+        raw = subprocess.check_output(['node', '--input-type=module', '-e', script, json.dumps(spec)],
+                                      cwd=self.site)
+        c = np.frombuffer(raw, '<f8').reshape(spec['ny']+2, spec['nx']+4)[:, :-2]
+        x = (c[:, :-2]+4*c[:, 1:-1]+c[:, 2:])/6
+        return (x[:-2]+4*x[1:-1]+x[2:])/6
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs Node')
+    def test_roughness(self):
+        spec = dict(kind='RandomRoughness', nx=512, ny=512, x=[-100, 100], y=[-100, 100],
+                    rmsKind='height', rms=1, corrLength=5,
+                    seed='309050513322318869414767123371457748157')
+        heights = self.js_roughness(spec)
+        # Pin the BioXAS realization across releases, allowing for libm rounding.
+        np.testing.assert_allclose(heights[[0, 139, 511], [0, 347, 511]],
+                                   [.290771020373, -1.223113947530, .290569018235],
+                                   rtol=0, atol=1e-10)
+        self.assertAlmostEqual(heights.mean(), 0, places=12)
+        self.assertAlmostEqual(heights.std(), 1, places=12)
+        # Gaussian filtering gives correlation exp(-r² / (4 L²)).
+        for axis in (0, 1):
+            corr = (heights*np.roll(heights, 26, axis=axis)).mean()
+            self.assertAlmostEqual(corr, np.exp(-(26*200/512)**2/100), delta=.12)
+        np.testing.assert_array_equal(heights, self.js_roughness(spec))
+        for bit in (0, 127):
+            different = self.js_roughness(dict(spec, seed=str(int(spec['seed']) ^ (1 << bit))))
+            self.assertLess(abs((heights*different).mean()), .25)
+        slope = self.js_roughness(dict(spec, rmsKind='slope', rms=2))
+        dy, dx = np.gradient(slope, 200/511)
+        self.assertAlmostEqual(np.sqrt(np.mean((dx**2+dy**2)/2)), 2, places=8)
+        long_corr = self.js_roughness(dict(spec, nx=128, ny=128, corrLength=10000, seed='0'))
+        self.assertAlmostEqual(long_corr.std(), 1, places=12)
+
+    def toroid_surface(self, config):
+        from scipy.interpolate import RectBivariateSpline
+        from xrt.backends.raycing import figure_error as fe
+        spec = config['figures'][0]
+        self.assertEqual([layer['kind'] for layer in config['figures']],
+                         ['RandomRoughness', 'GaussianBump', 'Waviness'])
+        grid = dict(limPhysX=[-20, 20], limPhysY=[-100, 100], gridStep=.5)
+        base = fe.FigureErrorBase(skip_build_spline=True, **grid)
+        base.get_grids()
+        base.local_z_spline = RectBivariateSpline(base.y1d, base.x1d, self.js_roughness(spec))
+        gaussian = fe.GaussianBump(baseFE=base, bumpHeight=100, sigmaX=10, sigmaY=20, **grid)
+        return fe.Waviness(baseFE=gaussian, amplitude=10, xWaveLength=80, yWaveLength=50, **grid)
 
     def check_undulators(self, cases):
         """Recover individual cell masses and coherency from WebGlow's GPU table."""
@@ -308,6 +373,21 @@ class TestGlowWeb(unittest.TestCase):
         # Both arms see the same launches but must make independent draws.
         joint = np.bincount((5*draws[0]+draws[1])[good], minlength=25)
         np.testing.assert_allclose(joint, good.sum()/25, rtol=.2)
+
+    def check_germanium(self, samples):
+        """Exercise the calculator's finite-slab Bragg interval off axis."""
+        from xrt.backends.raycing.materials import crystals
+        ge = crystals.Ge(hkl=(1, 1, 1), t=.002, table='Chantler')
+        energy, power = np.asarray(samples).T
+        cut = .09
+        theta = ge.get_Bragg_angle(10000.) - ge.get_dtheta(10000., cut)
+        tangent = np.cos(theta+cut) + 2*np.sin(cut)*ge.get_sin_Bragg_angle(energy)
+        incoming = np.full_like(energy, -np.sin(theta+cut))
+        outgoing = np.sqrt(1-tangent**2)
+        sigma, _ = ge.get_amplitude(energy, incoming, outgoing, np.full_like(energy, -np.sin(theta)))
+        expected = abs(sigma)**2
+        self.assertGreater(expected.max(), .1)
+        self.assertLess(abs(power-expected).sum(), .005*expected.sum())
 
     def check_alignment(self, poses, samples):
         """Let desktop xrt solve all centers and pitches from the same BM beam."""

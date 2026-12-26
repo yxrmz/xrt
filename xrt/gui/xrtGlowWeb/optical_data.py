@@ -1,14 +1,30 @@
 """Pack the same scattering tables and Fresnel functions as desktop xrt."""
 import json
 from pathlib import Path
+import shutil
 
 import numpy as np
 
-from xrt.backends.raycing.materials import CrystalSi, Material
-from xrt.backends.raycing.physconsts import CH, CHBAR
+from xrt.backends.raycing.materials import CrystalSi, Material, element
+from xrt.backends.raycing.physconsts import CH, CHBAR, PI, R0
+
+
+def export_crystals(target):
+    from xrt.gui.xrtReflectivityWeb.crystal_data import (
+        crystal_catalog, write_json, write_scattering_tables)
+    source = Path(__file__).resolve().parent.parent / 'xrtReflectivityWeb'
+    data = target / 'data'
+    data.mkdir(parents=True, exist_ok=True)
+    for name in ('materials.js', 'crystal.js'):
+        shutil.copyfile(source / name, target / name)
+    write_scattering_tables(data)
+    write_json(data / 'crystals.json', dict(
+        crystals=crystal_catalog(), ch=CH, chiVolume=-R0 / PI,
+        symbols=element.elementsList, formFactors=element.read_f0_all()))
 
 
 def export_optics(target, scenes):
+    export_crystals(target / 'reflectivity')
     # Addresses are in vec4f units. Zero denotes an ideal surface.
     rows = [[CH, CHBAR, 0, 0]]
     addresses = {}
@@ -70,14 +86,6 @@ def export_optics(target, scenes):
         spec = dict(element='SiO2', elements=['Si', 'O'], quantities=[1, 2],
                     rho=1., table=table)
         tables.append(dict(**spec, response=pack(spec)))
-        crystals = [(hkl, 297.15) for hkl in
-                    ([1, 1, 1], [2, 2, 0], [3, 1, 1], [3, 3, 3], [4, 0, 0])]
-        if table == 'Chantler total':
-            crystals.extend(([1, 1, 1], temp) for temp in (102.15, 133.15))
-        for hkl, temperature in crystals:
-            spec = dict(element='Si', hkl=hkl, tK=temperature, table=table)
-            address = pack(spec)
-            tables.append(dict(**spec, response=address, braggEnergy=rows[address][2]))
     data = np.asarray(rows, dtype='<f4')
     if not np.isfinite(data).all():
         raise ValueError('Invalid scattering coefficients')
@@ -92,8 +100,16 @@ def export_optics(target, scenes):
 
     planar = read('planar')
     stack = read('multilayer')
+    # Use the calculator's constant-coefficient TT interval. The Fresnel
+    # module names its two-channel multiply "mul" and its scalar one "product".
+    tt = read('pytte_reduced')
+    bragg = (tt[tt.index('fn times_i'):tt.index('fn mul(')] +
+             tt[tt.index('fn conj'):tt.index('fn clog')] +
+             tt[tt.index('fn slab_pair'):tt.index('fn functions(')])
     pieces = [read('fresnel'), planar[planar.index('fn principal_root'):planar.index('fn surface')],
               'override fixed_width: bool = false;',
-              stack[stack.index('struct Stack'):stack.index('@compute')]]
+              stack[stack.index('struct Stack'):stack.index('@compute')],
+              tt[tt.index('const one'):tt.index('var<private> status')],
+              bragg.replace('mul(', 'product(')]
     (target / 'interfaces.wgsl').write_text('\n'.join(pieces), encoding='utf-8')
     return dict(materials=tables)

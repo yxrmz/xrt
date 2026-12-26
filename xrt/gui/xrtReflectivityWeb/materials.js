@@ -22,7 +22,7 @@ function interpolate({E, f1, f2}, energy, symbol) {
             f2[lo] + fraction * (f2[hi] - f2[lo])];
 }
 
-export async function scattering(table, symbol) {
+export async function scattering(table, symbol, grids) {
     const file = `data/${table.split(' ')[0]}-${symbol}.json`;
     if (!tables.has(file)) {
         tables.set(file, readAsset(file).then(r => r.json()).catch(error => {
@@ -31,6 +31,7 @@ export async function scattering(table, symbol) {
         }));
     }
     const {E, f1, f2, f2tot} = await tables.get(file);
+    grids?.push(E);
     const data = {E, f1, f2: table === 'Chantler total' ? f2tot : f2};
     return energy => interpolate(data, energy, symbol);
 }
