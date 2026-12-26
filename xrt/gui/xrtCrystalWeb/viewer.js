@@ -412,6 +412,17 @@ export async function createViewer(root,catalog,palettes,{current,onResult,onErr
     observer.observe($('map'));
     observer.observe($('spot'));
     return {refresh,redraw,home,units,
+        get camera() {return [view.az,view.el,view.zoom];},
+        restoreView(orbit) {
+            if(orbit)[view.az,view.el,view.zoom]=orbit;
+            if($('component').value.endsWith('-phase')) {
+                phasePalette=$('palette').value;
+                $('palette').value=defaultPalette;
+                $('log').checked=true;
+            }
+            gain.update($('rayGain').valueAsNumber);
+            distance.update($('rayDistance').valueAsNumber);
+        },
         sagittalView() {
             Object.assign(view,{az:1.04,el:-.26,zoom:1});
             gain.update(16000);

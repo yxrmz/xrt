@@ -24,7 +24,7 @@ export function fieldPanel(ui,run,volumeOptions) {
 
     const volumeMode = () => !ui('crystalModes').hidden &&
         ui('crystalModes').querySelector(':checked').value==='volume';
-    let volume, loading, generation=0;
+    let volume, loading, generation=0, volumeLink;
     function modes() {
         const crystal = ['crystal','bent'].includes(ui('family').value);
         ui('crystalModes').hidden = !crystal;
@@ -47,9 +47,13 @@ export function fieldPanel(ui,run,volumeOptions) {
             volume = await loading;
             if (ticket!==generation) return;
             message.textContent = '';
-            volume.set(cfg,x,point?.angle,range,grid);
+            const link = volumeLink;
+            volumeLink = null;
+            await volume.set(cfg,x,point?.angle,range,grid,link);
         } catch (e) {
             if (ticket===generation) message.textContent = e.message;
+        } finally {
+            if (ticket===generation && !ui('download').disabled) ui('share').disabled = false;
         }
     }
     function cancel() {
@@ -154,7 +158,7 @@ export function fieldPanel(ui,run,volumeOptions) {
         angular = ['energy','wavelength'].includes(cfg.axis);
         const key = [cfg.optic,cfg.geometry,cfg.axis,cfg.crystal,cfg.hkl].join();
         if (rangeKey!==key) {
-            ui('sliderRange').value = 'auto';
+            if (rangeKey!=null) ui('sliderRange').value = 'auto';
             manualRange = null;
             rangeKey = key;
         }
@@ -233,6 +237,26 @@ export function fieldPanel(ui,run,volumeOptions) {
     };
     return {
         request, visibility,
+        get restoring() { return Boolean(volumeLink); },
+        simulation(link) {
+            if (panel.hidden) return;
+            link.controls(ui,['fieldPol','fieldLive']);
+            if (!ui('plot').hidden) link.control(ui('sliderRange'));
+            if (volumeMode()) {
+                if (link.reading) volumeLink = link;
+                else volume?.simulation(link);
+                return;
+            }
+            link.controls(ui,['fieldKind','fieldSamples','fieldEdges']);
+            if (link.reading && ui('fieldKind').value === 'Phase') ui('fieldColors').value = 'twilight';
+            link.control(ui('fieldColors'),ui('plot').hidden ? 'fieldColors' : 'colormap');
+            const family = ui('family').value;
+            if (!['planar','plate'].includes(family)) link.control(ui('fieldPeriods'));
+            if (['zonePlate','laminar','blazed','mlGrating'].includes(family))
+                link.controls(ui,['fieldBackend','fieldOrders']);
+            if (family === 'zonePlate') link.control(ui('fieldRadius'));
+            plot.simulation(link);
+        },
         unitsChanged() {
             if (!cfg || panel.hidden) return;
             if (!point && range) showRange();
@@ -241,6 +265,7 @@ export function fieldPanel(ui,run,volumeOptions) {
         },
         clear() {
             plot.clear();
+            volumeLink = null;
             scanning = false;
             nextFixed = cfg = axis = point = grid = pending = null;
             if (active) cancel();
@@ -267,8 +292,9 @@ export function fieldPanel(ui,run,volumeOptions) {
             // Remember the local zone plate, grating and crystal views separately.
             const periods = ui('fieldPeriods');
             if (periodKind) counts[periodKind] = periods.value;
+            const initial = periodKind === undefined;
             periodKind = cfg.crystal ? 'crystal' : cfg.zone ? 'zone' : cfg.order!=null ? 'grating' : null;
-            periods.value = counts[periodKind] ?? periods.defaultValue;
+            if (!initial) periods.value = counts[periodKind] ?? periods.defaultValue;
             ui('periodsTitle').textContent = cfg.crystal ? 'Lattice spacings' : 'Periods';
             ui('ordersLabel').hidden = cfg.order==null;
             ui('fieldBackendLabel').hidden = cfg.order==null;

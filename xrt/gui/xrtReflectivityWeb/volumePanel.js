@@ -327,10 +327,43 @@ export async function mountVolume(ui,options) {
         $('expand').focus({preventScroll:true});
         options.apply(values,selection);
     };
+    function simulation(link) {
+        // Set the dimensions before bounding the position of the beam.
+        for(const key of ['sizeX','sizeY','entryX','entry','sigma','sigmaT','azimuth','surfaceAzimuth']) {
+            const control=controls[key];
+            if(!control)continue;
+            if(link.reading && (key==='entryX' || key==='entry')) {
+                const limit=controls[key==='entryX'?'sizeX':'sizeY'].value/2;
+                for(const el of [control.number,control.range]) {el.min=-limit;el.max=limit;}
+            }
+            const value=link.number(key,control.value);
+            if(link.reading) {
+                if(value<+control.number.min || value>+control.number.max)
+                    throw Error('Invalid volume parameter “'+key+'”.');
+                control.update(value);
+            }
+        }
+        link.controls($,['component','projection','planes','normals','dots','amplify','trueScale']);
+        const palette=state.y?'volumeColors':'colormap';
+        if(link.reading && $('component').value.endsWith('-phase'))$('palette').value='twilight';
+        link.control($('palette'),palette);
+        link.control($('log'),'volumeLog');
+        if(beam3d) {
+            link.controls($,['showRays','showScreen','rayGain','rayDistance','rayColor','fullSpot','spotLog']);
+            if(!link.reading && !$('slices').hidden)link.controls($,['sliceDepth','sliceAcross']);
+        }
+        const orbit=link.list('orbit',3,link.reading?undefined:viewer.camera);
+        if(link.reading) {
+            if(orbit && (Math.abs(orbit[0])>Math.PI || Math.abs(orbit[1])>Math.PI/2 ||
+                orbit[2]<.6 || orbit[2]>4))throw Error('Invalid crystal camera.');
+            viewer.restoreView(orbit);
+        }
+    }
     return {
+        simulation,
         unitsChanged() {if(lastPoint)showLocation(lastPoint);},
         pause() {host.hidden=true;dragging=false;viewer.pause(true);},
-        set(cfg,x,angle,range,{x:axis,y,bounds}) {
+        async set(cfg,x,angle,range,{x:axis,y,bounds},link) {
             if(cfg.geometry!==state?.cfg.geometry) {
                 const beam=cfg.geometry.endsWith('transmitted')?'0':'h';
                 $('component').value=beam+$('component').value.slice(1);
@@ -339,13 +372,18 @@ export async function mountVolume(ui,options) {
             const last=y ? axis.length : Number(ui('probe').max)+1;
             const changed=cfg!==state?.cfg;
             state={cfg,x,angle,range,first,axis:axis.subarray(first,last),y,bounds};
+            if(link)simulation(link);
             if(changed && !dragging && !edit) {
                 $('shapeNote').hidden=true;
                 syncShape();
             }
             host.hidden=false;
             viewer.pause(false);
-            viewer.refresh();
+            await viewer.refresh();
+            if(link && beam3d && !$('slices').hidden && state.cfg===cfg) {
+                link.controls($,['sliceDepth','sliceAcross']);
+                $('sliceDepth').oninput();
+            }
         }
     };
 }

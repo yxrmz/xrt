@@ -32,13 +32,27 @@
         <option value="cpu">CPU FP64</option>
       </select>
     </div>
-    <button id="download" disabled>
+    <button type="button" id="share" title="Copy a link to this simulation" disabled>
+      <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <path d="M8 12l4-4M11 5l1.5-1.5a3 3 0 1 1 4.2 4.2L14 10.4a3 3 0 0 1-4.2 0M9 15l-1.5 1.5a3 3 0 1 1-4.2-4.2L6 9.6a3 3 0 0 1 4.2 0"/>
+      </svg>
+      <span>Share</span>
+    </button>
+    <button id="download" title="Export CSV" aria-label="Export CSV" disabled>
       <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2V13M5 8L10 13 15 8M3 13V17H17V13" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
-      Export CSV
+      <span>Export CSV</span>
     </button>
   </div>
 </header>
+<dialog id="shareDialog" aria-labelledby="shareTitle">
+  <h2 id="shareTitle">Share simulation</h2>
+  <label>Copy this link to recalculate the simulation in another browser.
+    <input id="shareUrl" type="text" readonly>
+  </label>
+  <button type="button" id="closeShare">Close</button>
+</dialog>
 <main>
+  <div id="shareNotice" role="status" hidden></div>
   <aside id="analytics" aria-label="Optional analytics" hidden>
     <span>Allow Google Analytics cookies to count visits and referrals?
       Calculations stay in your browser.
