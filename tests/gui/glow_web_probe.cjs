@@ -1559,13 +1559,37 @@ async function run(browser) {
         uuid:'undulator02',kwargs:{yaw:.04}}));
     const afterYaw=await centers();
     assert.ok(afterYaw[4]>beforeYaw[4]+7 && afterYaw[6]===beforeYaw[6]);
+    // Capture Share without touching the system clipboard.
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
+        writeText:async text=>{window.copied=text;}
+    },configurable:true}) && true);
+    const copyLink=async()=>{
+        await page.click('#share');
+        return page.evaluate(()=>window.copied);
+    };
+    await page.selectOption('#colorAxis','xp');
+    await page.selectOption('#projection','orthographic');
+    const combinedLink=await copyLink();
+    assert.ok(combinedLink.startsWith(url+'#canted_undulators.xml?'));
+    const settings=new URLSearchParams(combinedLink.split('?')[1]);
+    assert.equal(settings.get('detector'),'screen02');
+    assert.equal(settings.get('axis'),'xp');
+    assert.equal(settings.get('oe.undulator02.yaw'),'0.04');
     await page.selectOption('#sourcePath','2');
     await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen02' &&
         window.webGlow.results()?.maps?.length===2);
     assert.equal(await page.inputValue('#phaseDeg'),'45');
+    assert.equal(new URLSearchParams((await copyLink()).split('?')[1]).get('source'),'undulator02');
     await page.selectOption('#sourcePath','3');
     await page.waitForFunction(()=>window.webGlow.results()?.screen?.name==='screen01');
     assert.equal(await page.inputValue('#Kx'),'0');
+    await page.selectOption('#projection','perspective');
+    await page.goto(combinedLink);
+    await page.waitForFunction(()=>window.webGlow.results()?.maps.length===7);
+    assert.deepEqual(await centers(),afterYaw);
+    assert.equal(await page.inputValue('#projection'),'orthographic');
+    assert.equal(await page.inputValue('#colorAxis'),'xp');
+    assert.equal(await page.inputValue('#detector'),'4');
     await loadURL(base+'new.xml');
     assert.equal(await page.inputValue('#scene'),'new.xml');
     assert.equal(await page.inputValue('#distance'),'3.25');
@@ -1578,6 +1602,19 @@ async function run(browser) {
     await page.waitForFunction(()=>!document.querySelector('#libraries').hasAttribute('aria-busy'));
     assert.ok(requests.includes(base+'b/beam.xml'));
     assert.equal(await compatibilityOf('b/beam.xml'),'trace');
+    const externalLink=await copyLink();
+    assert.ok(externalLink.startsWith(url+'#b/beam.xml?'));
+    assert.equal(new URLSearchParams(externalLink.split('?')[1]).get('catalog'),base+'catalog.json');
+    await page.goto(url+'#bioxas_main?jj=20&axis=xp&scale=7,2,5&azimuth=20&labels=0');
+    await page.waitForFunction(()=>window.webGlow.beamline().scene==='BioXAS_Main.xml' && window.webGlow.results());
+    assert.equal(await page.inputValue('#jjWidth'),'20');
+    assert.equal(await page.inputValue('#scaleXValue'),'7');
+    assert.equal(await page.isChecked('#names'),false);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('xrtGlow.library')),base+'catalog.json');
+    assert.match(await copyLink(),/jj=20/);
+    await page.goto(externalLink);
+    await page.waitForFunction(()=>window.webGlow.beamline().scene==='b/beam.xml' && window.webGlow.results());
+    assert.equal(await page.isChecked('#names'),true);
     await page.selectOption('#scene','bad.xml');
     await page.waitForSelector('#library:popover-open');
     assert.equal(await compatibilityOf('bad.xml'),'error');
@@ -1597,8 +1634,12 @@ async function run(browser) {
     await page.goto(url+'?xml='+encodeURIComponent(base+'new.xml'));
     await page.waitForFunction(()=>document.querySelector('#distance')?.value==='3.25');
     assert.equal(await page.inputValue('#scene'),'new.xml');
-    await page.goto(url+'?catalog='+encodeURIComponent(base+'catalog.json')+'#b/beam.xml');
+    await page.goto(url+'?catalog='+encodeURIComponent(base+'catalog.json')+'&template=b/beam');
     await page.waitForFunction(()=>document.querySelector('#scene').value==='b/beam.xml');
+    await page.goto(page.url()+'#beam');
+    await page.waitForSelector('#library:popover-open');
+    assert.match(await page.textContent('#libraryMessage'),/Several templates/);
+    assert.equal(await page.inputValue('#scene'),'b/beam.xml');
     await page.goto(url);
     await page.waitForFunction(()=>document.querySelector('#scene').value==='glow_toroid.xml');
     assert.deepEqual(await choices(),builtins);
@@ -1612,6 +1653,20 @@ async function run(browser) {
         return [beamline().paused,result.rays,document.querySelector('#pitch').value];
     });
     assert.deepEqual(remote,[true,32768,'3.2']);
+    await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{value:undefined});});
+    await page.click('#share');
+    await page.waitForSelector('#shareDialog[open]');
+    const fallback=await page.inputValue('#shareUrl');
+    assert.match(fallback,/^http:\/\/localhost\/xrt\/glow\/#glow_toroid.xml\?.*oe.mirror.pitch=0.0032/);
+    await page.click('#shareDialog button');
+    await page.goto(url+'#glow_toroid?oe.mirror.pitch=bad');
+    await page.waitForSelector('#library:popover-open');
+    assert.match(await page.textContent('#libraryMessage'),/Invalid value/);
+    await page.goto(fallback+'&scene.mirror.axes=1&axis=xp&range=-0.01,0.01&smooth=fixed&blur=2.5');
+    await page.waitForFunction(()=>document.querySelector('#pitch').value==='3.2' && window.webGlow.results());
+    assert.equal(await page.inputValue('#colorMin'),'-0.01');
+    assert.equal(await page.inputValue('#blur'),'2.5');
+    assert.equal(await page.isChecked('[data-element="mirror"] [data-layer="axes"]'),true);
     // Exercise a documentation page's same-origin iframe without changing
     // the manuals. The frame has its own independent GPU state.
     const framed=await page.evaluate(async()=>{

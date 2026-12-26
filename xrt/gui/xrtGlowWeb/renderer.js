@@ -3,6 +3,10 @@ import {assembly,camera,geometry,home,orbit} from './scene.js';
 import {stride} from './optics.js';
 import {navigation} from './navigation.js';
 
+function defaultScale([x,y,z]) {
+    return [Math.round(x/y),1,Math.round(z/y)];
+}
+
 // Only the display transform sees these multipliers. Keep typed values exact
 // even when their logarithms fall between adjacent slider ticks.
 function scaleControls(redraw) {
@@ -62,10 +66,10 @@ function scaleControls(redraw) {
     };
     document.querySelector('#equalScale').onclick=()=>setProportions(Array(3).fill(Math.max(...values)));
     reset.onclick=()=>setProportions(defaults);
-    function initialize(name,[x,y,z]) {
-        if(name===sceneName) return;
+    function initialize(name,scale,fresh) {
+        if(!fresh && name===sceneName) return;
         sceneName=name;
-        defaults=[Math.round(x/y),1,Math.round(z/y)];
+        defaults=defaultScale(scale);
         reset.onclick();
     }
     return {factors,initialize,setProportions,get values(){return values.slice();}};
@@ -397,6 +401,65 @@ export async function renderer(device,sim,presets,reveal) {
     }
     drawRays.onchange=caustic.onchange=projection.onchange=redraw;
     let overview,rebuildLens;
+    let restoreView,fresh;
+    function resetView(link) {
+        nav.close();
+        needsFit=true;
+        fresh=link.linked;
+        pendingCenter='';
+        link.field('projection',()=>projection.value,v=>{projection.value=v;},
+            v=>['perspective','orthographic'].includes(v),'perspective');
+        const names=document.querySelector('#names');
+        for(const [key,control,on] of [['rays',drawRays,true],['caustic',caustic,false],['labels',names,true]])
+            link.field(key,()=>control.checked,v=>{control.checked=v;},undefined,on);
+        controls.classList.toggle('noLabels',!names.checked);
+        // Validate before starting the survey. Named targets and the initial
+        // camera frame are only available once the measured scene is built.
+        const scale=link.value('scale',[],v=>v.length===3 && v.every(x=>x>=1 && x<=1e7));
+        const az=link.value('azimuth',0,v=>Math.abs(v)<=180);
+        const el=link.value('elevation',0,v=>Math.abs(v)<=90);
+        const zoom=link.value('zoom',1,v=>v>=.3 && v<=16);
+        const pan=link.value('pan',[],v=>v.length===2 && v.every(x=>Math.abs(x)<=1e5));
+        const target=link.value('center',''),reference=link.value('reference','')||target;
+        const frame=link.value('frame','',v=>['global','local','beamLocal','beamGlobal'].includes(v));
+        const rad=Math.PI/180;
+        let initial;
+        restoreView=()=>{
+            initial={az:view.az,el:view.el};
+            if(scale) scales.setProportions(scale);
+            if(az!=null) view.az=az*rad;
+            if(el!=null) view.el=el*rad;
+            if(zoom) view.zoom=zoom;
+            if(pan) [view.dx,view.dy]=pan;
+            if(target && Object.hasOwn(scene.targets,target)) view.target=target;
+            const ref=reference && Object.hasOwn(scene.targets,reference) && scene.targets[reference];
+            if(ref && (frame==='local'?ref.axes:frame?.startsWith('beam') && ref.beam)) {
+                view.reference=reference;
+                view.mode=frame;
+            }
+        };
+        link.writers.push(out=>{
+            // Share can be clicked while the first survey is still running.
+            if(!initial) {
+                for(const key of ['scale','azimuth','elevation','zoom','pan','center','reference','frame'])
+                    if(link.params.has(key)) out.set(key,link.params.get(key));
+                if(pendingCenter) out.set('center',pendingCenter);
+                return;
+            }
+            const camera=overview?.view??(inspecting?otherView:view);
+            const factors=overview?.values??scales.values;
+            if(String(factors)!==String(defaultScale(scene.scale))) out.set('scale',factors);
+            if(camera.az!==initial.az) out.set('azimuth',+(camera.az/rad).toFixed(8));
+            if(camera.el!==initial.el) out.set('elevation',+(camera.el/rad).toFixed(8));
+            if(camera.zoom!==1) out.set('zoom',camera.zoom);
+            if(camera.dx||camera.dy) out.set('pan',[camera.dx,camera.dy]);
+            if(camera.target) out.set('center',camera.target);
+            if(camera.reference) {
+                out.set('frame',camera.mode);
+                if(camera.reference!==camera.target) out.set('reference',camera.reference);
+            }
+        });
+    }
     function detailLabel() {
         hardware.textContent=detail?'Full beamline':scene.channel?'View DCM':scene.lenses?'Lens section':'View assembly';
     }
@@ -446,7 +509,7 @@ export async function renderer(device,sim,presets,reveal) {
             scales.setProportions(overview.values);
             overview=null;
         }
-        scales.initialize(p.pathName??p.name,scene.scale);
+        scales.initialize(p.pathName??p.name,scene.scale,needsFit && fresh);
         hardware.hidden=!p.parts && !scene.channel && !scene.lenses;
         if(needsFit) {
             if(inspecting) inspect.click();
@@ -455,6 +518,7 @@ export async function renderer(device,sim,presets,reveal) {
             view=home(scene,scales.factors,inspecting);
             otherView=home(scene,scales.factors,!inspecting);
             needsFit=false;
+            restoreView();
             if(pendingCenter) centerElement(pendingCenter);
             pendingCenter='';
         }
@@ -502,5 +566,5 @@ export async function renderer(device,sim,presets,reveal) {
             device.queue.submit([cmd.finish()]);
         }
     }
-    return {update,draw,redraw,shadows,centerElement,resetView() { nav.close();needsFit=true;pendingCenter=''; }};
+    return {update,draw,redraw,shadows,centerElement,resetView};
 }

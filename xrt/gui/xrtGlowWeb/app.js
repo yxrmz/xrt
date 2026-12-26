@@ -1,4 +1,5 @@
 import {library} from './library.js';
+import {Settings} from './links.js';
 import {inspector} from './elements.js';
 import {commandInterface,summary,validate} from './commands.js';
 import {connect} from './bridge.js';
@@ -162,7 +163,7 @@ function jjControls(root,p,update) {
 }
 
 
-function parameters(p,update,sync) {
+function parameters(p,update,sync,link) {
     const root=$('controls');
     root.replaceChildren();
     function group(name,fields,params=p,suffix='') {
@@ -172,6 +173,9 @@ function parameters(p,update,sync) {
         title.textContent=name;
         section.append(title);
         for(const [key,label,min,max,step,unit] of fields) {
+            // Optical edits already travel via the element tree in xrt units.
+            if(['strength','Kx','phaseDeg','xPrimeMax','zPrimeMax','size','divergence'].includes(key))
+                link.field(key+suffix,()=>params[key],v=>{params[key]=v;},v=>v>=min && v<=max);
             const show=slider(section,key+suffix,label,params[key],min,max,step,unit,val=>{params[key]=val;update();});
             sync.push(()=>show(params[key]));
         }
@@ -194,6 +198,8 @@ function parameters(p,update,sync) {
     }
     $('materialOption').hidden=!materials.size;
     $('figureOption').hidden=!p.figures?.length;
+    if(materials.size) link.field('materials',()=>p.materials!==false,v=>{p.materials=v;});
+    if(p.figures?.length) link.field('figures',()=>p.applyFigures!==false,v=>{p.applyFigures=v;});
     $('figureMode').checked=p.applyFigures!==false;
     $('figureMode').onchange=()=>{p.applyFigures=$('figureMode').checked;update();};
     mode.checked=materials.size>0 && p.materials!==false;
@@ -225,11 +231,14 @@ function parameters(p,update,sync) {
             if(!profile) return;
             const unit=i<2?'µm':'mrad',axis=['X','Z','X′','Z′'][i];
             const label=axis+(profile==='flat'?' full width':' RMS');
+            link.field('width'+i+suffix,()=>params.widths[i]*1000,v=>{params.widths[i]=v/1000;},
+                v=>v>=0 && v<=(i<2?5000:5));
             slider(section,'width'+i+suffix,label,params.widths[i]*1000,0,i<2?5000:5,i<2?1:.001,unit,
                 val=>{params.widths[i]=val/1000;update();});
         });
-        slider(section,'angleX'+suffix,'X′ offset',0,-10,10,.01,'mrad',val=>{params.angleX=val;update();});
-        energyControls(section,params,update,suffix);
+        link.field('angleX'+suffix,()=>params.angleX||0,v=>{params.angleX=v;},v=>Math.abs(v)<=10);
+        slider(section,'angleX'+suffix,'X′ offset',params.angleX||0,-10,10,.01,'mrad',val=>{params.angleX=val;update();});
+        energyControls(section,params,update,link,suffix);
     }
     function magnetic(params,name,suffix) {
         const m=params.magnet;
@@ -260,7 +269,7 @@ function parameters(p,update,sync) {
             ['size','RMS width',10,350,1,'µm'],
             ['divergence','RMS divergence',.02,.7,.01,'mrad']
         ]);
-        energyControls(root.lastElementChild,p,update);
+        energyControls(root.lastElementChild,p,update,link);
     }
     if(p.steps) {
         if(p.hasJJ) sync.push(jjControls(root,p,update));
@@ -375,22 +384,28 @@ async function start() {
         notify();
         request();
     }
-    let original;
-    function reset(project,opening,path=0) {
+    let original,link;
+    function reset(project,params,path=0) {
         cancel();
+        link=new Settings(params);
         const picker=$('sourcePath'),paths=project.sourcePaths||[];
+        link.field('source',()=>path?paths[path-1].xml[0].id:'',value=>{
+            if(!value) return;
+            path=paths.findIndex(({xml})=>[xml[0].id,xml[0].name].includes(value))+1;
+            if(!path) throw Error('Unknown beam path “'+value+'”.');
+        },undefined,'');
         $('pathPicker').hidden=!paths.length;
         picker.replaceChildren(new Option(project.layout?'Full layout':'All sources','0'),...paths.map(({xml},i)=>
             new Option(xml[0].name+' → '+xml.at(-1).name,String(i+1))));
         picker.value=String(path);
-        picker.onchange=()=>reset(project,opening,Number(picker.value));
+        picker.onchange=()=>reset(project,undefined,Number(picker.value));
         const scene=path?paths[path-1]:project;
         $('error').hidden=true;
         automatic=true;
         staged=false;
         latest=null;
         tree?.scan.stop();
-        original=()=>reset(project,opening,path);
+        original=()=>reset(project,undefined,path);
         config={...scene};
         if(path) config.pathName=scene.name+'#'+scene.xml[0].id;
         if(scene.steps) config.steps=structuredClone(scene.steps);
@@ -403,6 +418,10 @@ async function start() {
         const outputs=detectors(config.steps||[]),detector=$('detector');
         detector.parentElement.hidden=outputs.length<2;
         detector.replaceChildren(...outputs.map(k=>new Option(config.steps[k].name,String(k))));
+        if(outputs.length) link.field('detector',()=>config.steps[config.detector??outputs.at(-1)].name,value=>{
+            config.detector=outputs.find(k=>config.steps[k].name===value);
+            if(config.detector==null) throw Error('Unknown detector “'+value+'”.');
+        });
         function selectDetector() {
             const steps=config.steps||[];
             colors.reference(referenceName(steps[referenceIndex(steps,config.detector)]));
@@ -416,23 +435,26 @@ async function start() {
             change();
         };
         if(config.widths) config.widths=config.widths.slice();
-        if(config.hasJJ && Number.isInteger(opening) && opening>=1 && opening<=400)
-            config.jj=[opening,opening];
         plots.forEach(plot=>plot.classList.remove('expanded'));
         $('plots').scrollLeft=0;
         paused=false;
-        display.resetView();
+        display.resetView(link);
         const sync=[];
+        let restoring=true;
         tree=inspector(config,rows,dispatch,scanning=>{
+            if(restoring) return;
             sync.forEach(show=>show());
             change(scanning);
         },key=>{
+            if(restoring) return;
             notify();
             if(!currentLine) return;
             if(key==='mesh') display.update(config,currentMaps,currentLine);
             if(key==='surface') display.shadows();
             display.redraw();
         },display.centerElement);
+        link.elements(tree,config);
+        restoring=false;
         if(config.layout) {
             revision++;
             const nodes=config.layout;
@@ -446,7 +468,10 @@ async function start() {
             notify();
             return;
         }
-        parameters(config,()=>{tree.sync();change();},sync);
+        parameters(config,()=>{tree.sync();change();},sync,link);
+        colors.configure(link);
+        link.field('smooth',()=>mode,setSmoothing,v=>buttons.some(b=>b.dataset.mode===v),'adaptive');
+        link.field('blur',()=>sigma,v=>{showBlur(v);sigma=v;},v=>v>=.1 && v<=4,1.5);
         $('restart').disabled=false;
         change();
     }
@@ -500,14 +525,17 @@ async function start() {
     $('toggle').onclick=()=>dispatch({command:sim.done||paused?'resume':'pause'});
 
     document.addEventListener('visibilitychange',request);
-    slider($('fixed'),'blur','Kernel σ',sigma,0.1,4,0.1,'bins',val=>{
+    const showBlur=slider($('fixed'),'blur','Kernel σ',sigma,0.1,4,0.1,'bins',val=>{
         sigma=val; dirty=true; request();
     });
     const buttons=[...$('mode').children];
-    for (const button of buttons) button.onclick=()=>{
-        mode=button.dataset.mode;
-        for(const b of buttons) b.setAttribute('aria-pressed',String(b===button));
+    function setSmoothing(value) {
+        mode=value;
+        for(const b of buttons) b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
         $('fixed').hidden=mode!=='fixed';
+    }
+    for (const button of buttons) button.onclick=()=>{
+        setSmoothing(button.dataset.mode);
         dirty=true;
         request();
     };
@@ -620,7 +648,7 @@ async function start() {
         if(waiting || applied!==revision || dirty || recolor || sim.remaining) request();
         else if(!paused && !sim.done) setTimeout(request,85);
     }
-    await library(models,reset,preference);
+    await library(models,reset,preference,()=>link.snapshot());
     if(tree) {
         window.webGlow=commandInterface(beamline,()=>latest,execute);
         notify=connect(window.webGlow);

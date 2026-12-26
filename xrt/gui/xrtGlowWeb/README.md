@@ -179,6 +179,38 @@ The browser parses Qook XML as data. It recognizes numeric literals, lists,
 tuples, elementary arithmetic, pi, angles with units and auto placement.
 It never executes Python imports or scripts.
 
+### Sharing a beamline
+
+Choose **Share** beside **Library** to copy a link to the current template
+and its changed settings. If the browser blocks clipboard access, copy the
+selected URL from the dialog. The same link works in a documentation iframe.
+
+For a hand-written link, append a fragment to the viewer URL. The `.xml`
+extension is optional. You can also use `?template=BioXAS_Main` or
+`?name=BioXAS_Main`. WebGlow looks for an exact path first, then accepts
+a unique case-insensitive name. Include the folder for duplicate filenames.
+
+| URL suffix | What opens |
+| --- | --- |
+| `#lens1` | The first lens example with its default XZ′ color axis |
+| `#BioXAS_Main?jj=20&axis=xp` | A square 20 µm JJ opening, colored by source X′ |
+| `#canted_undulators?source=undulator02` | The second undulator's beam path |
+| `#canted_undulators?detector=screen02&oe.undulator02.yaw=0.04` | All sources, with screen02 selected and a 40 mrad yaw on undulator02 |
+| `#glow_toroid?oe.mirror.pitch=0.0032&scene.mirror.axes=1&scale=100,1,60` | A 3.2 mrad mirror pitch, local axes and custom X, Y, Z scales |
+
+Named links use the configured catalog even if the reader last opened a
+different library. Share includes the library URL for external templates.
+Use a public URL without access tokens and pin a revision if the XML must
+stay fixed. Following a link leaves the reader's saved library unchanged.
+
+Share stores settings after `#`, including source and detector choices,
+editable element values, visibility, color range, smoothing and the beamline
+camera. Element keys use `oe.<XML id>.<property>` with the command interface's
+units (mm, radians and eV). Scene keys use `scene.<XML id>.<property>`.
+Use Share to see the exact keys for a particular template. WebGlow reloads
+the XML and starts a fresh calculation. Accumulated histograms, running
+scans, detail views and personal theme preferences stay out of the link.
+
 ## Element controls and scans
 
 Use the **Center on** crosshair beside any name under **Beamline → Elements**

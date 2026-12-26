@@ -21,7 +21,17 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v2M3 19h16l3-8H6z"/></svg>
             Library
         </button>
+        <button id="share" disabled title="Copy a link to this beamline and its settings" aria-label="Share beamline">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
+            <span aria-live="polite">Share</span>
+        </button>
     </div>
+    <dialog id="shareDialog" aria-labelledby="shareTitle">
+        <form method="dialog">
+            <div class="title"><h2 id="shareTitle">Share beamline</h2><button>Close</button></div>
+            <label>Copy this link<input id="shareUrl" type="text" readonly></label>
+        </form>
+    </dialog>
     <section id="library" popover aria-label="Template library">
         <div class="title"><h2>Template library</h2><button id="examples">Use default</button></div>
         <p id="libraryName"></p>

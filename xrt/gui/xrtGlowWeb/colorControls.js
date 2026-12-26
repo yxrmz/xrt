@@ -142,12 +142,21 @@ export function colorControls(recolor,redraw) {
         if(axis.value==='energy' && $('spectrum')) $('spectrum').open=true;
         recolor();
     };
+    function palette(value) {
+        intensity=value;
+        for(const b of buttons)b.setAttribute('aria-pressed',String((b.dataset.palette==='intensity')===value));
+    }
     for(const b of buttons) b.onclick=()=>{
-        intensity=b.dataset.palette==='intensity';
-        for(const other of buttons)other.setAttribute('aria-pressed',String(other===b));
+        palette(b.dataset.palette==='intensity');
         legend();
         redraw();
     };
+    function configure(link) {
+        link.field('axis',()=>axis.value,v=>{axis.value=v;},
+            v=>Array.from(axis.options).some(option=>option.value===v && !option.disabled));
+        link.field('range',()=>selection||[],v=>{selection=v;},v=>v.length===2 && v[0]<v[1]);
+        link.field('intensity',()=>intensity,palette,undefined,false);
+    }
     new ResizeObserver(draw).observe(canvas);
     function reset(name) {
         axis.value=defaultAxis(name);
@@ -182,11 +191,15 @@ export function colorControls(recolor,redraw) {
         }
         draw();
     }
-    return {reset,clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
+    return {reset,configure,clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
         get selection(){return selection;},get intensity(){return intensity;}};
 }
 
-export function energyControls(parent,p,change,suffix='') {
+export function energyControls(parent,p,change,link,suffix='') {
+    link.field('distE'+suffix,()=>p.distE,v=>{p.distE=v;},v=>['lines','normal','flat'].includes(v));
+    link.field('energies'+suffix,()=>p.energies,v=>{p.energies=v;});
+    link.field('weights'+suffix,()=>p.energyWeights||[],v=>{p.energyWeights=v.length?v:null;});
+    spectrum(p);
     const panel=document.createElement('details');
     panel.id='spectrum'+suffix;
     panel.className='spectrum';
