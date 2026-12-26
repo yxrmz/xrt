@@ -99,13 +99,13 @@ export class Settings {
             config.jj=[size,size];
             tree.sync();
         }
-        for(const {uuid,properties,scene} of defaults) {
-            for(const [type,fields] of [['oe',properties],['scene',scene]]) {
+        for(const {uuid,properties,scene,mounts} of defaults) {
+            for(const [type,fields] of [[mounts?'stage':'oe',properties],['scene',scene]]) {
                 const changes=[];
                 for(const [path,field] of Object.entries(fields)) {
                     const key=type+'.'+uuid+'.'+path;
                     if(!this.params.has(key)) continue;
-                    const initial=type==='oe'?field.value:field;
+                    const initial=type==='scene'?field:field.value;
                     changes.push([path,parse(key,this.params.get(key),initial)]);
                 }
                 // Validate dependent fields together (e.g. two blades or a grid period).
@@ -116,10 +116,11 @@ export class Settings {
             const square=slit && config.jj && !config.jjOffset?.some(Boolean) &&
                 config.jj[0]===config.jj[1] && Number.isInteger(config.jj[0]) && config.jj[0]>=1 && config.jj[0]<=400;
             if(square) out.set('jj',config.jj[0]);
-            tree.describe().forEach(({uuid,properties,scene},i)=>{
+            tree.describe().forEach(({uuid,properties,scene,mounts},i)=>{
                 for(const [key,{value,writable}] of Object.entries(properties)) {
                     if(square && uuid===slit.uuid && key.startsWith('blades.')) continue;
-                    if(writable && value!==defaults[i].properties[key].value) out.set('oe.'+uuid+'.'+key,value);
+                    if(writable && value!==defaults[i].properties[key].value)
+                        out.set((mounts?'stage.':'oe.')+uuid+'.'+key,value);
                 }
                 for(const [key,value] of Object.entries(scene)) {
                     if(value!==defaults[i].scene[key]) out.set('scene.'+uuid+'.'+key,value);

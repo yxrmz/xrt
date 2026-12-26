@@ -75,10 +75,58 @@ function scaleControls(redraw) {
     return {factors,initialize,setProportions,get values(){return values.slice();}};
 }
 
+// Linear travel is in mm. The rotation pointer has a fixed screen length
+// at the pivot, and its arc follows the projected plane of the carriage.
+function motionGuide(ctx,cam,{center,axes,motion},scale,light,color,showAxes) {
+    const {axis,pivot,range:[lo,hi],current,label}=motion;
+    const start=center.map((v,i)=>v+(pivot?scale[i]*axes.reduce((a,b,j)=>a+b[i]*pivot[j],0):0));
+    const origin=cam.project(start);
+    if(!origin) return;
+    const radius=58/Math.max(.0001,...axes.map(a=>{
+        const p=cam.project(start.map((v,i)=>v+a[i]));
+        return p?Math.hypot(p[0]-origin[0],p[1]-origin[1]):0;
+    }));
+    function project(value) {
+        if(!pivot) return cam.project(start.map((v,i)=>v+scale[i]*axes[axis][i]*value));
+        const a=axes[(axis+1)%3],b=axes[(axis+2)%3];
+        return cam.project(start.map((v,i)=>v+radius*(Math.cos(value)*a[i]+Math.sin(value)*b[i])));
+    }
+    const marker=project(current);
+    if(!marker) return;
+    const border=light?'#fffe':'#0a101bee';
+    ctx.save();
+    ctx.lineCap='round';
+    ctx.beginPath();
+    const n=pivot?48:1;
+    for(let j=0;j<=n;j++) {
+        const p=project(lo+(hi-lo)*j/n);
+        if(p) ctx.lineTo(p[0],p[1]);
+    }
+    if(pivot) {
+        ctx.moveTo(origin[0],origin[1]);
+        ctx.lineTo(marker[0],marker[1]);
+    }
+    ctx.lineWidth=5;ctx.strokeStyle=border;ctx.stroke();
+    ctx.lineWidth=2.5;ctx.strokeStyle=color;ctx.stroke();
+    const [x,y]=marker;
+    ctx.beginPath();
+    ctx.arc(x,y,4,0,2*Math.PI);
+    ctx.fillStyle=color;ctx.fill();
+    ctx.strokeStyle=border;ctx.stroke();
+    // Leave room for the triad when the throw is shorter than an axis.
+    const right=x<105 || (x>=origin[0] && x+105<ctx.canvas.clientWidth);
+    const offset=showAxes?Math.max(9,60-(right?1:-1)*(x-origin[0])):9;
+    const tx=x+(right?offset:-offset);
+    ctx.textAlign=right?'left':'right';
+    ctx.lineWidth=4;ctx.strokeText(label,tx,y-8);
+    ctx.fillText(label,tx,y-8);
+    ctx.restore();
+}
+
 // Project each physical basis through the same anisotropic transform as the
 // optic. Normalize in screen pixels so a metre-long mirror still has a legible triad.
 function localAxes(canvas,scene,cam,light,inspecting) {
-    const enabled=inspecting?[]:scene.options.flatMap((o,k)=>o.axes?[k]:[]);
+    const enabled=inspecting?[]:scene.options.flatMap((o,k)=>o.axes||o.motion?[k]:[]);
     canvas.hidden=!enabled.length;
     if(canvas.hidden) return;
     const ctx=canvas.getContext('2d'),dpr=canvas.width/canvas.clientWidth;
@@ -89,9 +137,13 @@ function localAxes(canvas,scene,cam,light,inspecting) {
     ctx.textBaseline='middle';
     const palette=light?['#bc2c38','#00713a','#1557b8']:['#ff7977','#65e695','#72baff'];
     for(const k of enabled) {
-        const center=scene.labels[k],pos=cam.project(center);
+        const item=scene.items[k];
+        if(scene.options[k].motion)
+            motionGuide(ctx,cam,item,scene.scale,light,palette[item.motion.axis],scene.options[k].axes);
+        if(!scene.options[k].axes) continue;
+        const center=scene.labels[k]??item.center,pos=cam.project(center);
         if(!pos) continue;
-        scene.nodes[k].axes.forEach((axis,i)=>{
+        item.axes.forEach((axis,i)=>{
             const step=axis.map((v,j)=>v*scene.scale[j]);
             const end=cam.project(center.map((v,j)=>v+step[j]/Math.hypot(...step)));
             if(!end) return;
@@ -305,15 +357,15 @@ export async function renderer(device,sim,presets,reveal) {
         const placed=[];
         if(!inspecting) scene.labelOrder.forEach(i=>{
             const label=labels[i];
-            label.hidden=scene.nodes[i].kind==='skip' || scene.options[i]?.label===false;
+            label.hidden=scene.items[i].kind==='skip' || scene.options[i]?.label===false;
             if(label.hidden) return;
-            const point=(scene.anchors??scene.labels)[i];
+            const point=(scene.anchors??scene.labels)[i]??scene.items[i].center;
             const pos=cam.project(point);
             label.style.visibility=pos?'':'hidden';
             if(!pos) return;
             const [x,y]=pos;
             label.style.left=x+'px';
-            const lift=cam.verticalExtent(point,scene.extents[i],y);
+            const lift=scene.extents[i]?cam.verticalExtent(point,scene.extents[i],y):5;
             const below=scene.multiple ? y-lift<80 || (scene.nodes[i].kind!=='screen' && y+lift+82<canvas.clientHeight) :
                 scene.channel ? i===scene.channel.index || (!detail && (i===1 || i===scene.labels.length-1)) :
                 scene.straight || scene.spatial ? i%2===1 && i<scene.labels.length-1 :
@@ -363,7 +415,7 @@ export async function renderer(device,sim,presets,reveal) {
     canvas.onpointerup=e=>{
         if(!drag || drag.pan || drag.moved>3 || inspecting || !scene) return;
         const name=nav.hit(e.clientX,e.clientY);
-        if(name) reveal?.(scene.nodes.findIndex(n=>n.name===name));
+        if(name) reveal?.(scene.items.findIndex(n=>n.name===name));
     };
     canvas.onlostpointercapture=()=>{drag=null;};
     canvas.onpointermove=e=>{
@@ -495,11 +547,12 @@ export async function renderer(device,sim,presets,reveal) {
         to.textContent=multiple?line.nodes[line.screen].name:'Screen';
         scene.options=p.viewOptions||[];
         scene.nodes=line.nodes;
+        scene.items??=line.nodes;
         scene.maps=maps;
         scene.parts.forEach((part,i)=>{
             part.count=(scene.parts[i+1]?.start??scene.solidCount)-part.start;
         });
-        while(labels.length<line.count) {
+        while(labels.length<scene.items.length) {
             const label=document.createElement('span');
             label.className='label';
             document.getElementById('labels').append(label);
@@ -527,7 +580,8 @@ export async function renderer(device,sim,presets,reveal) {
         // Use the rest of the retained pilot downstream of the second one.
         const crystals=nodes.flatMap((n,i)=>n.crystal?[i]:[]);
         if(crystals.length>2 && p.materials!==false) scene.extraRaysFrom=crystals[1];
-        scene.labelOrder=nodes.map((_,i)=>i);
+        scene.labelOrder=scene.items.map((_,i)=>i);
+        if(p.kinematics) scene.labelOrder.sort((a,b)=>Number(b>=count)-Number(a>=count));
         // Give the sample and reflectors first choice of space on long lines.
         if(line.xmlSteps) {
             const priority=i=>i===screen?0:nodes[i].kind==='mirror'||nodes[i].lens?1:2;
@@ -537,10 +591,11 @@ export async function renderer(device,sim,presets,reveal) {
         const length=(nodes[screen].center[1]-start[1])/1000;
         sectionScale=p.layout?'':'X ±'+span(0)+' mm   ·   Z ±'+span(1)+' mm   ·   Screen '+(+length.toPrecision(4))+' m';
         labels.forEach((label,k)=>{
-            label.hidden=!nodes[k] || nodes[k].kind==='skip';
+            const item=scene.items[k];
+            label.hidden=!item || item.kind==='skip';
             if(!label.hidden) {
-                label.dataset.name=nodes[k].name;
-                label.textContent=nodes[k].name.replaceAll('_',' ');
+                label.dataset.name=item.name;
+                label.textContent=item.name.replaceAll('_',' ');
             }
         });
         if(!vertices || scene.data.byteLength>vertices.size) {

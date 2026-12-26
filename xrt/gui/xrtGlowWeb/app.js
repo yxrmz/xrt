@@ -206,7 +206,7 @@ function parameters(p,update,sync,link) {
     $('preview').hidden=!p.parts && !p.magnet && !p.steps && !p.figureErrors;
     function describe() {
         const optics=mode.checked?[...materials].join(' · '):'Geometric propagation';
-        if(p.parts) $('preview').textContent=p.stages+' fixed stages · '+optics;
+        if(p.parts) $('preview').textContent=p.kinematics.filter(s=>s.axis).length+' actuators · '+optics;
         else if(multiple) $('preview').textContent=sources.length+' independent sources · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
             (grating?(mode.checked?' · Mirror reflectivity for all orders':' · Equal order weights'):'')+
@@ -505,8 +505,10 @@ async function start() {
         request();
     }
     function beamline() {
+        const items=tree.describe();
         return {scene:config.name,revision,layoutOnly:!!config.layout,paused,
-            auto_update:automatic,staged,scanning:tree.scan.running,elements:tree.describe()};
+            auto_update:automatic,staged,scanning:tree.scan.running,
+            elements:items.filter(e=>!e.mounts),stages:items.filter(e=>e.mounts)};
     }
     async function execute(message) {
         if(!$('error').hidden) throw Error($('error').textContent);

@@ -1267,11 +1267,26 @@ async function run(browser) {
     await page.waitForSelector('#sectionLabels .label');
     const names=await page.evaluate(async()=>{
         const {assembly,camera,centerView,home}=await import('./scene.js');
+        const {kinematics,angles}=await import('./kinematics.js');
+        const {rows}=await (await import('./qook.js')).opticsData();
+        // Desktop xrt f0c054db. Set the named positions on the XML
+        // BeamLine, then read the optic's center and pitch, roll, yaw.
+        const moves={
+            '06_kb_platform.xml':[{Base_upstream:14,HFM_downstream:.15},'HFM',
+                [.07491337519,2199.79678016,3.652499797,.01153794952,Math.PI/2,-.004499998875]],
+            '07_round_tripod.xml':[{Upstream__X:2.5,Downstream:-1},'Round_flat_mirror',
+                [.7169096114,1000.84328391,.44065749794,-.08340504129,.07946507685,-.00663611258]],
+            'dcm_stages.xml':[{Bragg_disk:10000,X2_longitudinal:12,X2_cradle:5,Base_height:3.2},'X2',
+                [-.00009183013,10041.75777828,16.724126932,-.11178317762,-3.14158905291,-.00000072633]],
+            'tripod_mirror.xml':[{Xstage1:-15,Xstage2:10,Upstream_right:-2},'Toroid33',
+                [26.89265371386,9998.48191973,1083.51547776,.00499584839,-.00979997354,-.04168997467]]
+        };
         const {stride}=await import('./optics.js');
         const {compileLine,maxMaps}=await import('./propagation.js');
         const {models,materials}=await (await fetch('./assemblies.json')).json();
         const ids=Object.fromEntries(Object.keys(materials).map((name,i)=>[name,i+1]));
         for(const model of models) {
+            const rig=kinematics(model,rows);
             const line=compileLine(model);
             const scene=assembly(model,ids,line,new Float32Array(8*maxMaps).fill(1));
             const {data,solidCount,hardwareCount}=scene;
@@ -1291,6 +1306,16 @@ async function run(browser) {
                     data[i+13]<1 || data[i+13]>Object.keys(ids).length)
                     throw Error('Invalid surface normal or material '+model.name);
             }
+            const [positions,optic,expected]=moves[model.name];
+            for(const s of rig.stages) if(s.name in positions) s.position=positions[s.name];
+            rig.update();
+            const target=model.targets[optic],node=compileLine(model).nodes.find(n=>n.name===optic);
+            const values=[...node.center.map((v,i)=>v+line.source[i]),...angles(target)];
+            if(!values.every((v,i)=>Math.abs(v-expected[i])<1e-7))
+                throw Error('Mounted pose mismatch '+optic+' '+values);
+            const moved=assembly(model,ids,compileLine(model),new Float32Array(8*maxMaps).fill(1));
+            if(!moved.data.every(Number.isFinite)||moved.parts.some(p=>p.index<0))
+                throw Error('Invalid moved hardware '+model.name);
         }
         return models.map(m=>[m.name,m.steps.length]);
     });
@@ -1349,6 +1374,49 @@ async function run(browser) {
         await page.mouse.move(400,360);
         await frame();
         assert.ok((await scenePixels()).equals(original),name+' did not reset');
+        if(name==='07_round_tripod.xml') {
+            const stage=page.locator('[data-stage="Downstream"]');
+            assert.equal(await page.locator('#stages [data-stage]').count(),5);
+            assert.equal(await page.locator('#stages [data-layer=motion]').count(),3);
+            await stage.locator('summary').click();
+            await stage.locator('[data-layer=motion]').check();
+            await stage.locator('[data-layer=axes]').check();
+            await stage.locator('[data-layer=label]').check();
+            await stage.locator('[data-layer=surface]').uncheck();
+            await frame();
+            assert.ok(!(await scenePixels()).equals(original));
+            assert.equal(await page.textContent('#total'),total);
+            const move=position=>page.evaluate(position=>webGlow.command({command:'modify',
+                object_type:'stage',uuid:'Downstream',kwargs:{position}}),position);
+            await assert.rejects(move(6),/between/);
+            const state=()=>page.evaluate(()=>webGlow.beamline());
+            const before=await state();
+            await stage.locator('[data-path=position]').fill('-1');
+            await stage.locator('[data-path=position]').press('Enter');
+            await page.waitForFunction(rev=>webGlow.results()?.revision>rev,before.revision);
+            const after=await state();
+            assert.equal(after.stages.find(s=>s.name==='Downstream').properties.position.value,-1);
+            assert.equal(after.elements[1].mount,'Round_tripod');
+            assert.equal(after.elements[1].properties.pitch.writable,false);
+            assert.notEqual(after.elements[1].properties.pitch.value,before.elements[1].properties.pitch.value);
+            await move(.5);
+            assert.deepEqual((await state()).elements,before.elements);
+        } else if(name==='tripod_mirror.xml') {
+            // Both carriages move by -70 mm. This brings the second
+            // toroid onto the source axis and moves the first out of it.
+            const hits=()=>page.evaluate(()=>webGlow.results().maps
+                .filter(m=>m.name.startsWith('Toroid')).map(m=>m.hits));
+            const [left,right]=await hits();
+            assert.ok(left>0 && !right);
+            await page.goto(url+'#tripod_mirror?stage.Xstage1.position=-30&stage.Xstage2.position=-30');
+            await page.waitForFunction(()=>webGlow.results() && webGlow.beamline().stages
+                .find(s=>s.name==='Xstage2')?.properties.position.value===-30);
+            const [first,second]=await hits();
+            assert.ok(!first && second>0);
+            await page.evaluate(()=>{location.hash='';});
+            await page.waitForFunction(()=>window.webGlow?.beamline().scene==='glow_toroid.xml' && webGlow.results());
+            assert.ok(!await page.isVisible('#kinematics'));
+        }
     }
     await page.selectOption('#colorAxis','energy');
     await page.selectOption('#scene','BioXAS_Main.xml');

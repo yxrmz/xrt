@@ -3,6 +3,7 @@ import {validSeed} from './figures.js';
 import {compileLine,maxGridIndex} from './propagation.js';
 import {scanPanel} from './scan.js';
 import {editCommand,elementCommands} from './commands.js';
+import {kinematics,angles} from './kinematics.js';
 
 const $=id=>document.getElementById(id);
 const fmt=v=>String(+v.toPrecision(10));
@@ -12,11 +13,21 @@ const blades=['left','right','bottom','top'];
 // The inspector addresses xrt properties by their EPICS property_path. Keep
 // positions in mm, and convert angles to mrad only at the UI boundary.
 function properties(p,element,rows) {
-    const {index:k,node,xml}=element,step=p.steps?.[k];
+    const {index:k,node,xml,stage,mount}=element,step=p.steps?.[k];
     const editable=!!step && !p.parts, simple=!p.steps && !p.layout;
     const fields=[];
     function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span,integer=false) {
         fields.push({path,label,unit,get,set,limits,span,integer});
+    }
+    if(stage||mount) {
+        if(stage?.axis) add('position','Position',stage.unit,()=>stage.position,
+            v=>{stage.position=v;},()=>[stage.min,stage.max]);
+        const target=()=>p.targets[node.name];
+        xyz.forEach((axis,j)=>add('center.'+axis,'Center '+axis.toUpperCase(),'mm',()=>target().center[j]));
+        if(stage || target().sequence) ['pitch','roll','yaw'].forEach((key,j)=>{
+            add(key,key[0].toUpperCase()+key.slice(1),'mrad',()=>angles(target())[j]*1000);
+        });
+        return fields;
     }
     const origin=p.xml?.[0].center||p.steps?.[0].center||[0,0,0];
     xyz.forEach((axis,j)=>{
@@ -202,10 +213,12 @@ function sceneControls(root,p,element,line,dispatch) {
     const layer=(title,key)=>check(title,key,options[key],value=>{
         for(const k of indices) p.viewOptions[k][key]=value;
     });
+    if(element.stage?.axis) layer('Motion','motion');
     layer('Surface','surface');
     if(options.footprint) layer('Footprint','footprint');
     layer('Label','label');
     layer('Local axes','axes');
+    if(element.stage) return;
     for(const from of indices) line.nodes.forEach((to,k)=>{
         if(to.kind==='skip' || !to.inputs?.includes(from)) return;
         check('Rays → '+to.name,'rays.'+k,true,show=>{
@@ -241,14 +254,51 @@ function sceneControls(root,p,element,line,dispatch) {
     }
 }
 
+function stageSlider(root,stage,field,apply,refresh,readout) {
+    const {axis,unit,min,max}=stage;
+    const slider=create('input',root);
+    const name=axis.length===1?axis.toUpperCase():axis;
+    Object.assign(slider,{type:'range',min,max,step:'any'});
+    slider.setAttribute('aria-label',stage.name+' '+name+' position in '+unit);
+    const limits=create('div',root);
+    limits.className='travel';
+    for(const value of [min,max]) create('span',limits,+value.toPrecision(6)+' '+unit);
+    slider.oninput=()=>apply(field,+slider.value);
+    refresh.push(()=>{
+        const v=stage.position;
+        slider.value=v;
+        slider.style.setProperty('--pct',100*(v-min)/(max-min)+'%');
+        readout.textContent=name+' · '+(+v.toPrecision(6))+' '+unit;
+        slider.setAttribute('aria-valuetext',readout.textContent);
+    });
+}
+
+// The desktop navigator nests each stage under its first support. Keep
+// the child list independent of the inspector, so the tree starts expanded.
+function stageBranch(row,name) {
+    const button=create('button',row);
+    button.type='button';
+    button.className='branch';
+    button.setAttribute('aria-label','Child stages of '+name);
+    button.setAttribute('aria-expanded','true');
+    const children=create('div',row);
+    children.className='children';
+    button.onclick=()=>{
+        children.hidden=!children.hidden;
+        button.setAttribute('aria-expanded',String(!children.hidden));
+    };
+    return children;
+}
+
 // A DCM or CRL has two stored optical faces per XML element. A missing
 // slit in the compact toroid model occupies an unused GPU slot.
 export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
+    const rig=p.kinematics?kinematics(p,rows):null;
     const line=p.layout?{nodes:p.layout}:compileLine(p);
     const project=$('project'),tree=$('elements');
     tree.replaceChildren();
     project.hidden=false;
-    project.open=true;
+    project.open=!rig;
     $('layoutHint').textContent=p.layout && p.sourcePaths?'Choose a beam path above to trace rays to the first screen. '+
         'Full layout only. '+p.reason+'.':p.layout?'Schematic layout only. Propagation unavailable for '+p.reason+'.':'';
     const elements=[],byStep=[];
@@ -265,17 +315,35 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
         }
         const xml=p.xml?.[elements.length];
         const id=xml?.id||node.name;
-        const element={id,index,node,xml,live:node,indices:[index],scene:new Map()};
+        const element={id,index,node,xml,live:node,indices:[index],scene:new Map(),mount:p.targets?.[node.name]?.mount};
         byStep[index]=element;
         elements.push(element);
     }
     project.querySelector('summary').textContent='Elements · '+elements.length;
+    const panel=$('kinematics'),stages=$('stages'),branches=new Map(),mounts=new Map();
+    stages.replaceChildren();
+    panel.hidden=!rig;
+    if(rig) {
+        panel.open=true;
+        panel.querySelector('summary').textContent='Stages · '+rig.stages.length;
+        for(const stage of rig.stages) {
+            const index=p.viewOptions.length;
+            const kind=!stage.axis?'MountingFrame':stage.pivot?'RotationStage':'LinearStage';
+            const node={name:stage.name,kind};
+            const element={id:stage.name,node,index,indices:[index],stage,scene:new Map()};
+            mounts.set(stage.name,element);
+            elements.push(element);
+            byStep[index]=element;
+            p.viewOptions.push({surface:true,label:false,axes:false,motion:false});
+        }
+    }
     const refresh=[];
     const scan=scanPanel();
     for(const element of elements) {
-        const {node,xml}=element;
+        const {node,xml,stage}=element;
         const apply=(field,v,scanning=false)=>dispatch(editCommand(element,field,v),scanning);
-        const row=create('div',tree);
+        const parent=stage && branches.get(stage.mounts[0]);
+        const row=create('div',parent||(stage?stages:tree));
         row.className='elementRow';
         const name=xml?.name||node.name;
         const center=create('button',row);
@@ -288,11 +356,26 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             '<path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="1"/></svg>';
         center.onclick=()=>centerElement(node.name);
         const details=element.details=create('details',row);
-        details.dataset.element=element.id;
+        details.dataset[stage?'stage':'element']=element.id;
         const summary=create('summary',details);
         if(node.lens) summary.className='lensRow';
-        create('span',summary,name);
-        create('small',summary,xml?.type||node.kind);
+        create('span',summary,stage?name.replaceAll('_',' '):name);
+        const readout=create('small',summary,xml?.type||(stage?'Frame':node.kind));
+        if(stage) {
+            summary.title=name+' · '+node.kind;
+            if(rig.stages.some(s=>s.mounts[0]===name)) branches.set(name,stageBranch(row,name));
+        }
+        const supports=stage?.mounts||(element.mount?[element.mount]:[]);
+        if(supports.length) {
+            const links=create('div',details,'Mounted on ');
+            links.className='mountLinks';
+            for(const id of supports) {
+                const button=create('button',links,id.replaceAll('_',' '));
+                button.type='button';
+                button.title=id===stage?.reference?'Y reference support':'Show stage '+id;
+                button.onclick=()=>reveal(mounts.get(id).index);
+            }
+        }
         sceneControls(details,p,element,line,dispatch);
         const fields=element.fields=properties(p,element,rows);
         for(const field of fields) {
@@ -331,26 +414,38 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             }
             refresh.push(()=>{
                 if(field.set) [control.min,control.max]=field.limits();
-                if(document.activeElement!==control) control.value=fmt(field.get());
+                if(document.activeElement===control) return;
+                const v=field.get();
+                if(!field.set && (stage||element.mount)) {
+                    control.value=String(+v.toFixed(6));
+                    control.title=field.path+' · '+v+' '+field.unit;
+                } else control.value=fmt(v);
             });
             create('small',row,field.unit);
+            if(stage && field.path==='position') stageSlider(details,stage,field,apply,refresh,readout);
         }
         const adjustable=fields.filter(f=>f.set && !f.integer && !f.text);
-        if(adjustable.length) scan.attach(details,adjustable,apply);
+        if(adjustable.length && !stage) scan.attach(details,adjustable,apply);
     }
     function sync(line) {
-        if(line) for(const e of elements) e.live=line.nodes[e.index];
+        if(line) for(const e of elements) if(!e.stage) e.live=line.nodes[e.index];
         refresh.forEach(update=>update());
     }
     sync();
     function reveal(k) {
-        const details=byStep[k]?.details;
+        const element=byStep[k],details=element?.details;
         if(!details) return;
-        project.open=details.open=true;
+        if(element.stage) {
+            panel.open=true;
+            for(let parent=details.closest('.children');parent;parent=parent.parentElement.closest('.children'))
+                if(parent.hidden) parent.previousElementSibling.click();
+        } else project.open=true;
+        details.open=true;
         details.querySelector('summary').focus({preventScroll:true});
         details.scrollIntoView({block:'nearest'});
     }
-    return {sync,scan,reveal,...elementCommands(elements,scanning=>{
+    return {sync,scan,reveal,...elementCommands(elements,(scanning,element)=>{
+        if(element.stage) rig.update();
         sync();
         edit(scanning);
     },redraw)};
