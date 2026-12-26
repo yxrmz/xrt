@@ -46,7 +46,7 @@ export async function beamSolver(device,shared,{nx,ny,nz}) {
     const volume=buffer(bytes,STORAGE|COPY_SRC);
     const scratch=8*(laue ? plane : nx*tile*(nz+1));
     const u=buffer(scratch,STORAGE),v=buffer(scratch,STORAGE);
-    const params=buffer(96,UNIFORM|COPY_DST), beam=buffer(64,UNIFORM|COPY_DST);
+    const params=buffer(96,UNIFORM|COPY_DST), beam=buffer(80,UNIFORM|COPY_DST);
     const phases=buffer((nz+1)*32,STORAGE|COPY_DST);
     const selected=buffer(16,UNIFORM|COPY_DST), peakCopy=buffer(4,MAP_READ|COPY_DST);
     const {image,peak,roots}=shared;
@@ -89,7 +89,8 @@ export async function beamSolver(device,shared,{nx,ny,nz}) {
         device.queue.writeBuffer(params,0,m.params);
         device.queue.writeBuffer(phases,0,phaseTable(m));
         device.queue.writeBuffer(beam,0,new Float32Array([
-            m.ex,m.ey,m.skew,m.chirp,...phase,m.crossGradient,m.sigma,m.sigmaT,dr,a0,ah,+spectralR
+            m.ex,m.ey,m.skew,m.chirp,...phase,m.crossGradient,m.sigma,m.sigmaT,dr,a0,ah,+spectralR,
+            ...m.grid3d.inputPhase,0
         ]));
         const cmd=device.createCommandEncoder();
         cmd.clearBuffer(peak);

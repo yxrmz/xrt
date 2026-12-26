@@ -10,6 +10,7 @@ struct Beam3 {
     xx:f32, yy:f32, xz:f32, yz:f32,
     zz:f32, crossGradient:f32, sigma:f32, sigmaT:f32,
     dr:f32, a0:f32, ah:f32, spectralR:f32,
+    inputPhase:vec4f,
 }
 @group(0) @binding(6) var<uniform> b3:Beam3;
 @group(0) @binding(7) var<storage,read_write> volume:array<vec2f>;
@@ -72,10 +73,12 @@ fn reorder(n:u32,tid:u32,stride:u32) {
 // and the chirped, two-beam SGE evolution along the surface trace.
 @compute @workgroup_size(128)
 fn launchBeam(@builtin(global_invocation_id) id:vec3u) {
-    let s=coord(id.x,NX,p.dx)/b3.sigma;
-    let r=coord(id.y,NY,b3.dr)/b3.sigmaT;
+    let s=coord(id.x,NX,p.dx);
+    let r=coord(id.y,NY,b3.dr);
     let i=id.y*NX+id.x;
-    let a=vec2f(exp(-0.25*(s*s+r*r)),0);
+    let norm=vec2f(s,r)/vec2f(b3.sigma,b3.sigmaT);
+    let phase=dot(b3.inputPhase.xyz,vec3f(s*s,s*r,r*r));
+    let a=exp(-0.25*dot(norm,norm))*cis(phase);
     modes[i]=a;
     factors[i]=vec2f(0);
     volume[i]=select(vec2f(0),a,p.forward>0);

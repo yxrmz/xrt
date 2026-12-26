@@ -182,13 +182,25 @@ function prepareBeam(m,k,h,substeps,detuning) {
     const spread=laue || spectralR ? t*Math.max(Math.abs(a0),Math.abs(ah))/sigmaT : 0;
     const dr=12*Math.hypot(sigmaT,spread)/ny;
     const steps=substeps*STEPS/nz;
-    m.grid3d={nx,ny,nz,dx,dr,a0,ah,phase,spectralR,detuning};
+    // A spherical input, expanded on the entrance tangent. Project offsets
+    // onto the plane normal to the central ray before forming k rho²/(2p).
+    const scale=laue && m.sourceDistance>0 ? k/(2e6*m.sourceDistance) : 0;
+    const bs=m.ex*m.beam[0]+m.ey*m.beam[1],br=m.ex*m.beam[1]-m.ey*m.beam[0];
+    const inputPhase=[scale*(1-bs*bs),-2*scale*bs*br,scale*(1-br*br)];
+    m.grid3d={nx,ny,nz,dx,dr,a0,ah,phase,spectralR,detuning,inputPhase};
     m.params[11]=t/nz;
     m.params[15]=dx;
     m.params[17]=steps;
     m.params[18]=3;
-    // A tilted or rotated bend may generate a transverse phase ramp even
-    // though the incoming Gaussian has a flat wavefront.
-    const maxQ=4/sigmaT+Math.abs(m.crossGradient)*t;
-    m.undersampled=Math.PI**2*m.params[12]/dx**2<8 || dr*maxQ>Math.PI*.85;
+    // Check both the input curvature and phase ramps from the bend.
+    // Dh contains the transverse lattice phase even in coplanar Laue,
+    // where crossGradient vanishes. Test both beams out to 3.5 sigma.
+    const rr=phase[0]*m.ey**2+phase[1]*m.ex**2;
+    const sr=(phase[1]-phase[0])*m.ex*m.ey;
+    const slopeR=Math.max(Math.abs(2*inputPhase[2]),Math.abs(2*inputPhase[2]-rr));
+    const slopeS=Math.max(Math.abs(inputPhase[1]),Math.abs(inputPhase[1]-sr));
+    const maxQ=4/sigmaT+Math.abs(m.crossGradient)*t+3.5*(slopeR*sigmaT+slopeS*m.sigma);
+    const alongQ=4/m.sigma+3.5*(Math.abs(m.chirp-2*inputPhase[0])*m.sigma+
+        Math.abs(inputPhase[1])*sigmaT);
+    m.undersampled=dx*alongQ>Math.PI*.85 || dr*maxQ>Math.PI*.85;
 }

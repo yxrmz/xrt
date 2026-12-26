@@ -1,6 +1,6 @@
 // The scan owns the crystal and the incidence. The viewer owns the beam
 // skew, surface azimuth, footprint, entry point, camera and output component.
-import {beam3d,beamSkew,createViewer,slider,surfaceAzimuth,transverseWidth} from './viewer.js';
+import {beam3d,beamSkew,createViewer,slider,sourceDistance,surfaceAzimuth,transverseWidth} from './viewer.js';
 import {readAsset} from './materials.js';
 import {names,colors} from './palette.js';
 import {fieldPoint} from './field.js';
@@ -144,7 +144,10 @@ export async function mountVolume(ui,options) {
     }
     controls.azimuth=beamSkew($('beam'),change);
     add('beam','sigma','Beam σ (µm)',0,15,.1,3);
-    if(beam3d)controls.sigmaT=transverseWidth($('beam'),change);
+    if(beam3d) {
+        controls.sigmaT=transverseWidth($('beam'),change);
+        controls.sourceDistance=sourceDistance($('beam'),change);
+    }
     add('beam','entryX','Entry X (µm)',-250,250,.5,0);
     add('beam','entry','Entry Y (µm)',-500,500,.5,0);
     add('size','sizeX','Width X (µm)',10,100000,1,beam3d ? 80 : 500,true);
@@ -227,6 +230,8 @@ export async function mountVolume(ui,options) {
         const {cfg,x,angle}=edit ? edit() : {...state,cfg:adjusted(state.cfg,shapeValues())};
         const point=volumePoint(catalog,cfg,x,angle);
         controls.azimuth.setLimits(point.laue,point.alpha,point.theta);
+        if(controls.sourceDistance)controls.sourceDistance.number.closest('.control').hidden=
+            !point.laue || !controls.sigmaT.value || !controls.sigma.value;
         const values=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
         return {...point,...values,
             pi:ui('fieldPol').value==='p',forward:$('component').value.startsWith('0')};
@@ -329,7 +334,8 @@ export async function mountVolume(ui,options) {
     };
     function simulation(link) {
         // Set the dimensions before bounding the position of the beam.
-        for(const key of ['sizeX','sizeY','entryX','entry','sigma','sigmaT','azimuth','surfaceAzimuth']) {
+        for(const key of ['sizeX','sizeY','entryX','entry','sigma','sigmaT','sourceDistance',
+                'azimuth','surfaceAzimuth']) {
             const control=controls[key];
             if(!control)continue;
             if(link.reading && (key==='entryX' || key==='entry')) {

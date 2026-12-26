@@ -26,6 +26,7 @@ async function test(browser) {
         !document.querySelector('#notice').hidden);
     assert.equal(await page.locator('#notice').innerText(),'');
     assert.equal(await page.locator('#sigmaT').count(),0);
+    assert.equal(await page.locator('#sourceDistance').count(),0);
     assert.ok(!await page.locator('#showRays').isVisible());
     assert.equal(await page.locator('#palette').inputValue(),'turbo');
     for(const [id,value] of Object.entries({sizeX:'500',sizeY:'1000',thickness:'100',
@@ -393,6 +394,12 @@ async function test(browser) {
     await page.waitForFunction(()=>document.getElementById('sigmaS').textContent.includes('µm'));
     assert.ok(await page.locator('#spot').isVisible());
     assert.ok(Math.abs(parseFloat(await page.locator('#sigmaS').innerText())-2.11)<.02);
+    const distance=page.locator('#sourceDistance');
+    assert.equal(await distance.inputValue(),'0');
+    await distance.fill('10');
+    await page.waitForFunction(()=>parseFloat(document.getElementById('sigmaS').textContent)>5);
+    await distance.fill('0');
+    await page.waitForFunction(()=>Math.abs(parseFloat(document.getElementById('sigmaS').textContent)-2.11)<.02);
     const peak=await page.locator('#spotPeak').innerText();
     await page.locator('#rayGain').fill('500');
     await page.locator('#fullSpot').check();
