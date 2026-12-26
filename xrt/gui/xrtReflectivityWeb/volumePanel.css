@@ -33,6 +33,12 @@ aside.panel { padding:10px 12px; border:0; background:#f3f7fa; border-radius:7px
     #beam {grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
     #beam .control input[type=number] {width:61px}
 }
+@container (min-width:701px) and (max-width:1079px) {
+    #beam:has(.control:not([hidden]) #sourceDistance) { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
+@container (min-width:1080px) {
+    #beam:has(.control:not([hidden]) #sourceDistance) { grid-template-columns:repeat(6,minmax(0,1fr)) }
+}
 @container (min-width:701px) and (max-width:879px) {
     #beam,#shape { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:8px }
 }

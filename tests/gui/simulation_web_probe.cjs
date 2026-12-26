@@ -145,7 +145,13 @@ async function test(browser) {
         await screen();
         assert.equal(await v('sliceDepth').inputValue(),'40');
         assert.equal(await v('sliceAcross').inputValue(),'-5');
-        assert.match(await roundTrip(screen),/beam=3d#bent-crystal/);
+        assert.equal(await v('sourceDistance').inputValue(),'0');
+        await v('sourceDistance').fill('12.35');
+        await v('sourceDistance').press('Tab');
+        const link = await roundTrip(screen);
+        assert.match(link,/beam=3d#bent-crystal/);
+        assert.match(link,/&sourceDistance=12\.35&/);
+        assert.equal(await v('sourceDistance').inputValue(),'12.35');
         await load(root+'#laminar-grating?points=17&fieldPeriods=3&fieldOrders=7&fieldSamples=128');
         await field();
         assert.equal(await read('fieldPeriods'),'3');

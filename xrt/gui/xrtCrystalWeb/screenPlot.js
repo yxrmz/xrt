@@ -148,7 +148,8 @@ export function observationScreen($,device,roots,palettes,redraw) {
             $('sigmaS').textContent=spot.sigmaS.toFixed(2)+' µm';
             $('sigmaM').textContent=spot.sigmaM.toFixed(2)+' µm';
             $('spotPeak').textContent=spot.peak.toPrecision(4);
-            message(spot.warning||'Offsets from centroid · RMS widths over the full field',!!spot.warning);
+            const warning=m.undersampled?'Undersampled exit field · Spot widths unreliable':spot.warning;
+            message(warning||'Offsets from centroid · RMS widths over the full field',!!warning);
             plot(canvas,spot,6*Math.max(m.sigma,m.sigmaT),full,log,palette);
             painted=spot;spot.key=key;
         }

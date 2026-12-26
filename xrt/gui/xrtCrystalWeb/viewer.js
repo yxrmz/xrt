@@ -19,6 +19,12 @@ export function transverseWidth(group,notify) {
     return c;
 }
 
+export function sourceDistance(group,notify) {
+    const c=slider(group,'sourceDistance','Source (m)',0,100,.01,0,notify);
+    c.number.title=c.range.title='Distance to a coherent point source along the incident beam. Zero gives a flat wavefront.';
+    return c;
+}
+
 export function slider(group,key,name,min,max,step,initial,notify,{logarithmic,samples,signedScale,digits}={}) {
     const wrap=document.createElement('div');
     wrap.className='control';

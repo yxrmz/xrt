@@ -296,6 +296,11 @@ lower map to inspect the complex phase. A transverse width of zero restores
 the exit curve. See the [coherent volume model](../xrtCrystalWeb/README.md#coherent-volume-model)
 for the transverse diffraction approximation and bent Bragg limitations.
 
+For a Laue beam with both widths positive, **Source (m)** sets the
+distance to a coherent point source along the incident beam. Zero keeps
+the wavefront flat. **Share** saves this value as `sourceDistance` in
+metres, independently of the observation screen distance `rayDistance`.
+
 **Flat crystal** and **Bent crystal** open in **Diffraction volume** mode.
 Choose **Standing wave** for the lattice-scale
 field and its zoom controls. The two views share the probe and polarization.

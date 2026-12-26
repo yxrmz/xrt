@@ -1,4 +1,5 @@
-import {beam3d,beamSkew,createViewer,defaultPalette,slider as makeSlider,surfaceAzimuth,transverseWidth} from './viewer.js';
+import {beam3d,beamSkew,createViewer,defaultPalette,slider as makeSlider,sourceDistance,
+    surfaceAzimuth,transverseWidth} from './viewer.js';
 import {readAsset} from './materials.js';
 import {reflection} from './crystal.js';
 
@@ -36,7 +37,10 @@ function configure() {
     slider('beam','rock','Rocking (µrad)',-1000,1000,.5,0);
     controls.azimuth=beamSkew($('beam'),refresh);
     slider('beam','sigma','Beam σ (µm)',0,15,.1,beam3d ? 3 : 0);
-    if(beam3d)controls.sigmaT=transverseWidth($('beam'),refresh);
+    if(beam3d) {
+        controls.sigmaT=transverseWidth($('beam'),refresh);
+        controls.sourceDistance=sourceDistance($('beam'),refresh);
+    }
     slider('beam','entryX','Entry X (µm)',-250,250,.5,0);
     slider('beam','entry','Entry Y (µm)',-500,500,.5,0);
     slider('cut','sizeX','Width X (µm)',10,100000,1,beam3d ? 80 : 500,true);
@@ -128,6 +132,8 @@ function limits(){
 }
 function current() {
     limits();
+    if(controls.sourceDistance)controls.sourceDistance.number.closest('.control').hidden=
+        !laue || !controls.sigmaT.value || !controls.sigma.value;
     const data=Object.fromEntries(Object.entries(controls).map(([key,c])=>[key,c.value]));
     return {...data,crystal:$('crystal').value,hkl:$('hkl').value.trim(),
         laue,pi:$('pol').value==='p',forward:$('component').value.startsWith('0')};
