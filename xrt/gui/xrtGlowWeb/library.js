@@ -1,4 +1,5 @@
 import {readQook} from './qook.js';
+import {readLink,template,shareButton} from './links.js';
 
 const $=id=>document.getElementById(id);
 const configURL=new URL('./webglow.json',import.meta.url);
@@ -140,7 +141,7 @@ export async function scanURL(value,signal) {
 
 // Replace the active library only once a project has loaded successfully.
 // A slow repository or bad XML must not replace a more recent selection.
-export async function library(models,activate,preference) {
+export async function library(models,activate,preference,settings) {
     const select=$('scene'),panel=$('library'),address=$('libraryURL'),message=$('libraryMessage');
     function place() {
         const rect=$('libraries').getBoundingClientRect();
@@ -149,14 +150,20 @@ export async function library(models,activate,preference) {
     }
     new ResizeObserver(place).observe(panel);
     window.addEventListener('resize',place);
-    const [hash,options]=location.hash.slice(1).split('?');
     const config=await (await request(configURL)).json();
     const bundled=new URL(config.catalog||'./templates/catalog.json',configURL).href;
-    const params=new URLSearchParams(location.search);
-    const override=params.get('xml')||params.get('catalog');
-    const initial=override||preference('library')||bundled;
     const mounted=models.map(model=>({path:model.name,model}));
-    let active,items,current,controller;
+    let active,items,current,controller,activeURL;
+    shareButton(()=>({
+        name:items[current].path,
+        library:items[current].model || activeURL===bundled?null:activeURL,
+        params:settings()
+    }));
+    function warn(text) {
+        message.textContent=text;
+        message.classList.add('invalid');
+        panel.showPopover();
+    }
     function populate(next) {
         const group=(label,files)=>{
             const node=document.createElement('optgroup');
@@ -173,23 +180,25 @@ export async function library(models,activate,preference) {
         $('libraryName').textContent=next.name+' · '+next.files.length+(next.files.length===1?' XML file':' XML files');
         active=next;
     }
-    async function open(scan,requested,url,opening,remember=false) {
+    async function open(scan,requested,url,params,remember=false) {
         controller?.abort();
         const task=controller=new AbortController();
         const {signal}=task;
         const button=$('libraries');
+        $('share').disabled=true;
         button.setAttribute('aria-busy','true');
         message.textContent=scan?'Scanning…':'Opening XML…';
         message.classList.remove('invalid');
         try {
             const next=scan?await scan(signal):active;
             const list=scan?[...next.files,...mounted]:items;
-            const item=typeof requested==='number'?list[requested]:
-                list.find(f=>f.path===requested)||next.files.find(f=>f.path===config.defaultTemplate)||list[0];
+            const item=typeof requested==='number'?list[requested]:requested?template(list,requested):
+                next.files.find(f=>f.path===config.defaultTemplate)||list[0];
             const scene=item.model||await readQook(await item.read(signal),item.path);
             if(signal.aborted) return;
             if(scan) {
                 populate(next);
+                activeURL=new URL(url,document.baseURI).href;
                 address.value=url===bundled?'':url||'';
                 if(remember) preference('library',url!==bundled?url:'');
             }
@@ -200,37 +209,53 @@ export async function library(models,activate,preference) {
             select.title=option.title;
             message.textContent='';
             panel.hidePopover();
-            activate(scene,opening);
+            try { activate(scene,params); }
+            catch(e) {
+                if(!params) throw e;
+                activate(scene,new URLSearchParams());
+                warn(e.message+' Opened the template with its default settings.');
+            }
         } catch(e) {
             if(signal.aborted) return;
             if(active && !scan) {
                 mark(select.options[requested],'error',e.message);
                 select.selectedIndex=current;
             }
-            message.textContent=e.message==='Failed to fetch'?
-                'Could not reach the server. Check the URL and cross-origin access.':e.message;
-            message.classList.add('invalid');
-            panel.showPopover();
+            warn(e.message==='Failed to fetch'?
+                'Could not reach the server. Check the URL and cross-origin access.':e.message);
         } finally {
-            if(!signal.aborted) button.removeAttribute('aria-busy');
+            if(!signal.aborted) {
+                button.removeAttribute('aria-busy');
+                $('share').disabled=!active;
+            }
         }
     }
-    const load=(url,path,jj,remember=false)=>open(signal=>scanURL(url,signal),path,url,jj,remember);
+    const load=(url,path,params,remember=false)=>open(signal=>scanURL(url,signal),path,url,params,remember);
     select.onchange=()=>open(null,select.selectedIndex);
     $('scanLibrary').onsubmit=e=>{
         e.preventDefault();
-        load(address.value.trim()||bundled,null,null,true);
+        load(address.value.trim()||bundled,null,undefined,true);
     };
-    $('examples').onclick=()=>load(bundled,null,null,true);
+    $('examples').onclick=()=>load(bundled,null,undefined,true);
     address.placeholder=bundled;
-    address.value=initial===bundled?'':initial;
-    await load(initial,hash?decodeURIComponent(hash):config.defaultTemplate,Number(new URLSearchParams(options).get('jj')));
-    if(!active && initial!==bundled) {
+    async function follow() {
+        let link;
+        try { link=readLink(location); }
+        catch(e) { warn(e.message); }
+        if(link) {
+            // A named link must work even if the recipient last used a
+            // different catalog. Only a bare visit inherits the preference.
+            const url=link.library || (link.name?bundled:preference('library')) || bundled;
+            address.value=url===bundled?'':url;
+            await load(url,link.name,link.params);
+        }
+        if(active || controller?.signal.aborted) return;
         const warning=message.textContent;
+        const attempted=address.value;
         await load(bundled);
-        address.value=initial;
-        message.textContent=warning;
-        message.classList.add('invalid');
-        panel.showPopover();
+        address.value=attempted;
+        warn(warning);
     }
+    await follow();
+    window.addEventListener('hashchange',follow);
 }

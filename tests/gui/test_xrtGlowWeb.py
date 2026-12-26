@@ -29,7 +29,7 @@ class TestGlowWeb(unittest.TestCase):
                      'undulator.js', 'source/constants.js', 'source/sources.js',
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
-                     'qook.js', 'library.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
+                     'qook.js', 'library.js', 'links.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
                      'crystals.js', 'reflectivity/crystal.js', 'reflectivity/materials.js',
                      'reflectivity/data/crystals.json', 'reflectivity/data/Chantler-O.json',
