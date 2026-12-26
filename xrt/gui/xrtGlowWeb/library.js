@@ -18,7 +18,7 @@ const statuses=new Map([
     ['trace',['🟢','Ray tracing']],
     ['idealized',['🟡','Figure errors omitted']],
     ['paths',['🟡','Source paths']],
-    ['mounted',['🟢','Fixed stages']],
+    ['mounted',['🟢','Interactive stages']],
     ['layout',['🔵','Layout only']],
     ['unknown',['⚪','Unchecked']],
     ['error',['🔴','Load failed']]

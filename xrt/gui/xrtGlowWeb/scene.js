@@ -61,10 +61,11 @@ function sections(data,maps,line,scale,origin) {
 export function assembly(model,materials,line,maps) {
     const vertices=[],parts=[];
     const mesh=hardware(vertices,materials);
+    const items=[...line.nodes,...model.kinematics];
     for(const part of model.parts) {
         // A mounted aperture owns several blade meshes. They share the
         // visibility switch, but only reflective faces get footprint UVs.
-        const index=line.nodes.findIndex(n=>n.name===part.name);
+        const index=items.findIndex(n=>n.name===part.name);
         parts.push({name:part.name,index,start:vertices.length/stride});
         const node=line.nodes[index];
         mesh.component(part,node?.kind==='mirror'?{index,bounds:node.bounds}:undefined);
@@ -84,7 +85,10 @@ export function assembly(model,materials,line,maps) {
     for(const [name,target] of Object.entries(model.targets)) {
         targets[name]={...target,center:target.center.map((v,i)=>(v-center[i])*unit)};
     }
-    // Preserve the shadow map and close-up frame in hardware coordinates.
+    // Append stages only to the display list. Beam indices and histogram
+    // counts must still refer exclusively to optical elements.
+    for(const [i,s] of model.kinematics.entries())
+        items[line.count+i]={name:s.name,kind:'stage',...targets[s.name]};
     // Add the endpoints only after measuring the hardware itself.
     const hardwareCount=vertices.length/stride;
     const scale=[unit,unit,unit],origin=center.map((v,i)=>v-line.source[i]);
@@ -117,7 +121,7 @@ export function assembly(model,materials,line,maps) {
     });
     const mid=labels[0].map((v,i)=>(v+labels[screen][i])/2);
     return {data:new Float32Array(vertices),solidCount,hardwareCount,mid,origin,labels,extents,
-        scale,size:spans.map(v=>v*unit),parts,targets,azimuth:model.azimuth};
+        scale,size:spans.map(v=>v*unit),parts,targets,items,azimuth:model.azimuth};
 }
 
 // Optical faces, footprint UVs and rays share one display transform.

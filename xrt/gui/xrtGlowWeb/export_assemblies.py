@@ -12,6 +12,7 @@ import numpy as np
 import xrt
 from xrt.backends import raycing
 from xrt.backends.raycing.oes import ToroidMirror
+from xrt.backends.raycing.stages import LinearStage, RotationStage, Stage
 from xrt.gui.commons.render_materials import get_render_material
 from xrt.gui.xrtGlow._utils import is_aperture, is_oe
 from xrt.gui.xrtGlow.ogl.objects import OEMesh3D
@@ -108,6 +109,30 @@ def propagation(line, targets):
     return dict(steps=steps, **source)
 
 
+def stage_settings(line):
+    """Store the mount graph in evaluation order, in desktop controller units."""
+    for key in line.sort_stages():
+        stage = line.stagesDict[key]
+        supports = [s for s in (stage.mount, stage.mount2, stage.mount3) if s]
+        pose = stage.mountOffset if supports else stage.globalPose
+        entry = dict(name=stage.name, mounts=[s.name for s in supports],
+                     pose=pose.matrix[:3].ravel().tolist())
+        if len(supports) > 1:
+            entry['reference'] = (stage.yReference or stage.mount).name
+        if isinstance(stage, Stage):
+            entry.update(axis=stage.axis, position=stage.position,
+                         min=stage.positionMin, max=stage.positionMax,
+                         unit=stage.positionUnit, direction=stage.direction,
+                         offset=stage.positionOffset,
+                         factor=stage._units[stage.positionUnit])
+        if isinstance(stage, RotationStage):
+            entry['pivot'] = list(stage.pivotPoint)
+            if stage.positionUnit == 'eV':
+                entry['crystal'] = next(oe.name for oe, *_ in line.oesDict.values()
+                                        if getattr(oe, 'material', None) is stage.crystal)
+        yield entry
+
+
 def assembly(path, materials):
     line = raycing.BeamLine()
     line.load_from_xml(str(path))
@@ -127,8 +152,10 @@ def assembly(path, materials):
         # to scaled primitives. A crystal's center can be far from its centroid.
         local = np.array(mesh.transMatrix[0].data()).reshape(4, 4, order='F')
         center = np.asarray(oe.center, float)
-        targets[oe.name] = dict(center=center.tolist(), axes=local[:3, :3].T.tolist(),
+        targets[oe.name] = dict(mount=oe.mount.name, center=center.tolist(), axes=local[:3, :3].T.tolist(),
                                 beam=outgoing(line, key, center))
+        if is_oe(oe):
+            targets[oe.name]['sequence'] = oe.rotationSequence
         aperture = is_aperture(oe)
         material = appearance(materials, oe, 'Cu' if aperture else 'Si')
         for face in _aperture_surfaces(oe) if aperture else [0]:
@@ -151,6 +178,7 @@ def assembly(path, materials):
                 pose[:3, :3] *= bounds[1] - bounds[0]
                 part.update(shape='disk' if disk else 'box', model=matrix(pose))
             parts.append(part)
+    plate_indices = {}
     for stage, kind, pose in stage_plates(line, meshes):
         targets[stage.name] = dict(center=list(stage.center))
         part = dict(name=stage.name, material=appearance(materials, stage, 'Steel'),
@@ -159,9 +187,24 @@ def assembly(path, materials):
             part.update(shape='cradle', chord=kind[1])
         else:
             part.update(shape='disk' if kind else 'box')
+        # stage_plates emits the carriage, bed, then the piston or tongues
+        # and shoulders. A cradle rotates with its top, a bearing stays put.
+        i = plate_indices.get(stage, 0)
+        plate_indices[stage] = i + 1
+        if isinstance(stage, LinearStage) and stage.axis == 'z' and kind == 1:
+            part['motion'] = 'piston'
+        elif isinstance(stage, Stage) and (i == 0 or part['shape'] == 'cradle'):
+            part['motion'] = 'carriage'
         parts.append(part)
+    for stage, count in plate_indices.items():
+        if isinstance(stage, LinearStage) and stage.axis != 'z' and count > 2:
+            # One more shoulder than tongue.
+            plates = [p for p in parts if p['name'] == stage.name]
+            for part in plates[2:2 + (count - 3) // 2]:
+                part['motion'] = 'carriage'
     return dict(name=path.name, stages=len(line.stagesDict), parts=parts,
-                targets=targets, azimuth=line.azimuth, **propagation(line, targets))
+                kinematics=list(stage_settings(line)), targets=targets,
+                azimuth=line.azimuth, **propagation(line, targets))
 
 
 if __name__ == '__main__':

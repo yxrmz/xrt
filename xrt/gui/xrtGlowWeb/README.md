@@ -32,6 +32,16 @@ parameters under `object_type: "scene"`. Each element lists the supported
 keys, including outgoing rays by destination index. A display change
 preserves the current measurement.
 
+Mounted beamlines also expose a `stages` array. Each entry lists its
+supports, axis and properties. Set `position` in the controller unit shown
+in `properties.position.unit` (mm, deg or eV). For example, this command
+moves one jack in `07_round_tripod.xml`.
+
+```js
+await webGlow.command({command: 'modify', object_type: 'stage',
+    uuid: 'Downstream', kwargs: {position: 0.75}});
+```
+
 | Request | Response |
 | --- | --- |
 | `GET /api/beamline` | Scene, revision, control state and elements with properties, units, bounds, write access and scene settings |
@@ -147,7 +157,7 @@ The dot beside each template describes the viewer's support for it.
 
 | Dot | Meaning |
 | --- | --- |
-| Green | Ray tracing available. Mounted examples have fixed stages. |
+| Green | Ray tracing available. Mounted examples have interactive stages. |
 | Amber | Figure errors omitted, or individual source paths available. |
 | Blue | Schematic layout only. |
 | Gray | Unchecked. Open the file to determine compatibility. |
@@ -195,6 +205,7 @@ a unique case-insensitive name. Include the folder for duplicate filenames.
 | `#lens1` | The first lens example with its default XZ′ color axis |
 | `#BioXAS_Main?jj=20&axis=xp` | A square 20 µm JJ opening, colored by source X′ |
 | `#canted_undulators?source=undulator02` | The second undulator's beam path |
+| `#07_round_tripod?stage.Downstream.position=0.75&scene.Downstream.motion=1` | The downstream jack at 0.75 mm with its travel indicator |
 | `#canted_undulators?detector=screen02&oe.undulator02.yaw=0.04` | All sources, with screen02 selected and a 40 mrad yaw on undulator02 |
 | `#glow_toroid?oe.mirror.pitch=0.0032&scene.mirror.axes=1&scale=100,1,60` | A 3.2 mrad mirror pitch, local axes and custom X, Y, Z scales |
 
@@ -232,8 +243,8 @@ scene. No EPICS connection or write access to the XML is required.
 * Change a supported position, blade edge, mirror pitch or radius to
   rerun propagation. Blade positions are signed distances in mm. The
   separate JJ preset controls the full opening in µm and recenters it.
-  Calculated positions marked **auto** are readbacks. Mounted stages
-  and schematic layouts have fixed positions.
+  Calculated positions marked **auto** and mounted optical poses are
+  readbacks. Move the supporting stages to change a mounted optic's pose.
 * In **BioXAS_Main.xml**, open **SSRL channel cut DCM** and choose
   **Scan…**. Select **Energy**, set **From** to 7998 and **To** to 8002 eV,
   then choose **Run scan**. Each point uses the same sequence of 262,144
@@ -319,8 +330,8 @@ camera angles. Azimuth and elevation are also editable in degrees.
 
 The viewer applies the coordinate frame before X, Y and Z magnification.
 The center follows the target when optical parameters change. The caustic
-view keeps its own camera and can center on the mirror or screen. Static
-stages support centering. Local and beam frames belong to optical elements.
+view keeps its own camera and can center on the mirror or screen. Stages
+support centering and local frames. Outgoing beam frames belong to optics.
 
 ## Optical elements and mounted beamlines
 
@@ -334,7 +345,24 @@ Choose **Kinematics** for the KB platform, round tripod, DCM stages or
 twin toroids. Each opens on the full beamline with equal scale along all
 axes. **View assembly** frames the mounted hardware. **Full beamline**
 returns to the source-to-screen view. Both share the same running
-accumulation, as does **View caustic**. The stage poses are fixed.
+accumulation, as does **View caustic**.
+
+**Beamline → Stages** shows the mounting hierarchy. Use the plus or minus
+button to fold a branch and click a name to open its inspector. A platform
+with several supports appears under the first one. **Mounted on** links
+lead to all its supports. Click a stage in the viewport to reveal its row,
+or use the crosshair beside its name to center the camera on its base.
+
+* Set **Position** with the slider or number field. The travel limits and
+  units come from the desktop stage. Each move updates the hardware and
+  downstream optical poses and restarts propagation. **Reset** restores the
+  exported settings. **Share** includes changed positions and visibility.
+* **Motion** shows the travel range and current setting. **Surface**,
+  **Label** and **Local axes** control the stage independently of the
+  optics it carries. Display changes preserve the accumulated histograms.
+* On the DCM, **Bragg disk** uses eV and **X2 cradle** uses degrees about
+  its pivot. Adjust the X2 translations separately to set the exit beam.
+  The geometric source energy distribution remains independent.
 
 The source controls show RMS values for Gaussian distributions and full
 widths for uniform ones. The KB source is a point. The round tripod uses
@@ -342,12 +370,15 @@ a uniform rectangular source. Both templates use Pt mirror reflectivity.
 The DCM stages use two Si(111) Bragg reflections and two slits.
 The two branches in `tripod_mirror.xml` share a detector. The default
 source illuminates Toroid77 almost exclusively. To see both branches,
-set **X′ RMS** and **X′ offset** to **4 mrad** each. **Reset** restores the
+set **X′ RMS** and **X′ offset** to **4 mrad** each. To put Toroid33 on
+the source axis instead, leave the source at its defaults and set both
+**Xstage1** and **Xstage2** to **−30 mm**. **Reset** restores the
 XML settings. A plot marked **No hits** has no rays in the current selection.
 
 `assemblies.json` holds source distributions, ordered beam connections,
 aperture limits, material presets, local optical parameters,
-assembly transforms and navigation targets exported from the four XML examples in
+support relationships, controller settings, assembly transforms and
+navigation targets exported from the four XML examples in
 `examples/withRaycing/21_Kinematics` at xrt revision `f0c054db`.
 To refresh it, run `export_assemblies.py` as a script with that desktop
 checkout on `PYTHONPATH` and its GUI dependencies installed. The exporter

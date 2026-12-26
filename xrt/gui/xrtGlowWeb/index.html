@@ -166,10 +166,14 @@
         <label id="materialOption" hidden><input type="checkbox" id="materialMode" checked> Apply material properties</label>
         <label id="figureOption" hidden><input type="checkbox" id="figureMode" checked> Apply figure errors</label>
         <p id="preview" hidden></p>
-        <details id="project" hidden>
+        <details id="project" class="inspector" hidden>
             <summary>Elements</summary>
             <p id="layoutHint"></p>
             <div id="elements"></div>
+        </details>
+        <details id="kinematics" class="inspector" hidden>
+            <summary>Stages</summary>
+            <div id="stages"></div>
         </details>
         <div id="controls"></div>
         <div class="group" id="smoothing">

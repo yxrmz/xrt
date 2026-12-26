@@ -15,7 +15,7 @@ function optical(field,changes) {
 }
 
 export function editCommand(element,field,value) {
-    return {command:'modify',object_type:'oe',uuid:element.id,
+    return {command:'modify',object_type:element.stage?'stage':'oe',uuid:element.id,
         kwargs:{[field.path]:field.text?value:value*native(field)[1]}};
 }
 
@@ -23,6 +23,8 @@ export function elementCommands(elements,edit,redraw) {
     function describe() {
         return elements.map(e=>({
             uuid:e.id,name:e.xml?.name||e.node.name,type:e.xml?.type||e.node.kind,
+            ...(e.stage?{mounts:e.stage.mounts.slice(),axis:e.stage.axis??null}:{}),
+            ...(e.mount?{mount:e.mount}:{}),
             properties:Object.fromEntries(e.fields.map(f=>[f.path,optical(f)])),
             scene:Object.fromEntries([...e.scene].map(([key,f])=>[key,f.value]))
         }));
@@ -30,7 +32,8 @@ export function elementCommands(elements,edit,redraw) {
     function modify({uuid,object_type,kwargs},scanning=false) {
         const element=elements.find(e=>e.id===uuid);
         if(!element) throw Error('Unknown element '+uuid);
-        if(!['oe','scene'].includes(object_type)) throw Error('Expected object_type oe or scene');
+        if(object_type!=='scene' && object_type!==(element.stage?'stage':'oe'))
+            throw Error('Expected object_type '+(element.stage?'stage':'oe')+' or scene');
         const scene=object_type==='scene',changes=Object.entries(kwargs);
         if(!changes.length) throw Error('Empty modification');
         // Validate the entire message before changing any live field.
@@ -63,7 +66,7 @@ export function elementCommands(elements,edit,redraw) {
                     throw Error('Slit blades would cross');
             }
             setters.forEach(set=>set());
-            edit(scanning);
+            edit(scanning,element);
         }
     }
     return {describe,modify};

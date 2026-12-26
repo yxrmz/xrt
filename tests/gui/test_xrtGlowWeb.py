@@ -29,6 +29,7 @@ class TestGlowWeb(unittest.TestCase):
                      'undulator.js', 'source/constants.js', 'source/sources.js',
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
+                     'kinematics.js',
                      'qook.js', 'library.js', 'links.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
                      'crystals.js', 'reflectivity/crystal.js', 'reflectivity/materials.js',
@@ -158,6 +159,18 @@ class TestGlowWeb(unittest.TestCase):
         self.assertEqual(models['tripod_mirror.xml']['steps'][-1]['inputs'], [6, 4])
         self.assertEqual(models['dcm_stages.xml']['steps'][2]['inputs'], [1])
         for model in models.values():
+            self.assertEqual(len(model['kinematics']), model['stages'])
+            parents = set()
+            for stage in model['kinematics']:
+                self.assertTrue(set(stage['mounts']) <= parents)
+                if len(stage['mounts']) > 1:
+                    self.assertIn(stage['reference'], stage['mounts'])
+                parents.add(stage['name'])
+                self.assertEqual(len(stage['pose']), 12)
+                if 'axis' in stage:
+                    self.assertLessEqual(stage['min'], stage['position'])
+                    self.assertLessEqual(stage['position'], stage['max'])
+            self.assertEqual(len(parents), model['stages'])
             steps = model['steps']
             self.assertEqual(steps[0]['kind'], 'source')
             self.assertEqual(steps[-1]['kind'], 'screen')
@@ -167,6 +180,7 @@ class TestGlowWeb(unittest.TestCase):
                 self.assertTrue(all(0 <= parent < i for parent in step['inputs']))
                 if step['kind'] != 'screen':
                     self.assertIn(step['name'], model['targets'])
+                    self.assertIn(model['targets'][step['name']]['mount'], parents)
             self.assertEqual({p['name'] for p in model['parts']}, set(model['targets']))
             for item in model['targets'].values():
                 self.assertTrue(np.isfinite(item['center']).all())
