@@ -41,12 +41,13 @@ jobs:
       - name: Check out WebGlow
         uses: actions/checkout@v6
         with:
-          ref: 298c105d7c3b8b78fe08e0f8ae39094a73a47502
+          ref: 81538a871c2f6552832bf8593059114564de4d28
           path: webglow-source
           persist-credentials: false
           sparse-checkout: |
             xrt
             examples/withRaycing/_QookBeamlines
+            examples/withRaycing/15_XRD
       - name: Build WebGlow and verify its template catalog
         working-directory: webglow-source
         run: |
