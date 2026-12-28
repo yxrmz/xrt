@@ -94,8 +94,9 @@ export function rays(plan,step,first,count) {
         const [node,weight] = samples[index%samples.length];
         const gamma = m.gamma*(1+spread*node), u = 1/(gamma*gamma);
         const energy = e.start+(step.first+Math.floor(point/(x.size*z.size)))*e.step;
-        const theta = x.start+(point%x.size-x.pad)*x.step;
-        const psi = z.start+(Math.floor(point/x.size)%z.size-z.pad)*z.step;
+        // A physical wavefront can request irregular source-frame directions.
+        const theta = step.angles?.[2*point] ?? x.start+(point%x.size-x.pad)*x.step;
+        const psi = step.angles?.[2*point+1] ?? z.start+(Math.floor(point/x.size)%z.size-z.pad)*z.step;
         const wu = tau/(period*C.e2wc)*(1-mean*u/2);
         const distance = R0*C.e2wc*wu, f = energy*u/(2*wu);
         const h = gamma*(R0?distance*Math.tan(theta):theta);

@@ -26,6 +26,10 @@ class TestGlowWeb(unittest.TestCase):
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
                      'propagation.js', 'figures.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
+                     'waveView.js', 'wavefront.js', 'waveGeometry.js', 'waveComparison.js',
+                     'waveGPU.js', 'waveConvergence.js', 'waveFocus.js', 'laue.js', 'kirchhoff.wgsl',
+                     'reflectivity/blaze.json', 'reflectivity/collect.wgsl',
+                     'reflectivity/diffraction.js', 'reflectivity/grating_blazed.wgsl',
                      'undulator.js', 'source/constants.js', 'source/sources.js',
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
@@ -46,15 +50,22 @@ class TestGlowWeb(unittest.TestCase):
         files = manifest['templates']
         self.assertEqual(set(manifest['compatibility']), set(files))
         self.assertEqual(manifest['compatibility']['BioXAS_Main.xml'], 'trace')
+        self.assertEqual(manifest['compatibility']['SoftiMAX_CXI.xml'], 'trace')
+        self.assertEqual(manifest['compatibility']['SoftiMAX_STXM.xml'], 'paths')
+        self.assertEqual(manifest['compatibility']['P02_PD.xml'], 'paths')
+        for name in ('CLAESS.xml', 'FlexPES.xml'):
+            self.assertEqual(manifest['compatibility'][name], 'trace')
         for name in ('BioXAS_Main_figerr.xml', 'toroid_focus.xml', 'toroid_focus_lips.xml'):
             self.assertEqual(manifest['compatibility'][name], 'trace')
         self.assertEqual(manifest['compatibility']['Balder.xml'], 'trace')
         self.assertEqual(manifest['compatibility']['4crystals.xml'], 'trace')
         self.assertEqual(manifest['compatibility']['canted_undulators.xml'], 'trace')
         self.assertIn(settings['defaultTemplate'], files)
-        self.assertEqual(set(files), {p.relative_to(QOOK).as_posix() for p in QOOK.rglob('*.xml')})
-        for name in files:
-            self.assertEqual((catalog.parent / name).read_bytes(), (QOOK / name).read_bytes())
+        expected = {p.relative_to(QOOK).as_posix(): p for p in QOOK.rglob('*.xml')}
+        expected['P02_PD.xml'] = QOOK.parent / '15_XRD' / 'P02_PD.xml'
+        self.assertCountEqual(files, expected.keys())
+        for name, source in expected.items():
+            self.assertEqual((catalog.parent / name).read_bytes(), source.read_bytes())
         self.assertFalse((self.site / 'scenes.json').exists())
 
     def serve(self, api=True):
@@ -214,6 +225,19 @@ class TestGlowWeb(unittest.TestCase):
             self.assertEqual(rows[item['response'], 0], 4 if 'hkl' in item else 1)
 
     @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
+    def test_kirchhoff_preview(self):
+        if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest('Needs Playwright for Node')
+        probe = Path(__file__).with_name('glow_wave_probe.cjs')
+        result = subprocess.check_output(['node', str(probe), str(self.site)],
+                                         text=True, timeout=420)
+        data = json.loads(result)
+        if data == 'no WebGPU':
+            self.skipTest('No browser WebGPU adapter')
+        self.assertEqual(set(data['widths']), {'1', '2', '5'})
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs Node and Playwright')
     def test_webgpu(self):
         if subprocess.run(['node', '-e', 'require.resolve("playwright")'],
                           stderr=subprocess.DEVNULL).returncode:
@@ -235,6 +259,7 @@ class TestGlowWeb(unittest.TestCase):
         self.check_balder(data['balderRays'], data['balderCoefficients'])
         self.check_alignment(data['poses'], data['launches'])
         self.check_gratings(data['gratings'])
+        self.check_softimax(data['softiRays'])
         for name, maps, stride, values in data['rows']:
             with self.subTest(name=name):
                 p = self.scenes[name]
@@ -344,6 +369,36 @@ process.stdout.write(Buffer.from(data.buffer));
             np.testing.assert_allclose(mass/mass.max(), intensity/intensity.max(), atol=4e-4)
             np.testing.assert_allclose(ss, abs(es)**2/intensity, atol=3e-6)
             np.testing.assert_allclose(re+1j*im, es*np.conj(ep)/intensity, atol=3e-6)
+
+    def check_softimax(self, data):
+        """Replay the browser's launch coordinates and global slopes in raycing."""
+        from xrt.backends import raycing
+        line = raycing.BeamLine()
+        line.load_from_xml(str(QOOK / 'SoftiMAX_CXI.xml'))
+        xp, zp, x, z, parent, sx, sz, power = np.asarray(data).T
+        beam = raycing.sources.Beam(nrays=len(x))
+        beam.state[:], beam.E[:] = 1, 280.
+        beam.x[:], beam.z[:] = x, z
+        raycing.virgin_local_to_global(line, beam, line.sources[0].center)
+        beam.b[:] = 1 / np.sqrt(1 + xp**2 + zp**2)
+        beam.a[:], beam.c[:] = xp * beam.b, zp * beam.b
+        source, fe, m1, m2, pg, m3, slit, m4, m5, sample = [
+            entry[0] for entry in line.oesDict.values()]
+        fe.propagate(beam)
+        for mirror in [m1, m2, pg, m3, m4, m5]:
+            beam, _ = mirror.reflect(beam)
+            if mirror is m3:
+                slit.propagate(beam)
+        screen = sample.expose(beam)
+        good = screen.state == 1
+        common = good & (parent > 0)
+        # Allow occasional fp32 boundary crossings over the 48 m beamline.
+        self.assertGreater(common.sum(), .70 * len(x))
+        self.assertLessEqual(np.count_nonzero(good != (parent > 0)), 4)
+        for gpu, cpu in [(sx, screen.x), (sz, screen.z)]:
+            rms = np.sqrt(np.mean((gpu[common] - cpu[common])**2))
+            self.assertLess(rms, .0003)  # 0.3 µm
+        self.assertAlmostEqual(power.sum() / len(x), .071, delta=.004)
 
     def check_gratings(self, data):
         """Match each independent arm against all five desktop orders."""

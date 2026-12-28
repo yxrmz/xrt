@@ -1,0 +1,356 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+    <Beams type="prop">
+        <None type="flat" />
+        <beamSource type="flat" />
+        <beamFE type="flat" />
+        <beamM1global type="flat" />
+        <beamM1local type="flat" />
+        <beamM2global type="flat" />
+        <beamM2local type="flat" />
+        <beamPGglobal type="flat" />
+        <beamPGlocal type="flat" />
+        <beamM3global type="flat" />
+        <beamM3local type="flat" />
+        <beamExitSlit type="flat" />
+        <beamM4global type="flat" />
+        <beamM4local type="flat" />
+        <beamM5global type="flat" />
+        <beamM5local type="flat" />
+        <beamFSMExp type="flat" />
+    </Beams>
+    <Materials type="prop">
+        <Au type="value">
+            <properties type="prop">
+                <elements type="param">['Au']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <kind type="param">auto</kind>
+                <rho type="param">19.32</rho>
+                <t type="param">None</t>
+                <table type="param">Chantler total</table>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <name type="param">Au</name>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Material</_object>
+        </Au>
+        <AuGrating type="value">
+            <properties type="prop">
+                <elements type="param">['Au']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <kind type="param">grating</kind>
+                <rho type="param">19.32</rho>
+                <t type="param">None</t>
+                <table type="param">Chantler total</table>
+                <efficiency type="param">[(1, 0.4)]</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <name type="param">AuGrating</name>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Material</_object>
+        </AuGrating>
+    </Materials>
+    <beamLine type="value">
+        <properties type="prop">
+            <azimuth type="param">-0.03490658503988659</azimuth>
+            <height type="param">0</height>
+            <alignE type="param">280.0</alignE>
+            <name type="param">beamLine</name>
+        </properties>
+        <_object type="object">xrt.backends.raycing.BeamLine</_object>
+        <Softi53 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">Softi53</name>
+                <center type="param">[837.5879208600232, -23985.3798484583, 0.0]</center>
+                <nrays type="param">100000</nrays>
+                <eE type="param">3.0</eE>
+                <eI type="param">0.5</eI>
+                <eEspread type="param">0.0</eEspread>
+                <eEpsilonX type="param">0.0</eEpsilonX>
+                <eEpsilonZ type="param">0.0</eEpsilonZ>
+                <betaX type="param">9.0</betaX>
+                <betaZ type="param">2.0</betaZ>
+                <period type="param">48.0</period>
+                <n type="param">77</n>
+                <targetE type="param">[280.0, 1]</targetE>
+                <eMin type="param">279.89</eMin>
+                <eMax type="param">280.11</eMax>
+                <xPrimeMax type="param">0.11</xPrimeMax>
+                <zPrimeMax type="param">0.21000000000000002</zPrimeMax>
+                <xPrimeMaxAutoReduce type="param">False</xPrimeMaxAutoReduce>
+                <zPrimeMaxAutoReduce type="param">False</zPrimeMaxAutoReduce>
+                <uniformRayDensity type="param">False</uniformRayDensity>
+                <filamentBeam type="param">False</filamentBeam>
+            </properties>
+            <_object type="object">xrt.backends.raycing.sources.Undulator</_object>
+            <shine type="prop">
+                <parameters type="prop">
+                    <toGlobal type="param">True</toGlobal>
+                    <withAmplitudes type="param">True</withAmplitudes>
+                    <fixedEnergy type="param">280.0</fixedEnergy>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.sources.Undulator.shine</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamSource</beamGlobal>
+                </output>
+            </shine>
+        </Softi53>
+        <FEslit type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FEslit</name>
+                <center type="param">[165.7726093368796, -4747.106428340705, 0.0]</center>
+                <blades type="param">{'left': -2.1175, 'right': 2.1175, 'bottom': -4.0425, 'top': 4.0425}</blades>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamSource</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">beamFE</beamLocal>
+                </output>
+            </propagate>
+        </FEslit>
+        <M1 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">M1</name>
+                <center type="param">[0, 0, 0]</center>
+                <pitch type="param">0.017453292519943295</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">1.5707963267948966</positionRoll>
+                <surface type="param">['Au']</surface>
+                <material type="param">Au</material>
+                <limPhysX type="param">[-5.0, 5.0]</limPhysX>
+                <limPhysY type="param">[-150.0, 150.0]</limPhysY>
+                <alarmLevel type="param">0.1</alarmLevel>
+                <r type="param">837.7155089896086</r>
+                <R type="param">1e+22</R>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.ToroidMirror</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamSource</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.ToroidMirror.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamM1global</beamGlobal>
+                    <beamLocal type="param">beamM1local</beamLocal>
+                </output>
+            </reflect>
+        </M1>
+        <M2 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">M2</name>
+                <center type="param">[0.0, 1814.2810163490506, 0.0]</center>
+                <pitch type="param">0.05363808135052217</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">-0.03490658503988659</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <surface type="param">['Au']</surface>
+                <material type="param">Au</material>
+                <limPhysX type="param">[-5.0, 5.0]</limPhysX>
+                <limPhysY type="param">[-225.0, 225.0]</limPhysY>
+                <alarmLevel type="param">0.1</alarmLevel>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.OE</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM1global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.OE.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamM2global</beamGlobal>
+                    <beamLocal type="param">beamM2local</beamLocal>
+                </output>
+            </reflect>
+        </M2>
+        <PlaneGrating type="value" waveBlaze="0.6deg" waveAntiblaze="89.982deg">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">PlaneGrating</name>
+                <center type="param">[0.0, 2000.0, 20.0]</center>
+                <pitch type="param">-0.06602735056954168</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">-0.03490658503988659</yaw>
+                <positionRoll type="param">3.141592653589793</positionRoll>
+                <surface type="param">None</surface>
+                <material type="param">AuGrating</material>
+                <limPhysX type="param">[-2.0, 2.0]</limPhysX>
+                <limPhysY type="param">[-40.0, 40.0]</limPhysY>
+                <alarmLevel type="param">0.1</alarmLevel>
+                <gratingDensity type="param">['y', 300, -1]</gratingDensity>
+                <order type="param">1</order>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.OE</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM2global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.OE.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamPGglobal</beamGlobal>
+                    <beamLocal type="param">beamPGlocal</beamLocal>
+                </output>
+            </reflect>
+        </PlaneGrating>
+        <M3 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">M3</name>
+                <center type="param">[0.0, 4800.0, 20.0]</center>
+                <pitch type="param">-0.017453292519943295</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">-1.5707963267948966</positionRoll>
+                <surface type="param">['Au']</surface>
+                <material type="param">Au</material>
+                <limPhysX type="param">[-10.0, 10.0]</limPhysX>
+                <limPhysY type="param">[-100.0, 100.0]</limPhysY>
+                <alarmLevel type="param">0.1</alarmLevel>
+                <r type="param">418.8577544948043</r>
+                <R type="param">1e+22</R>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.ToroidMirror</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamPGglobal</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.ToroidMirror.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamM3global</beamGlobal>
+                    <beamLocal type="param">beamM3local</beamLocal>
+                </output>
+            </reflect>
+        </M3>
+        <ExitSlit type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">ExitSlit</name>
+                <center type="param">[-418.7939604300116, 16792.689924229147, 20.0]</center>
+                <blades type="param">{'left': -1.0, 'right': 1.0, 'bottom': -0.05, 'top': 0.05}</blades>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM3global</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">beamExitSlit</beamLocal>
+                </output>
+            </propagate>
+        </ExitSlit>
+        <M4 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">M4</name>
+                <center type="param">[-495.5728531755138, 18991.349743671162, 20.0]</center>
+                <pitch type="param">0.017453292519943295</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">-1.5707963267948966</positionRoll>
+                <surface type="param">['Au']</surface>
+                <material type="param">Au</material>
+                <limPhysX type="param">[-0.5, 0.5]</limPhysX>
+                <limPhysY type="param">[-70.0, 70.0]</limPhysY>
+                <alarmLevel type="param">0.2</alarmLevel>
+                <p type="param">43000.0</p>
+                <q type="param">5000.0</q>
+                <pAxis type="param">[-0.03489949670250097, 0.9993908270190958, 0]</pAxis>
+                <isCylindrical type="param">True</isCylindrical>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.EllipticalMirrorParam</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM3global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.EllipticalMirrorParam.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamM4global</beamGlobal>
+                    <beamLocal type="param">beamM4local</beamLocal>
+                </output>
+            </reflect>
+        </M4>
+        <M5 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">M5</name>
+                <center type="param">[-718.7935691567147, 22183.5547045026, 20.0]</center>
+                <pitch type="param">0.017453292519943295</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0.03490658503988659</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <surface type="param">['Au']</surface>
+                <material type="param">Au</material>
+                <limPhysX type="param">[-0.5, 0.5]</limPhysX>
+                <limPhysY type="param">[-40.0, 40.0]</limPhysY>
+                <alarmLevel type="param">0.2</alarmLevel>
+                <p type="param">5400.0</p>
+                <q type="param">1800.0</q>
+                <pAxis type="param">None</pAxis>
+                <isCylindrical type="param">True</isCylindrical>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.EllipticalMirrorParam</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM4global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.EllipticalMirrorParam.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">beamM5global</beamGlobal>
+                    <beamLocal type="param">beamM5local</beamLocal>
+                </output>
+            </reflect>
+        </M5>
+        <Sample type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">Sample</name>
+                <center type="param">[-844.3552218961403, 23979.16999497028, 82.85738508514592]</center>
+                <x type="param">[0.9975640502598242, 0.0697564737441253, 0]</x>
+                <z type="param">[0.0024344658254111962, -0.03481448328257625, 0.9993908270190958]</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">beamM5global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">beamFSMExp</beamLocal>
+                </output>
+            </expose>
+        </Sample>
+    </beamLine>
+    <FigureErrors type="prop" />
+    <plots type="value" />
+    <run_ray_tracing type="prop">
+        <plots type="param">plots</plots>
+        <repeats type="param">10</repeats>
+        <backend type="param">raycing</backend>
+        <beamLine type="param">beamLine</beamLine>
+        <processes type="param">1</processes>
+        <_object type="param">xrt.runner.run_ray_tracing</_object>
+    </run_ray_tracing>
+    <description>SoftiMAX CXI at 280 eV, aligned from 14_SoftiMAX/Softi_CXIw2D.py. Zero emittance and energy spread. The ray model uses first order on a 300 lines/mm plane grating with 40% efficiency, cff = 1.6 and 20 mm fixed exit. The sample is at nominal focus.</description>
+</Project>

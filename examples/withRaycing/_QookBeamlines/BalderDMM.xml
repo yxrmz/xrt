@@ -1,0 +1,328 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+    <Beams type="prop">
+        <None type="flat" />
+        <SoleilW50_global type="flat" />
+        <FSM0_local type="flat" />
+        <FEFixedMask_local type="flat" />
+        <FSMFE_local type="flat" />
+        <Filter1_global type="flat" />
+        <Filter1_local1 type="flat" />
+        <Filter1_local2 type="flat" />
+        <VCM_global type="flat" />
+        <VCM_local type="flat" />
+        <FSMVCM_local type="flat" />
+        <DMM_global type="flat" />
+        <DMM_local1 type="flat" />
+        <DMM_local2 type="flat" />
+        <FSMDCM_local type="flat" />
+    </Beams>
+    <Materials type="prop">
+        <Diamond type="value">
+            <properties type="prop">
+                <elements type="param">['C']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <kind type="param">plate</kind>
+                <rho type="param">3.52</rho>
+                <t type="param">None</t>
+                <table type="param">Chantler total</table>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <name type="param">Diamond</name>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Material</_object>
+        </Diamond>
+        <Si type="value">
+            <properties type="prop">
+                <elements type="param">['Si']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <kind type="param">auto</kind>
+                <rho type="param">2.33</rho>
+                <t type="param">None</t>
+                <table type="param">Chantler total</table>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <name type="param">Si</name>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Material</_object>
+        </Si>
+        <W type="value">
+            <properties type="prop">
+                <elements type="param">['W']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <kind type="param">auto</kind>
+                <rho type="param">19.3</rho>
+                <t type="param">None</t>
+                <table type="param">Chantler total</table>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <name type="param">W</name>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Material</_object>
+        </W>
+        <SiW type="value">
+            <properties type="prop">
+                <tLayer type="param">Si</tLayer>
+                <tThickness type="param">27.0</tThickness>
+                <bLayer type="param">W</bLayer>
+                <bThickness type="param">18.0</bThickness>
+                <nPairs type="param">40</nPairs>
+                <substrate type="param">Si</substrate>
+                <name type="param">SiW</name>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.Multilayer</_object>
+        </SiW>
+    </Materials>
+    <beamLine type="value">
+        <properties type="prop">
+            <azimuth type="param">0.0</azimuth>
+            <height type="param">0</height>
+            <alignE type="param">8000.0</alignE>
+            <name type="param">beamLine</name>
+        </properties>
+        <_object type="object">xrt.backends.raycing.BeamLine</_object>
+        <SoleilW50 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">SoleilW50</name>
+                <center type="param">[0.0, 0.0, 0.0]</center>
+                <nrays type="param">10000</nrays>
+                <distE type="param">eV</distE>
+                <uniformRayDensity type="param">False</uniformRayDensity>
+                <filamentBeam type="param">False</filamentBeam>
+                <eE type="param">3.0</eE>
+                <eI type="param">0.5</eI>
+                <eEspread type="param">0.0</eEspread>
+                <eEpsilonX type="param">0.263</eEpsilonX>
+                <eEpsilonZ type="param">0.008</eEpsilonZ>
+                <period type="param">50</period>
+                <n type="param">39</n>
+                <eMin type="param">6800.0</eMin>
+                <eMax type="param">9200.0</eMax>
+                <xPrimeMax type="param">0.22</xPrimeMax>
+                <zPrimeMax type="param">0.06</zPrimeMax>
+                <eSigmaX type="param">48.66</eSigmaX>
+                <eSigmaZ type="param">6.197</eSigmaZ>
+                <K type="param">8.446</K>
+            </properties>
+            <_object type="object">xrt.backends.raycing.sources.Wiggler</_object>
+            <shine type="prop">
+                <parameters type="prop">
+                    <toGlobal type="param">True</toGlobal>
+                    <withAmplitudes type="param">True</withAmplitudes>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.sources.Wiggler.shine</_object>
+                <output type="prop">
+                    <beamGlobal type="param">SoleilW50_global</beamGlobal>
+                </output>
+            </shine>
+        </SoleilW50>
+        <FSM0 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSM0</name>
+                <center type="param">[0.0, 15000.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">SoleilW50_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSM0_local</beamLocal>
+                </output>
+            </expose>
+        </FSM0>
+        <FEFixedMask type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FEFixedMask</name>
+                <center type="param">[0.0, 15750.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+                <blades type="param">{'left': -3.15, 'right': 3.15, 'bottom': -0.7875, 'top': 0.7875}</blades>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">SoleilW50_global</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">FEFixedMask_local</beamLocal>
+                </output>
+            </propagate>
+        </FEFixedMask>
+        <FSMFE type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSMFE</name>
+                <center type="param">[0.0, 16000.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">SoleilW50_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSMFE_local</beamLocal>
+                </output>
+            </expose>
+        </FSMFE>
+        <Filter1 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">Filter1</name>
+                <center type="param">[0.0, 23620.0, 0.0]</center>
+                <pitch type="param">1.5707963267948966</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-9.0, 9.0]</limPhysX>
+                <limPhysY type="param">[-4.0, 4.0]</limPhysY>
+                <t type="param">0.06</t>
+                <material type="param">Diamond</material>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.Plate</_object>
+            <double_refract type="prop">
+                <parameters type="prop">
+                    <beam type="param">SoleilW50_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.Plate.double_refract</_object>
+                <output type="prop">
+                    <beamGlobal type="param">Filter1_global</beamGlobal>
+                    <beamLocal1 type="param">Filter1_local1</beamLocal1>
+                    <beamLocal2 type="param">Filter1_local2</beamLocal2>
+                </output>
+            </double_refract>
+        </Filter1>
+        <VCM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">VCM</name>
+                <center type="param">[0.0, 25290.0, 0.0]</center>
+                <pitch type="param">0.0020001648659604544</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-15.0, 15.0]</limPhysX>
+                <limPhysY type="param">[-680.0, 680.0]</limPhysY>
+                <R type="param">25287932.30316409</R>
+                <material type="param">Si</material>
+                <limOptX type="param">[-6.0, 6.0]</limOptX>
+                <limOptY type="param">[-670.0, 670.0]</limOptY>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.BentFlatMirror</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">Filter1_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.BentFlatMirror.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">VCM_global</beamGlobal>
+                    <beamLocal type="param">VCM_local</beamLocal>
+                </output>
+            </reflect>
+        </VCM>
+        <FSMVCM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSMVCM</name>
+                <center type="param">[0.0, 26300.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">VCM_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSMVCM_local</beamLocal>
+                </output>
+            </expose>
+        </FSMVCM>
+        <DMM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">DMM</name>
+                <center type="param">[0.0, 27060.0, 7.080621395080552]</center>
+                <pitch type="param">0</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-12.0, 12.0]</limPhysX>
+                <limPhysY type="param">[-150.0, 150.0]</limPhysY>
+                <bragg type="param">0.022536871765376373</bragg>
+                <cryst2longTransl type="param">100</cryst2longTransl>
+                <cryst2perpTransl type="param">1.9295468585608821</cryst2perpTransl>
+                <limPhysX2 type="param">[-12.0, 12.0]</limPhysX2>
+                <limPhysY2 type="param">[-200.0, 200.0]</limPhysY2>
+                <targetOpenCL type="param">auto</targetOpenCL>
+                <material type="param">SiW</material>
+                <material2 type="param">SiW</material2>
+                <surface type="param">['SiW']</surface>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.DCM</_object>
+            <double_reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">VCM_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.DCM.double_reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">DMM_global</beamGlobal>
+                    <beamLocal1 type="param">DMM_local1</beamLocal1>
+                    <beamLocal2 type="param">DMM_local2</beamLocal2>
+                </output>
+            </double_reflect>
+        </DMM>
+        <FSMDCM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSMDCM</name>
+                <center type="param">[0.0, 29400.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">DMM_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSMDCM_local</beamLocal>
+                </output>
+            </expose>
+        </FSMDCM>
+    </beamLine>
+    <FigureErrors type="prop" />
+    <plots type="value" />
+    <run_ray_tracing type="prop">
+        <plots type="param">plots</plots>
+        <repeats type="param">1</repeats>
+        <backend type="param">raycing</backend>
+        <beamLine type="param">beamLine</beamLine>
+        <processes type="param">1</processes>
+        <_object type="param">xrt.runner.run_ray_tracing</_object>
+    </run_ray_tracing>
+    <description>Balder double multilayer monochromator at 8 keV from 12_Multilayer/traceDMM.py. Si stripe and 40 Si/W pairs with a 45 Å period. The active ray trace in BalderDMM.py ends at the monitor after the monochromator.</description>
+</Project>

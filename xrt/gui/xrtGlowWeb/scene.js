@@ -245,6 +245,7 @@ export function geometry(p,maps,materials,line,cutaway=false) {
             const {x,z,rimX,rimZ}=gridFrame(n.grid);
             return [(x+rimX)*sx,sy,(z+rimZ)*sz];
         }
+        if(n.round) return [(n.bounds[1]+5)*sx,sy,(n.bounds[1]+5)*sz];
         if(n.thickness) return [n.bounds[1]*sx,sy,n.bounds[3]*sz];
         const boxes=bladeBoxes(n.bounds,p.viewOptions?.[k]?.aperture||n.aperture||p.aperture);
         return scale.map((s,j)=>s*Math.max(0,...boxes.map(box=>Math.abs(box[j])+box[j+3]/2)));

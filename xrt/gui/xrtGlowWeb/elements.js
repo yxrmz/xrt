@@ -82,7 +82,9 @@ function properties(p,element,rows) {
                 v=>{grid[n]=v;},()=>[0,maxGridIndex],undefined,true);
         }
     }
-    if(node.kind==='slit' && !node.thickness && !node.grid && (simple || editable)) {
+    if(node.kind==='slit' && node.round && editable) {
+        add('r','Radius','mm',()=>step.bounds[1],r=>{step.bounds=[-r,r,-r,r];},()=>[1e-6,1e4]);
+    } else if(node.kind==='slit' && !node.thickness && !node.grid && (simple || editable)) {
         const jj=p.hasJJ && k===p.steps.length-2;
         const opening=()=>{
             if(editable && !(jj && p.jj)) return step.bounds.slice();
@@ -136,9 +138,13 @@ function properties(p,element,rows) {
             add('r','Sagittal r','mm',()=>simple?p.sagittal:step.r,
                 v=>{if(simple) p.sagittal=v;else step.r=v;},()=>[radius+.0001,1e7]);
         }
+        if(node.ellipse) {
+            for(const key of ['p','q']) add(key,'Focal distance '+key,'mm',()=>step.ellipse[key],
+                v=>{step.ellipse[key]=v;},()=>[.001,1e8]);
+        }
         if(node.R) {
             add('R','Meridional R','m',()=>simple?p.meridional:step.R/1000,
-                v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>node.R<0?[-1e7,-.01]:[.01,1e7]);
+                v=>{if(simple) p.meridional=v;else step.R=v*1000;},()=>node.R<0?[-1e7,-.01]:[.01,Math.max(1e7,node.R/1000)]);
         }
     }
     if(editable && node.kind==='mirror' && !node.bragg) {
@@ -240,7 +246,7 @@ function sceneControls(root,p,element,line,dispatch) {
             for(const k of indices) p.viewOptions[k].depth=v;
         });
     }
-    if(!p.parts && node.kind==='slit' && !node.grid && !node.thickness) {
+    if(!p.parts && node.kind==='slit' && !node.grid && !node.thickness && !node.round) {
         const aperture=options.aperture={...(node.aperture||p.aperture)};
         const label=create('label',root,'Render style');
         label.className='pair';

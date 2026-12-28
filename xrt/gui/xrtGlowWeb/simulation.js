@@ -47,7 +47,8 @@ export async function simulation(device) {
     const jobs=buffer(16*maxMaps),kernels=buffer(64*maxMaps,STORAGE);
     const style=buffer(16);
     // Map bounds, automatic screen height, then per-ray divergence extrema.
-    const extent=buffer(16*(maxMaps+2),STORAGE|COPY_SRC|COPY_DST);
+    // Retain pilot counts separately from the ranges and exit statistics.
+    const extent=buffer(16*(maxMaps+2)+4*maxElements,STORAGE|COPY_SRC|COPY_DST);
     const maxAlignment=16*batch;
     const alignment=buffer(32*(maxAlignment/128),STORAGE|COPY_SRC);
     const stats=buffer(4*(3+summaryWords)*maxMaps,STORAGE|COPY_SRC|COPY_DST);
@@ -231,14 +232,16 @@ export async function simulation(device) {
                 device.queue.writeBuffer(s.model,0,packLine(line,k,samples,s.emitter));
                 const cmd=device.createCommandEncoder();
                 align(cmd,groups,1,s);
-                alignNode(line,k,await submit(cmd,alignment,32*groups));
+                // Keep nominal poses for drawing. They do not establish wave geometry.
+                node.aligned=alignNode(line,k,await submit(cmd,alignment,32*groups));
             }
             line.start=line.nodes[line.reference].center.slice();
         }
         let dataBounds=await survey();
         if(screen.autoZ && !line.xmlSteps) {
             const [sum,n]=new Int32Array(dataBounds,16*maxMaps,2);
-            if(n && Math.abs(screen.axes[2][2])>1e-6) {
+            screen.aligned=!!n && Math.abs(screen.axes[2][2])>1e-6;
+            if(screen.aligned) {
                 screen.center[2]+=sum/(1000*n*screen.axes[2][2]);
                 dataBounds=await survey();
             }
@@ -400,7 +403,7 @@ export async function simulation(device) {
         } finally {copy.destroy();}
     }
     const {paths,magnet,cdf,model,rayColors}=streams[0];
-    return {reset,recolor,advance,resolve,screenHistogram,streams,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,
+    return {reset,recolor,advance,resolve,screenHistogram,streams,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,trace,
         get optical(){return optical;},
         get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
         get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},

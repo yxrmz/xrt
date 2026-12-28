@@ -1,5 +1,4 @@
 import {readAsset} from './materials.js';
-import {colors} from './palette.js';
 
 const resultBytes = 24; // Result in fresnel.wgsl, two vec2f, status and padding
 
@@ -7,6 +6,11 @@ export async function openGPU() {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) throw new Error('No WebGPU adapter available.');
     const device = await adapter.requestDevice();
+    return createGPU(device,adapter.info);
+}
+
+// Share the compute kernels and complex readback with WebGlow's device.
+export function createGPU(device,info) {
     const pipelines = new Map(), buffers = new Map();
     let lost = false;
     device.lost.then(() => { lost = true; });
@@ -175,6 +179,7 @@ export async function openGPU() {
         new Uint32Array(data).set([width, height, view.polarization, Number(view.phase)]);
         const floats = new Float32Array(data);
         floats.set([view.decades, conjugate ? -1 : 1], 4);
+        const {colors} = await import('./palette.js');
         colors(view).forEach((value, i) => { floats[i + 8] = value / 255; });
         if (camera) {
             new Uint32Array(data, cameraOffset, 4).set(camera.crop);
@@ -203,7 +208,7 @@ export async function openGPU() {
         device.queue.submit([encoder.finish()]);
     }
 
-    const {vendor, architecture} = adapter.info ?? {};
+    const {vendor, architecture} = info ?? {};
     const adapterName = [vendor, architecture].filter(Boolean).join(' ') || 'WebGPU';
     return {dispatch, draw, readFields, probe, readRaw, adapterName,
             done: () => device.queue.onSubmittedWorkDone()};

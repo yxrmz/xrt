@@ -46,11 +46,79 @@ fn braggPair(base:u32, e:f32, sine:f32, reference:vec2f, offset:f32,
     return sqrt(ratio)*vec4f(flat_bragg(d0,B,H,depth),flat_bragg(d0,B*pol,H*pol,depth));
 }
 
+// Flat Laue reflected branch of Crystal.get_amplitude. delta is complex.
+// slab_pair(-l²,true).zw gives sin(l)/l including the limit at zero.
+fn laueChannel(alpha:vec2f, chi:vec4f, invB:f32, depth:f32, pol:f32) -> vec2f {
+    let delta2=product(alpha,alpha)+product(chi.xy,chi.zw)*(pol*pol*invB);
+    let sinc=slab_pair(-delta2*(depth*depth),true).zw;
+    return product(chi.xy,sinc)*(pol*depth);
+}
+
+struct LaueCrystal {chi0:vec2f, chi:vec4f, depth:f32}
+fn laueCrystal(base:u32, e:f32, gamma:f32) -> LaueCrystal {
+    let i=interval(base,2u,e);
+    let a=optics[i];
+    let b=optics[i+2u];
+    let t=clamp((e-a.x)/(b.x-a.x),0.,1.);
+    let chi0=mix(a.yz,b.yz,t)/(e*e);
+    let chi=mix(optics[i+1u],optics[i+3u],t)/(e*e);
+    return LaueCrystal(chi0,chi,5e6*optics[base].w*e/(optics[0].y*gamma));
+}
+
+// Flat symmetric specialization of xrtCrystalWeb/beam3d.wgsl laueLayer.
+// With D0(0)=1 and Dh(0)=0 only the lower left entry of exp(M*t)
+// is needed. The detuning in that entry varies with q; the trace is
+// independent of q because v0 + vh = 0. Both waves have the same gamma.
+fn laueExit(el:Element, offset:f32, mode:vec4f) -> vec4f {
+    let c=laueCrystal(u32(el.curve.w),model.start.w+offset,mode.z);
+    let phase=times_i(cexp(times_i((c.chi0-vec2f(mode.x,0))*c.depth)));
+    let det=vec2f(mode.y,0);
+    let s=laueChannel(det,c.chi,1.,c.depth,1.);
+    let p=laueChannel(det,c.chi,1.,c.depth,mode.w);
+    return vec4f(product(s,phase),product(p,phase));
+}
+
+struct LaueOrder {f:vec4f, shift:f32, correction:f32}
+fn laueOrder(base:u32, e:f32, sineB:f32, deviation:f32, incident:f32) -> LaueOrder {
+    // deviation = sin(theta_B) - |d.Hhat|. Both surface direction
+    // cosines have the same sign. Rationalize their small difference.
+    let change=4.*sineB*deviation;
+    let square=incident*incident-change;
+    if square<=0. || incident<=0. || sineB>=1. {return LaueOrder(vec4f(0),0.,0.);}
+    let outgoing=sqrt(square);
+    let correction=change/(incident+outgoing);
+    let invB=outgoing/incident;
+    let c=laueCrystal(base,e,outgoing);
+    let alpha=.5*(vec2f(change,0)-c.chi0*(correction/incident));
+    let phase=cexp(times_i((c.chi0*invB-alpha)*c.depth))*sqrt(invB);
+    let s=laueChannel(alpha,c.chi,invB,c.depth,1.);
+    let p=laueChannel(alpha,c.chi,invB,c.depth,1.-2.*sineB*sineB);
+    return LaueOrder(vec4f(product(s,phase),product(p,phase)),2.*sineB,correction);
+}
+
+fn laueReflection(el:Element, offset:f32, incident:f32, difference:f32, count:u32) -> LaueOrder {
+    let e=model.start.w+offset;
+    let residual=(el.outer.y-el.outer.x*offset)/e;
+    let sineB=el.outer.x+residual;
+    var base=u32(el.curve.w);
+    var best=laueOrder(base,e,sineB,difference+residual,incident);
+    // CrystalHarmonics keeps the strongest ray and its complex pair.
+    for(var h=2u;h<=count;h++) {
+        base+=1u+2u*u32(optics[base].y);
+        let order=laueOrder(base,e,f32(h)*sineB,difference+residual+f32(h-1u)*sineB,incident);
+        if length(order.f.xy)+length(order.f.zw)>=length(best.f.xy)+length(best.f.zw) {
+            best=order;
+        }
+    }
+    return best;
+}
+
 fn amplitudes(element:Element, offset:f32, sine:f32) -> vec4f {
     let base=u32(element.curve.w);
     let e=model.start.w+offset;
     let spec=optics[base];
     let kind=u32(spec.x);
+    if kind==5u {return BOTH*spec.y;} // constant amplitude for the selected grating order
     let k=e/optics[0].y;
     if kind==4u {return braggPair(base,e,sine,element.outer.xy,offset,sine,sine);}
     if kind==3u {
@@ -101,7 +169,7 @@ fn applyPair(state:Polarization, incident:vec3f, normal:vec3f, f:vec4f) -> Polar
 }
 
 fn interact(state:Polarization, incident:vec3f, outgoing:vec3f, normal:vec3f, element:Element, offset:f32) -> Polarization {
-    if element.z.w>=4 {
+    if element.z.w==4 || element.z.w==5 {
         let d=normalize(incident);
         let planes=element.y.xyz*element.outer.z+normal*element.outer.w;
         let f=braggPair(u32(element.curve.w),model.start.w+offset,-dot(d,planes),element.outer.xy,

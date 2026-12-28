@@ -19,7 +19,7 @@ export function gridBounds({dx,dz,px,pz,nx,nz}) {
 
 export function detectors(nodes) {
     const used=new Set(nodes.flatMap(n=>n.inputs||[]));
-    return nodes.flatMap((n,k)=>n.kind==='screen' && !used.has(k)?[k]:[]);
+    return nodes.flatMap((n,k)=>(n.kind==='screen' || n.terminal) && !used.has(k)?[k]:[]);
 }
 
 // Walk upstream from this detector only. A shared detector can have
@@ -99,7 +99,7 @@ const offset=(p,d,t)=>p.map((v,i)=>v+t*d[i]);
 // Columns of the local-to-beamline rotation Rz(yaw) Ry(roll) Rx(pitch).
 // Solve pitch in the yawed, rolled frame, as in BeamLine.auto_align.
 function orient(n,direction) {
-    const yaw=n.yaw||0,roll=(n.roll||0)+(n.positionRoll||0);
+    const yaw=(n.yaw||0)-(n.azimuth||0),roll=(n.roll||0)+(n.positionRoll||0);
     const c=Math.cos(yaw),s=Math.sin(yaw),cr=Math.cos(roll),sr=Math.sin(roll);
     const x=[c*cr,s*cr,-sr],y=[-s,c,0],z=[c*sr,s*sr,cr];
     let pitch=n.bragg?n.mountPitch+n.bragg:n.pitch;
@@ -107,15 +107,28 @@ function orient(n,direction) {
         const b=dot(direction,y),v=dot(direction,z);
         const sine=Math.sin(n.braggTarget??n.bragg)/Math.hypot(b,v);
         if(Math.abs(sine)>1) throw Error('Cannot reach the Bragg angle at '+n.name);
-        pitch=Math.asin(sine)+Math.atan2(v,b)+(n.alpha||0);
+        pitch=Math.asin(sine)+Math.atan2(v,b)+(n.laue?Math.PI/2:n.alpha||0);
     }
     const cp=Math.cos(pitch),sp=Math.sin(pitch);
     n.axes=[x,y.map((a,i)=>cp*a+sp*z[i]),z.map((a,i)=>cp*a-sp*y[i])];
+    if(n.ellipse) {
+        // Tangent-frame ellipse. The two foci are (-p cos θ, p sin θ)
+        // and (q cos θ, q sin θ). Rationalize the shallow root to keep
+        // micron-scale sag accurate in fp32, even very near the vertex.
+        const {p,q,axis}=n.ellipse;
+        const sine=Math.min(1,Math.abs(dot(axis,n.axes[2])));
+        const cosine=Math.sqrt(1-sine*sine);
+        const a=.5*sine*(1/p+1/q),b=.5*cosine*(1/q-1/p),d=1/(p*q);
+        if(!sine || n.bounds.slice(2).some(y=>1-y*(2*b+d*y)<=0))
+            throw Error('Invalid elliptical mirror extent at '+n.name);
+        n.conic=[a,b,d];
+    }
     if(n.autoPitch) n.pitch=pitch;
 }
 
 function place(nodes,k,origin,direction) {
     const n=nodes[k];
+    let located=!n.autoCenter?.some(Boolean);
     if(n.autoCenter?.some(Boolean)) {
         // Keep fixed coordinates exactly as entered. Intersect the mean
         // ray with the first usable fixed plane in X, Y, Z order.
@@ -125,17 +138,19 @@ function place(nodes,k,origin,direction) {
             if(!t) continue;
             const p=offset(origin,direction,t);
             n.center=n.center.map((v,i)=>n.autoCenter[i]?p[i]:v);
+            located=true;
             break;
         }
     }
     if(n.lens && !n.exit) nodes[k+1].center=offset(n.center,identity[1],n.lens.length);
-    if(n.kind!=='mirror' || n.gap!==undefined) return;
+    if(n.kind!=='mirror' || n.gap!==undefined) return located;
     orient(n,direction);
     if(n.bragg) {
         const second=nodes[k+1], [x,y,z]=n.axes;
         second.axes=[x.map(v=>-v),y,z.map(v=>-v)];
         second.center=offset(offset(n.center,z,second.gap),y,second.along);
     }
+    return located;
 }
 
 // Seed the survey from a central ray. This also gives downstream hardware
@@ -155,7 +170,11 @@ function nominalLine(nodes) {
             else {
                 origin=n.center;
                 const dn=dot(direction,normal);
-                if(n.alpha) {
+                if(n.laue) {
+                    const shift=2*n.braggEnergy/nodes[n.sourceIndex].energyOrigin;
+                    const tangent=offset(offset(direction,normal,-dn),n.axes[1],shift);
+                    direction=offset(tangent,normal,-Math.sqrt(Math.max(0,1-dot(tangent,tangent))));
+                } else if(n.alpha) {
                     // Preserve the tangential component of k+H, then choose
                     // the outward wave. The survey refines this central ray.
                     const shift=2*n.braggEnergy*Math.sin(n.alpha)/(n.energy??nodes[n.sourceIndex].energyOrigin);
@@ -174,8 +193,8 @@ export function alignNode(line,k,survey) {
     const data=new Float32Array(survey),sum=Array(8).fill(0);
     for(let i=0;i<data.length;i++) sum[i%8]+=data[i];
     const norm=Math.hypot(sum[4],sum[5],sum[6]);
-    if(!sum[3] || !norm) return;
-    place(line.nodes,k,sum.slice(0,3).map(v=>v/sum[3]),sum.slice(4,7).map(v=>v/norm));
+    if(!sum[3] || !norm) return false;
+    return place(line.nodes,k,sum.slice(0,3).map(v=>v/sum[3]),sum.slice(4,7).map(v=>v/norm));
 }
 
 export function compileLine(p) {
@@ -216,7 +235,7 @@ export function compileLine(p) {
         node.magnet=params.magnet;
         if(params.magnet?.undulator) {
             const {yaw,pitch}=params.magnet.undulator;
-            node.axes=sourceAxes(yaw,pitch);
+            node.axes=sourceAxes(yaw-(node.azimuth||0),pitch);
         }
         const widths=params.widths||Array.from(optics(params).slice(0,4));
         const profiles=params.profiles||Array(4).fill('normal');
@@ -249,7 +268,7 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
     data.set(profiles.map(p=>p==='flat'?2:p==='normal'?1:0),4);
     data.set([count,reference,screen,angle,...start,energyOrigin],8);
     nodes.forEach(({center,axes,kind,inputs=[],bounds=extent,outer=extent,round,r,R,physical,
-                    response,braggEnergy,alpha,gap,along,lens,grid,grating,figureAddress},k)=>{
+                    response,braggEnergy,alpha,laue,gap,along,lens,grid,grating,figureAddress,conic},k)=>{
         if(!align && line.weightFrom===maxMaps) response=0;
         if(physical && R && !r) outer=[0,0,physical[2]**2,0];
         // Plain mirrors have no mask. A negative W locates a surface map
@@ -259,11 +278,12 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
         // reference Bragg sine and the residual in eV, computed in FP64.
         if(braggEnergy) {
             const sine=Math.fround(braggEnergy/energyOrigin);
-            outer=[sine,braggEnergy-energyOrigin*sine,Math.sin(alpha||0),Math.cos(alpha||0)];
+            outer=[sine,braggEnergy-energyOrigin*sine,laue||Math.sin(alpha||0),Math.cos(alpha||0)];
         }
         if(gap!==undefined) outer=[outer[0],outer[1],along,gap];
         if(grating) outer=[grating.offset,grating.orders.length,outer[2],
             grating.coefficients.length*(grating.axis==='x'?1:-1)];
+        if(conic) outer=[...conic,0];
         if(lens) {
             outer=[lens.count,lens.t,Number(lens.cylinder),Number(lens.double)];
             r=.25/lens.focus;
@@ -277,7 +297,7 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
         // Source zero's unused outer box carries the active launch node,
         // independent random stream and offset into the shared energy axis.
         if(!k) outer=[index,stream,energyOrigin-line.energyOrigin,0];
-        const face=grating?3:gap!==undefined?2:(alpha?4:0)+Number(!!round);
+        const face=laue?7:conic?6:grating?3:gap!==undefined?2:(alpha?4:0)+Number(!!round);
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
             ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,
             k?(response||0):line.weightFrom],16+28*k);
@@ -307,6 +327,9 @@ export function mapLimits(p,line,extents,sparse=false) {
     for(let k=0;k<count;k++) {
         const node=nodes[k];
         let bounds=limits(k);
+        // Preserve the unpadded footprint before fitting the visible ray
+        // maps to the mechanical openings. Extra exit probes do not count.
+        node.pilotBounds=extents[4*(maxMaps+2)+k]>=128?bounds:null;
         if(node.kind==='slit') {
             // Open sides and inverse masks need the transmitted pilot range.
             if(node.grid?.stop) bounds??=node.bounds;

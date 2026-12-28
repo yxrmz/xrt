@@ -30,7 +30,7 @@ function noise(seed,n) {
 }
 
 // Batched radix-2 FFT along rows (stride 1) or columns (stride nx).
-function transform(re,im,n,stride,inverse) {
+export function transform(re,im,n,stride,inverse) {
     const block=n*stride;
     for(let i=1,j=0;i<n;i++) {
         let bit=n>>1;

@@ -55,9 +55,13 @@ def build(target):
                    and not path.resolve().is_relative_to(target.resolve()))
     if not files:
         raise ValueError(f'No XML templates in {templates}')
+    # Keep the diffraction example with its Python model and export the
+    # original XML under its short name for the same share links as Qook.
+    projects = {path.relative_to(templates): path for path in files}
+    powder = templates.parent / '15_XRD' / 'P02_PD.xml'
+    projects[Path(powder.name)] = powder
     paths = []
-    for path in files:
-        relative = path.relative_to(templates)
+    for relative, path in sorted(projects.items()):
         destination = target / 'templates' / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)

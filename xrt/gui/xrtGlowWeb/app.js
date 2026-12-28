@@ -8,6 +8,7 @@ import {batch,target,simulation} from './simulation.js';
 import {maxElements,maxMaps,detectors,referenceIndex,referenceName} from './propagation.js';
 import {renderer} from './renderer.js';
 import {colorControls,energyControls} from './colorControls.js';
+import {waveView} from './waveView.js';
 
 const $=id=>document.getElementById(id);
 const appearance=document.documentElement.dataset;
@@ -35,67 +36,96 @@ background.onchange=()=>{
     preference('histograms',background.value);
 };
 
+const bar=$('plots');
 const plots=Array.from({length:maxElements},()=>{
     const label=document.createElement('span');
     label.className='label';
     $('labels').append(label);
+    return makePlot(bar);
+});
+function makePlot(strip) {
     const plot=document.createElement('article');
     plot.hidden=true;
     plot.innerHTML='<div class="plotTitle"><strong></strong><span></span></div>'+
         '<div class="plot" tabindex="0" role="button"><canvas></canvas></div>'+
-        '<div class="quality"><span></span><b></b></div>'+
+        (strip===bar?'<div class="quality"><span></span><b></b></div>':'')+
         '<div class="meta"><span></span><span></span></div>';
-    $('plots').append(plot);
+    strip.append(plot);
     const panel=plot.querySelector('.plot');
     // Focusing the sticky screen can scroll the strip to its logical end.
     // Keep the same upstream plots in view when the overlay closes.
     let scroll;
-    panel.onpointerdown=()=>{if(!plot.classList.contains('expanded')) scroll=bar.scrollLeft;};
+    panel.onpointerdown=()=>{if(!plot.classList.contains('expanded')) scroll=strip.scrollLeft;};
     panel.onclick=()=>{
         if(plot.classList.toggle('expanded')) {
-            plot.dataset.scroll=scroll??bar.scrollLeft;
+            plot.dataset.scroll=scroll??strip.scrollLeft;
             scroll=undefined;
-        } else bar.scrollLeft=+plot.dataset.scroll;
+        } else strip.scrollLeft=+plot.dataset.scroll;
     };
     panel.onkeydown=e=>{
         if(e.key==='Enter'||e.key===' ') {e.preventDefault();panel.click();}
     };
     return plot;
-});
-const bar=$('plots');
-function scrollButtons() {
-    $('prevPlot').disabled=bar.scrollLeft<1;
-    $('nextPlot').disabled=bar.scrollLeft+bar.clientWidth>=bar.scrollWidth-1;
 }
+const waveBar=$('wavePlots');
 function sizeStrip() {
+    sizeRow(bar,$('plotScroll'));
+    sizeRow(waveBar,$('waveScroll'));
+}
+function sizeRow(bar,controls) {
+    if(!bar.clientWidth) return;
+    const [prev,next]=controls.querySelectorAll('button');
     const gap=parseFloat(getComputedStyle(bar).columnGap);
     const slots=Math.max(3,Math.floor((bar.clientWidth+gap)/(185+gap)));
     const scroll=matchMedia('(min-width:921px)').matches && plots.filter(p=>!p.hidden).length>slots;
     const step=(bar.clientWidth+gap)/slots;
     bar.classList.toggle('scrollable',scroll);
-    $('plotScroll').hidden=!scroll;
+    controls.hidden=!scroll;
     bar.style.setProperty('--slot',step-gap+'px');
     bar.style.setProperty('--step',step+'px');
     function shift(direction) {
         const index=Math.round(bar.scrollLeft/step)+direction;
         bar.scrollTo({left:index*step,behavior:'smooth'});
     }
-    $('prevPlot').onclick=()=>shift(-1);
-    $('nextPlot').onclick=()=>shift(1);
-    scrollButtons();
+    prev.onclick=()=>shift(-1);
+    next.onclick=()=>shift(1);
+    const buttons=()=>{
+        prev.disabled=bar.scrollLeft<1;
+        next.disabled=bar.scrollLeft+bar.clientWidth>=bar.scrollWidth-1;
+    };
+    bar.onscroll=()=>{
+        buttons();
+        const other=bar===waveBar?$('plots'):waveBar;
+        if(bar.clientWidth && other.clientWidth && Math.abs(other.scrollLeft-bar.scrollLeft)>1)
+            other.scrollLeft=bar.scrollLeft;
+    };
+    buttons();
 }
-new ResizeObserver(sizeStrip).observe(bar);
-bar.onscroll=scrollButtons;
+for(const [button,section] of [['foldScene','viewport'],['foldRays','footprints'],['foldWaves','waveStrip']]) {
+    $(button).onclick=()=>{
+        const folded=$(section).classList.toggle('folded');
+        $(button).setAttribute('aria-expanded',String(!folded));
+        $(section).querySelector('.expanded .plot')?.click();
+        sizeStrip();
+        if(!folded && bar.clientWidth && waveBar.clientWidth) {
+            if(section==='footprints') bar.scrollLeft=waveBar.scrollLeft;
+            if(section==='waveStrip') waveBar.scrollLeft=bar.scrollLeft;
+        }
+    };
+}
 // Retain native trackpad, scrollbar and keyboard scrolling. Translate a
 // vertical mouse wheel only when the strip can move in that direction.
-bar.addEventListener('wheel',e=>{
-    if(e.ctrlKey || e.shiftKey || e.deltaX || bar.querySelector('.expanded')) return;
-    const before=bar.scrollLeft;
-    bar.scrollLeft+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?bar.clientWidth:1);
-    if(before!==bar.scrollLeft) e.preventDefault();
-},{passive:false});
+for(const bar of [$('plots'),waveBar]) {
+    new ResizeObserver(()=>sizeRow(bar,$(bar===waveBar?'waveScroll':'plotScroll'))).observe(bar);
+    bar.addEventListener('wheel',e=>{
+        if(e.ctrlKey || e.shiftKey || e.deltaX || bar.querySelector('.expanded')) return;
+        const before=bar.scrollLeft;
+        bar.scrollLeft+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?bar.clientWidth:1);
+        if(before!==bar.scrollLeft) e.preventDefault();
+    },{passive:false});
+}
 document.addEventListener('keydown',e=>{
-    if(e.key==='Escape') bar.querySelector('.expanded .plot')?.click();
+    if(e.key==='Escape') document.querySelector('.expanded .plot')?.click();
 });
 $('names').onchange=()=>$('viewport').classList.toggle('noLabels',!$('names').checked);
 
@@ -186,7 +216,7 @@ function parameters(p,update,sync,link) {
     const mode=$('materialMode');
     const materials=new Set();
     const crystalName=o=>(o.name||o.element||o.type)+'('+o.hkl.join(o.hkl.some(i=>i<0 || i>=10)?',':'')+')';
-    const grating=p.steps?.some(n=>n.grating);
+    const gratings=p.steps?.filter(n=>n.grating).map(n=>n.grating)||[];
     let lenslets=0;
     for(const {kind,optical:o,thickness,lens} of p.steps||[]) {
         if(!o) continue;
@@ -209,9 +239,12 @@ function parameters(p,update,sync,link) {
         if(p.parts) $('preview').textContent=p.kinematics.filter(s=>s.axis).length+' actuators · '+optics;
         else if(multiple) $('preview').textContent=sources.length+' independent sources · '+optics;
         else if(p.steps || p.magnet) $('preview').textContent=(p.steps?optics:'Bending magnet')+
-            (grating?(mode.checked?' · Mirror reflectivity for all orders':' · Equal order weights'):'')+
+            (gratings.length?' · '+(!mode.checked?'Equal order weights':
+                gratings.every(g=>g.efficiency==null)?'Mirror reflectivity for all orders':
+                gratings.map(g=>g.efficiency==null?'Mirror reflectivity':
+                    'Ray order '+g.orders[0]+' at '+(100*g.efficiency)+'% efficiency').join(' · ')):'')+
             (lenslets?' · '+lenslets+(lenslets===1?' lenslet':' lenslets'):'')+
-            ' · '+p.energies.join('–')+'\u00a0eV';
+            ' · '+(p.energies[0]===p.energies[1]?p.energies[0]:p.energies.join('–'))+'\u00a0eV';
         else $('preview').textContent='';
         if(p.figureErrors) $('preview').textContent+=
             ($('preview').textContent?' · ':'')+'Figure errors omitted ('+p.figureErrors+')';
@@ -328,6 +361,7 @@ async function start() {
     const {rows}=await opticsData();
     let tree,currentLine,currentMaps;
     const display=await renderer(device,sim,materials,k=>tree?.reveal(k));
+    const waves=waveView(device,sim,makePlot,sizeStrip);
     let config,mode='adaptive',sigma=1.5,paused=false,revision=0,applied=-1;
     let dirty=true,busy=false,scheduled=0,changed=0;
     let latest=null,waiting=null,notify=()=>{},automatic=true,staged=false,launches=0;
@@ -365,6 +399,7 @@ async function start() {
     }
     function change(scanning=false,force=false,rays=0) {
         cancel();
+        waves.invalidate(config);
         if(config.magnet?.undulator || config.steps?.some(n=>n.emission?.magnet?.undulator)) {
             $('error').hidden=true;
             $('restart').disabled=false;
@@ -412,6 +447,7 @@ async function start() {
         if(scene.magnet) config.magnet=structuredClone(scene.magnet);
         if(scene.figures) config.figures=structuredClone(scene.figures);
         currentLine=currentMaps=null;
+        applied=-1;
         document.body.classList.toggle('layout',!!config.layout);
         document.querySelector('aside').scrollTop=0;
         colors.reset(config.name);
@@ -455,7 +491,9 @@ async function start() {
         },display.centerElement);
         link.elements(tree,config);
         restoring=false;
+        if(config.layout && $('viewport').classList.contains('folded')) $('foldScene').click();
         if(config.layout) {
+            waves.reset(config);
             revision++;
             const nodes=config.layout;
             const line={nodes,count:nodes.length,screen:nodes.length-1,start:[0,0,0],xmlSteps:true};
@@ -469,6 +507,7 @@ async function start() {
             return;
         }
         parameters(config,()=>{tree.sync();change();},sync,link);
+        waves.reset(config,link);
         colors.configure(link);
         link.field('smooth',()=>mode,setSmoothing,v=>buttons.some(b=>b.dataset.mode===v),'adaptive');
         link.field('blur',()=>sigma,v=>{showBlur(v);sigma=v;},v=>v>=.1 && v<=4,1.5);
@@ -608,6 +647,7 @@ async function start() {
                 if(config.jj && applied<0) bar.scrollLeft=bar.scrollWidth;
                 if(!recolor) colors.setLimits(sim.limits,sim.selection);
                 applied=current;
+                waves.aligned(config,sim.line,maps);
                 dirty=true;
             }
         } else if(recolor) {

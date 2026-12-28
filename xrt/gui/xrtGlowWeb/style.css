@@ -35,8 +35,8 @@ select{min-width:210px;color:#f1f5fb;padding-right:18px}
 progress{position:absolute;bottom:-1px;left:0;width:100%;height:2px;appearance:none;border:0}
 progress::-webkit-progress-bar{background:var(--rule)}
 progress::-webkit-progress-value{background:var(--accent)}
-main{height:calc(100dvh - 70px);display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:minmax(360px,1fr) clamp(240px,33vh,355px)}
-aside{grid-column:2;grid-row:1/3;border-left:1px solid var(--rule);padding:0 21px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#39516a transparent}
+main{height:calc(100dvh - 70px);display:grid;grid-template-columns:minmax(0,1fr) 316px}
+aside{grid-column:2;grid-row:1/4;border-left:1px solid var(--rule);padding:0 21px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#39516a transparent}
 .title,.plotTitle,.pair,.meta{justify-content:space-between}
 aside .title{padding:16px 0}
 #reset{background:none;border:none;color:var(--accent);padding:3px}
@@ -130,12 +130,12 @@ canvas{width:100%;height:100%;display:block}
 #scaleActions #resetScale{padding:5px}
 #viewport.inspecting #scales{display:none}
 #error{left:8%;right:8%;top:20%;color:#ffbe93;background:#321d19;border:1px solid #a46750;padding:20px;border-radius:10px;white-space:pre-wrap;max-height:65%;overflow:auto}
-#footprints{border-top:1px solid var(--rule);display:flex;flex-direction:column;padding:15px 20px 18px;gap:13px}
-#footprints .title{gap:18px;justify-content:start}
+#footprints,#waveStrip{border-top:1px solid var(--rule);display:flex;flex-direction:column;padding:15px 20px 18px;gap:13px;min-height:0}
+:is(#footprints,#waveStrip) .title{gap:16px;justify-content:start}
 .key,#transmission{font-size:12px;color:var(--caption);gap:7px}
 .key i{width:110px;height:7px;border-radius:3px;background:linear-gradient(to right,var(--zero),#262e82,#1473e0,#0acfe0,#61f087,#fae83d,#ff7d1c,#fa2117)}
 #transmission{margin-left:auto}
-#plots{display:flex;gap:14px;min-height:0;flex:1}
+#plots,#wavePlots{display:flex;gap:14px;min-height:0;flex:1}
 article{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 .plotTitle{font-size:13px;font-weight:600}
 .plotTitle span,.meta{color:var(--muted);font-size:11.5px;font-weight:400}
@@ -179,7 +179,7 @@ input[type=range]{margin:3px 0 5px}
 #scaleActions span{display:none}
 main{grid-template-columns:minmax(0,1fr) 274px}aside{padding:0 14px}
 header{padding:0 15px;gap:16px}.scene{padding-left:14px}
-#plots{gap:9px}#footprints{padding:12px}
+#plots,#wavePlots{gap:9px}#footprints,#waveStrip{padding:12px}
 .meta{font-size:11px}.brand small{display:none}
 }
 @media(max-width:920px){
@@ -187,9 +187,9 @@ main{height:auto;display:flex;flex-direction:column}
 header{flex-wrap:wrap;height:auto;gap:10px;padding:10px 14px}
 .run{margin-left:0}
 #viewport{height:55vw;min-height:335px}
-#footprints{order:1}
+#footprints,#waveStrip{order:1}
 aside{order:2;border:0;padding-bottom:20px}
-#plots{display:grid;grid-template-columns:1fr 1fr}
+#plots,#wavePlots{display:grid;grid-template-columns:1fr 1fr}
 article{height:220px}article.expanded{height:auto;inset:12% 3%}
 .scene{border:0;padding-left:0;font-size:0;margin-left:auto}
 select{font-size:13px;min-width:130px}
@@ -224,13 +224,13 @@ select{font-size:13px;min-width:130px}
 .inspecting #hardware{display:none}
 .plotTitle strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:inherit}
 .plotTitle span,.meta span:last-child{flex:none}
-#plotScroll{display:flex;gap:5px}
-#plotScroll button{padding:2px 5px}
+#plotScroll,#waveScroll{display:flex;gap:5px}
+#plotScroll button,#waveScroll button{padding:2px 5px}
 @media(min-width:921px){
-    #plots{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--track) transparent;
+    :is(#plots,#wavePlots){overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--track) transparent;
         scroll-padding-right:var(--step)}
-    #plots.scrollable article:not(.expanded){flex:0 0 var(--slot)}
-    #plots.scrollable .detector:not(.expanded){order:1;position:sticky;right:0;background:var(--bg);
+    :is(#plots,#wavePlots).scrollable article:not(.expanded){flex:0 0 var(--slot)}
+    :is(#plots,#wavePlots).scrollable .detector:not(.expanded){order:1;position:sticky;right:0;background:var(--bg);
         z-index:1;box-shadow:-8px 0 var(--bg)}
 }
 article{container-type:inline-size}
@@ -375,5 +375,72 @@ body.layout #viewport{grid-row:1/3}
 body.layout :is(#colors,#footprints,#smoothing,#controls,#inspect,#toggle,#restart,#progress,#preview,#materialOption,#figureOption),
 body.layout .toolbar label:has(#rays,#caustic){display:none}
 body.layout #project{border-top:none}
+
+/* Keep the controls accessible when any section is collapsed. */
+button.fold{white-space:nowrap;font:inherit;color:inherit;border:0;background:none;padding:0;gap:8px}
+.fold::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);margin:0 3px}
+.fold[aria-expanded=false]::before{transform:rotate(-45deg)}
+button.fold:hover,#foldScene:hover{color:var(--accent);background:none}
+#foldScene{font-weight:600}
+body.layout #foldScene{display:none}
+#waveOption{margin:6px 0 10px;font-size:12px}
+#waveOption>label{display:flex;align-items:center;gap:6px;cursor:pointer}
+#waveOption:has(input:disabled)>label{color:var(--muted);cursor:default}
+#waveReason{font-size:11.5px;color:var(--muted);margin:3px 0 0 25px}
+#waveReason:empty{display:none}
+#waveSettings{margin:7px 0 0 25px}
+#waveEnergy{width:94px}
+#waveTolerance{margin-left:auto}
+#waveSummary,.waveCheck{font-size:11.5px;line-height:1.35;color:var(--accent);overflow:hidden;
+    white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#waveSummary{padding:3px 8px;max-width:45%}
+#wavePlots .waveCheck{flex:none;min-height:1.35em}
+#wavePlots .meta span:first-child{overflow:hidden;text-overflow:ellipsis}
+#waveDetails{background:var(--bg);color:var(--ink);border:1px solid var(--outline);border-radius:10px;
+    padding:20px;width:min(1020px,94vw);max-height:90vh;font-size:13px}
+#waveDetails::backdrop{background:#030912a6}
+#waveDetails p{color:var(--caption);margin:12px 0 0}
+.waveTable{overflow:auto;max-height:54vh;margin:15px 0}
+.waveTable table{border-collapse:collapse;white-space:nowrap;width:100%;text-align:right;font-size:12px}
+.waveTable :is(th,td){padding:7px 8px;border-bottom:1px solid var(--rule)}
+.waveTable th{position:sticky;top:0;background:var(--field);color:var(--caption)}
+.waveTable tr>:nth-child(-n+3){text-align:left}
+:is(#waveSummary,.waveCheck,#waveDetails td).warning{color:#ffc878}
+[data-theme=light] :is(#waveSummary,.waveCheck,#waveDetails td).warning{color:#904705}
+@media(max-width:760px){#waveSummary{max-width:39%;font-size:10px;padding:3px}}
+#waveSettings label.pair{margin-top:6px;justify-content:flex-start}
+#wavePropagation,#focusGrid{flex:1;min-width:0}
+#waveStatus{font-size:12px;color:var(--caption);min-width:0;overflow-wrap:anywhere}
+#waveScroll{margin-left:auto}
+#wavePlots .plot:before{content:attr(data-message);position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:12px;text-align:center}
+#wavePlots .plot[data-message]:after{display:none}
+#wavePlots .meta span{white-space:nowrap}
+#wavePlots .meta span:last-child{color:var(--accent)}
+#wavePlots :is(.plotTitle,.meta) span.sensitive{color:#ffc878}
+[data-theme=light] #wavePlots :is(.plotTitle,.meta) span.sensitive{color:#904705}
+#wavePlots .plot{background:var(--zero)}
+main:has(#waveStrip:not([hidden])) :is(#footprints,#waveStrip){padding-block:7px 9px;gap:6px}
+:is(#footprints,#waveStrip).folded{padding-block:5px!important;height:36px}
+.folded :is(#plots,#wavePlots,#plotScroll,#waveScroll){display:none}
+#viewport.folded{height:36px;min-height:36px;background:var(--bg)}
+#viewport.folded>:not(.toolbar,#error),#viewport.folded .label{visibility:hidden!important}
+#viewport.folded .toolbar{top:8px}
+#viewport.folded .toolbar>:not(#foldScene){display:none}
+@media(min-width:921px){
+    main{--worldRow:minmax(320px,1fr);--plotRow:clamp(224px,33vh,355px);--waveRow:0px;
+        grid-template-rows:var(--worldRow) var(--rayRow,var(--plotRow)) var(--waveRow)}
+    main:has(#waveStrip:not([hidden],.folded)){--waveRow:var(--plotRow)}
+    main:where(:has(#waveStrip:not([hidden],.folded)):has(#footprints:not(.folded))){
+        --worldRow:minmax(285px,1fr);--plotRow:clamp(182px,27vh,305px)}
+    main:has(#footprints.folded){--rayRow:36px}
+    main:has(#waveStrip.folded:not([hidden])){--waveRow:36px}
+    main:has(#viewport.folded){--worldRow:36px;--plotRow:minmax(210px,1fr)}
+    body.layout main{grid-template-rows:1fr 0 0}
+}
+@media(max-width:700px){
+    #footprints .key{display:none}
+    #waveStrip .title{gap:8px}
+    #waveStatus{font-size:10px}
+}
 @media(max-width:1100px){.scene{gap:7px}.scene label{display:none}#libraries{padding:6px 8px}#scene{width:185px}}
 @media(max-width:520px){.scene{width:100%}#scene{flex:auto;min-width:0}#libraries{font-size:13px}}

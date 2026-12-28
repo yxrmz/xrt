@@ -448,6 +448,7 @@ async function run(browser) {
         const {pathFloats,maxElements}=await import('./propagation.js');
         const {readQook}=await import('./qook.js');
         const {scanURL,compatibility}=await import('./library.js');
+        const check=(ok,why)=>{if(!ok)throw Error(why);};
         const catalog=await scanURL('./templates/catalog.json');
         const projects=await Promise.all(catalog.files.map(async item=>readQook(await item.read(),item.path)));
         const scenes=['glow_toroid.xml','toroid_focus.xml','toroid_focus_lips.xml','BioXAS_Main.xml']
@@ -458,9 +459,44 @@ async function run(browser) {
                 throw Error('Update compatibility.json for '+project.name+' to '+actual);
             if(!project.xml.length) throw Error('Empty '+project.name);
             if(project.layout && project.layout.length!==project.xml.length) throw Error('Incomplete layout');
+            if(project.name==='P02_PD.xml') {
+                const at=name=>project.layout.find(n=>n.name===name);
+                check(project.layout.length===12 && project.reason.includes('Powder diffraction'),
+                    'P02 full layout must stop at the powder sample');
+                check(Math.abs(at('LP2').center[0]-529.19832)<.001 &&
+                    Math.abs(at('PowderSample').center[0]-529.19832)<.001,
+                    'P02 horizontal Laue offset');
+                check(project.sourcePaths[0].steps.at(-1).name==='Slit_EH','P02 illumination at the slit');
+            }
         }
         const device=await (await navigator.gpu.requestAdapter()).requestDevice();
         const sim=await simulation(device);
+        // A plane wave on two parallel, tilted faces, close to the BioXAS
+        // DCM geometry. Test well inside the reflected aperture but far off
+        // axis, where a single whole-row estimate misses the stationary point.
+        const {waveGPU}=await import('./waveGPU.js');
+        const gpu=await waveGPU(device,sim,()=>true);
+        async function flatGap(nx) {
+            const ny=193,s=.4036,c=Math.sqrt(1-s*s),k=2*Math.PI*8000/.001239841984332;
+            const dx=12/(nx-1),dy=4.6/(ny-1);
+            const points=new Float32Array(12*nx*ny);
+            for(let j=0;j<ny;j++) for(let i=0;i<nx;i++) {
+                const x=-6+i*dx,y=-2.3+j*dy;
+                points.set([x,y*c,y*s,0,0,s,-c,s,1,0],12*(j*nx+i));
+            }
+            const receivers=[];
+            for(let j=-10;j<=10;j++) for(let i=0;i<=12;i++) {
+                const x=4.1+i*.1,y=j*.15;
+                receivers.push(x,16.11+y*c,y*s,0);
+            }
+            const field=await gpu.integrate(points,new Float32Array(receivers),nx,ny,k);
+            for(let i=0;i<field.length;i+=2) {
+                const a=k*dx*dy/(4*Math.PI)*Math.hypot(field[i],field[i+1]);
+                if(!(Math.abs(a-1)<.02)) throw Error('Short gap amplitude at '+nx+' × '+ny+' = '+a);
+            }
+        }
+        await flatGap(193);
+        await flatGap(385);
         const crystalProjects=projects.filter(p=>p.name.startsWith('1crystal'));
         for(const p of crystalProjects) {
             if(!p.singleCrystal || p.energies.join()!=='9990,10010') throw Error('Single crystal XML');
@@ -493,7 +529,66 @@ async function run(browser) {
         }
         const rows=[];
         const sum=a=>a.reduce((s,v)=>s+v,0);
-        const check=(ok,why)=>{if(!ok)throw Error(why);};
+        const powder=projects.find(p=>p.name==='P02_PD.xml').sourcePaths[0];
+        // A horizontal on-axis polarization is pi in the horizontal
+        // diffraction plane. Keep the Si(111) setting fixed while
+        // probing Si(333). Desktop CrystalFromCell references.
+        for(const [energy,power] of [[60000,.91398667],[180000,.61265117]]) {
+            await sim.reset({...powder,magnet:null,widths:[0,0,0,0],distE:'lines',
+                energies:[energy],alignmentRays:batch});
+            const {nodes,screen}=sim.line;
+            const hits=await read(sim.paths),start=4+4*maxElements;
+            check(screen===6 && nodes[3].laue===3 && nodes[4].laue===3 &&
+                Math.abs(nodes[3].pitch-Math.PI/2-.03302678)<1e-7 &&
+                Math.abs(nodes[4].center[0]-529.19835)<.001 &&
+                Math.abs(nodes[screen].center[0]-529.19835)<.001,'Laue double deflection');
+            check(Math.abs(hits[start+3]-power)<.0001 &&
+                Math.abs(hits[start+screen]-power**2)<.0002,'Laue power at '+energy);
+            if(energy===60000) {
+                const theta=.033026780255381666;
+                const sine=Math.fround(nodes[3].braggEnergy/energy);
+                const data=new Float32Array([-1,0,1].flatMap(x=>{
+                    const a=theta+x*1e-6;
+                    return [0,0,Math.cos(a),sine-Math.sin(a)];
+                }));
+                const field=await gpu.factors(data,3,0,false);
+                const expected=[-.897282,.003754,-.898151,.003774,
+                    .401649,-.870528,.400503,-.868092,.578328,.686051,.578899,.686705];
+                check(field.every((v,i)=>Math.abs(v-expected[i])<.00002),'Laue complex rocking curve');
+                // FP64 two-beam TT, 200 µm symmetric Si(111), +1.25 µrad.
+                // An incident Gaussian narrow across the diffraction plane
+                // resolves the transverse phase acquired inside the plate.
+                const {laueResponse}=await import('./laue.js');
+                // Each local direction must select its own complex σ,π
+                // coefficient, including off-axis points on the same grid.
+                const points={node:{...nodes[3],laueModel:'pointwise'},mid:1,
+                    samples:[-1,0,1].map(x=>{
+                        const a=theta+x*1e-6,[,y,z]=nodes[3].axes;
+                        return {direction:y.map((v,j)=>-v*Math.sin(a)-z[j]*Math.cos(a))};
+                    })};
+                const local=await laueResponse(gpu,sim.line,points,3,energy,()=>true);
+                check(local.length===expected.length &&
+                    local.every((v,i)=>Math.abs(v-expected[i])<.00002) &&
+                    Math.abs(points.efficiency[1]-power)<.00002,'Pointwise Laue amplitudes');
+                const nx=63,ny=255,mid=(nx*ny-1)/2,dx=.000032,dy=.0002;
+                const angle=theta+1.25e-6,v=-Math.sin(angle),samples=[];
+                const beam=new Float32Array(2*nx*ny);
+                for(let j=0;j<ny;j++) for(let i=0;i<nx;i++) {
+                    const x=(i-31)*dx,y=(j-127)*dy;
+                    samples.push({pos:[x,y,0],direction:[0,v,-Math.cos(angle)],path:y*v});
+                    beam[2*(j*nx+i)]=Math.exp(-.25*((x/.0001)**2+(y/.0017)**2));
+                }
+                const node={...nodes[3],axes:[[1,0,0],[0,1,0],[0,0,1]],exitDepth:nodes[3].thickness};
+                const g={node,nx,ny,mid,dx,dy,samples,field:beam,pi:beam.slice()};
+                await laueResponse(gpu,sim.line,g,3,energy,()=>true);
+                for(const [i,re,im,rp,ip] of [[mid,-.48223438,.10504253,-.48347941,.10532590],
+                    [137*nx+34,-.36745514,-.14616719,-.36815032,-.14531925],
+                    [112*nx+37,-.10862019,.15250599,-.10907067,.15205671]]) {
+                    check(Math.hypot(g.field[2*i]-re,g.field[2*i+1]-im,
+                        g.pi[2*i]-rp,g.pi[2*i+1]-ip)<.00002,'Complex Laue exit field');
+                }
+            }
+        }
         async function fourCrystals() {
             const p=projects.find(p=>p.name==='4crystals.xml');
             check(p.steps.length===8 && p.steps[2].alpha===.25 && p.steps[3].alpha===-.25,
@@ -1257,8 +1352,31 @@ async function run(browser) {
             return {z,rays};
         }
         const gratings=await compareGratings();
+        const softi=projects.find(p=>p.name==='SoftiMAX_CXI.xml');
+        check(softi.energies.join()==='280,280','Missing fixedEnergy for SoftiMAX');
+        // Check signed lobes and both quadratures before normalization can
+        // hide a lost phase or a grating amplitude applied as intensity.
+        const field=await gpu.undulator(softi,280,new Float64Array([0,0,3e-5,3e-5,8e-5,8e-5]));
+        check(field[1]>0 && Math.abs(field[5]/field[1]-.2927)<.002 &&
+            Math.abs(field[9]/field[1]+.0472)<.002 && field[7]<0 && field[11]>0,
+            'Signed zero-spread undulator field');
+        const angle=(2*softi.steps[3].pitch+softi.steps[4].pitch)*180/Math.PI;
+        const blaze=await gpu.blaze(softi.steps[4].grating,280,[angle]);
+        // FP64 grating_reduced._solve_reduced, symmetric orders −25…25.
+        check([-.61490779,.09392949,-.61080860,.08380201].every((v,j)=>Math.abs(blaze[j]-v)<2e-4),
+            'Complex grating order or normalization mismatch');
+        await sim.reset(softi);
+        const cxi=await read(sim.paths),softiRays=[];
+        for(let i=0;i<2048;i++) {
+            const j=i*pathFloats,screen=j+4*(sim.line.screen+1),power=j+4+4*maxElements;
+            check(cxi[j+3]===0,'SoftiMAX energy offset');
+            if(cxi[j+4*5+3]>0)
+                check(Math.abs(cxi[power+4]-.4*cxi[power+3])<1e-6,'SoftiMAX grating efficiency');
+            softiRays.push([cxi[j],cxi[j+1],cxi[j+4],cxi[j+6],cxi[screen+3],
+                cxi[screen],cxi[screen+2],cxi[power+sim.line.screen]]);
+        }
         device.destroy();
-        return {rows,coefficients,ge,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,undulators,
+        return {rows,coefficients,ge,lensRays,gridRays,balderRays,balderCoefficients,...alignmentData,gratings,undulators,softiRays,
             scenes:scenes.map(({xml,coefficients,...config})=>config)};
     });
     // Mounted beamlines must be inspectable from every side, independent of the

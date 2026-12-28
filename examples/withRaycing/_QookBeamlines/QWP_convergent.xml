@@ -1,0 +1,338 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+    <Beams type="prop">
+        <None type="flat" />
+        <GeometricSource_global type="flat" />
+        <FEMovableMaskLT_local type="flat" />
+        <FEMovableMaskRB_local type="flat" />
+        <DCM_global type="flat" />
+        <DCM_local1 type="flat" />
+        <DCM_local2 type="flat" />
+        <FSM1_local type="flat" />
+        <VFM_global type="flat" />
+        <VFM_local type="flat" />
+        <FlatMirror_global type="flat" />
+        <FlatMirror_local type="flat" />
+        <QWPslit_local type="flat" />
+        <QWP_global type="flat" />
+        <QWP_local type="flat" />
+        <FSM2_local type="flat" />
+    </Beams>
+    <Materials type="prop">
+        <Si111 type="value">
+            <properties type="prop">
+                <tK type="param">102.14999999999998</tK>
+                <hkl type="param">[1, 1, 1]</hkl>
+                <d type="param">3.1346665850123956</d>
+                <elements type="param">['Si']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <rho type="param">0</rho>
+                <t type="param">None</t>
+                <factDW type="param">1.0</factDW>
+                <geom type="param">Bragg reflected</geom>
+                <table type="param">Chantler total</table>
+                <name type="param">Si111</name>
+                <volumetricDiffraction type="param">False</volumetricDiffraction>
+                <useTT type="param">False</useTT>
+                <nu type="param">None</nu>
+                <mosaicity type="param">0</mosaicity>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.CrystalSi</_object>
+        </Si111>
+        <Diamond type="value">
+            <properties type="prop">
+                <a type="param">3.566790057776252</a>
+                <hkl type="param">[1, 1, 1]</hkl>
+                <d type="param">2.0592872</d>
+                <V type="param">None</V>
+                <elements type="param">['C']</elements>
+                <quantities type="param">[1.0]</quantities>
+                <rho type="param">0</rho>
+                <t type="param">0.05</t>
+                <factDW type="param">1.0</factDW>
+                <geom type="param">Laue transmitted</geom>
+                <table type="param">Chantler total</table>
+                <name type="param">Diamond</name>
+                <volumetricDiffraction type="param">False</volumetricDiffraction>
+                <useTT type="param">False</useTT>
+                <nu type="param">None</nu>
+                <mosaicity type="param">0</mosaicity>
+                <efficiency type="param">None</efficiency>
+                <efficiencyFile type="param">None</efficiencyFile>
+                <refractiveIndex type="param">None</refractiveIndex>
+            </properties>
+            <_object type="object">xrt.backends.raycing.materials.CrystalDiamond</_object>
+        </Diamond>
+    </Materials>
+    <beamLine type="value">
+        <properties type="prop">
+            <azimuth type="param">0.0</azimuth>
+            <height type="param">0</height>
+            <alignE type="param">9000.0</alignE>
+            <name type="param">beamLine</name>
+        </properties>
+        <_object type="object">xrt.backends.raycing.BeamLine</_object>
+        <GeometricSource type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">GeometricSource</name>
+                <center type="param">[0.0, 0.0, 0.0]</center>
+                <nrays type="param">100000</nrays>
+                <distE type="param">flat</distE>
+                <uniformRayDensity type="param">False</uniformRayDensity>
+                <filamentBeam type="param">False</filamentBeam>
+                <distx type="param">normal</distx>
+                <dx type="param">0.1</dx>
+                <disty type="param">None</disty>
+                <dy type="param">0</dy>
+                <distz type="param">normal</distz>
+                <dz type="param">2.0</dz>
+                <distxprime type="param">normal</distxprime>
+                <dxprime type="param">0.00075</dxprime>
+                <distzprime type="param">normal</distzprime>
+                <dzprime type="param">0</dzprime>
+                <energies type="param">[9000.0, 9002.5]</energies>
+                <polarization type="param">horizontal</polarization>
+            </properties>
+            <_object type="object">xrt.backends.raycing.sources.GeometricSource</_object>
+            <shine type="prop">
+                <parameters type="prop">
+                    <toGlobal type="param">True</toGlobal>
+                    <withAmplitudes type="param">False</withAmplitudes>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.sources.GeometricSource.shine</_object>
+                <output type="prop">
+                    <beamGlobal type="param">GeometricSource_global</beamGlobal>
+                </output>
+            </shine>
+        </GeometricSource>
+        <FEMovableMaskLT type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FEMovableMaskLT</name>
+                <center type="param">[0.0, 10000.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+                <blades type="param">{'left': -7.6, 'top': 1.35}</blades>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">GeometricSource_global</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">FEMovableMaskLT_local</beamLocal>
+                </output>
+            </propagate>
+        </FEMovableMaskLT>
+        <FEMovableMaskRB type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FEMovableMaskRB</name>
+                <center type="param">[0.0, 10500.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+                <blades type="param">{'right': 7.975, 'bottom': -1.4125}</blades>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">GeometricSource_global</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">FEMovableMaskRB_local</beamLocal>
+                </output>
+            </propagate>
+        </FEMovableMaskRB>
+        <DCM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">DCM</name>
+                <center type="param">[0.0, 21000.0, 0.0]</center>
+                <pitch type="param">0</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-1000.0, 1000.0]</limPhysX>
+                <limPhysY type="param">[-1000.0, 1000.0]</limPhysY>
+                <bragg type="param">0.22154449422563327</bragg>
+                <cryst2longTransl type="param">0</cryst2longTransl>
+                <cryst2perpTransl type="param">7.6878981418990815</cryst2perpTransl>
+                <limPhysX2 type="param">[-1000.0, 1000.0]</limPhysX2>
+                <limPhysY2 type="param">[-1000.0, 1000.0]</limPhysY2>
+                <material type="param">Si111</material>
+                <surface type="param">['Si111']</surface>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.DCM</_object>
+            <double_reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">GeometricSource_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.DCM.double_reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">DCM_global</beamGlobal>
+                    <beamLocal1 type="param">DCM_local1</beamLocal1>
+                    <beamLocal2 type="param">DCM_local2</beamLocal2>
+                </output>
+            </double_reflect>
+        </DCM>
+        <FSM1 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSM1</name>
+                <center type="param">[0.0, 21700.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">DCM_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSM1_local</beamLocal>
+                </output>
+            </expose>
+        </FSM1>
+        <VFM type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">VFM</name>
+                <center type="param">[0.0, 24000.0, 15.0]</center>
+                <pitch type="param">0.004</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-1000.0, 1000.0]</limPhysX>
+                <limPhysY type="param">[-1000.0, 1000.0]</limPhysY>
+                <R type="param">6000000.0</R>
+                <r type="param">64.0</r>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.ToroidMirror</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">DCM_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.ToroidMirror.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">VFM_global</beamGlobal>
+                    <beamLocal type="param">VFM_local</beamLocal>
+                </output>
+            </reflect>
+        </VFM>
+        <FlatMirror type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FlatMirror</name>
+                <center type="param">[0.0, 26000.0, 31.0]</center>
+                <pitch type="param">-0.004</pitch>
+                <roll type="param">0</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">3.141592653589793</positionRoll>
+                <limPhysX type="param">[-1000.0, 1000.0]</limPhysX>
+                <limPhysY type="param">[-1000.0, 1000.0]</limPhysY>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.OE</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">VFM_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.OE.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">FlatMirror_global</beamGlobal>
+                    <beamLocal type="param">FlatMirror_local</beamLocal>
+                </output>
+            </reflect>
+        </FlatMirror>
+        <QWPslit type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">QWPslit</name>
+                <center type="param">[0.0, 32900.0, 0.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+                <blades type="param">{'left': -5.0, 'right': 5.0, 'bottom': 11.0, 'top': 51.0}</blades>
+            </properties>
+            <_object type="object">xrt.backends.raycing.apertures.RectangularAperture</_object>
+            <propagate type="prop">
+                <parameters type="prop">
+                    <beam type="param">FlatMirror_global</beam>
+                    <needNewGlobal type="param">False</needNewGlobal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.apertures.RectangularAperture.propagate</_object>
+                <output type="prop">
+                    <beamLocal type="param">QWPslit_local</beamLocal>
+                </output>
+            </propagate>
+        </QWPslit>
+        <QWP type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">QWP</name>
+                <center type="param">[0.0, 33000.0, 31.0]</center>
+                <pitch type="param">1.9118079127867416</pitch>
+                <roll type="param">0.7853981633974483</roll>
+                <yaw type="param">0</yaw>
+                <positionRoll type="param">0</positionRoll>
+                <limPhysX type="param">[-1000.0, 1000.0]</limPhysX>
+                <limPhysY type="param">[-1000.0, 1000.0]</limPhysY>
+                <material type="param">Diamond</material>
+            </properties>
+            <_object type="object">xrt.backends.raycing.oes.LauePlate</_object>
+            <reflect type="prop">
+                <parameters type="prop">
+                    <beam type="param">FlatMirror_global</beam>
+                    <needLocal type="param">True</needLocal>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.oes.LauePlate.reflect</_object>
+                <output type="prop">
+                    <beamGlobal type="param">QWP_global</beamGlobal>
+                    <beamLocal type="param">QWP_local</beamLocal>
+                </output>
+            </reflect>
+        </QWP>
+        <FSM2 type="value">
+            <properties type="prop">
+                <bl type="param">beamLine</bl>
+                <name type="param">FSM2</name>
+                <center type="param">[0.0, 36000.0, 31.0]</center>
+                <x type="param">auto</x>
+                <z type="param">auto</z>
+            </properties>
+            <_object type="object">xrt.backends.raycing.screens.Screen</_object>
+            <expose type="prop">
+                <parameters type="prop">
+                    <beam type="param">QWP_global</beam>
+                    <onlyPositivePath type="param">False</onlyPositivePath>
+                </parameters>
+                <_object type="object">xrt.backends.raycing.screens.Screen.expose</_object>
+                <output type="prop">
+                    <beamLocal type="param">FSM2_local</beamLocal>
+                </output>
+            </expose>
+        </FSM2>
+    </beamLine>
+    <FigureErrors type="prop" />
+    <plots type="value" />
+    <run_ray_tracing type="prop">
+        <plots type="param">plots</plots>
+        <repeats type="param">1</repeats>
+        <backend type="param">raycing</backend>
+        <beamLine type="param">beamLine</beamLine>
+        <processes type="param">1</processes>
+        <_object type="param">xrt.runner.run_ray_tracing</_object>
+    </run_ray_tracing>
+    <description>Convergent 9 keV geometry from 05_QWP/07_convergent_LT_slit.py at the nominal plate pitch. Vertically parallel geometric source, Si(111) DCM, focusing and deflecting mirrors, slit and a 50 µm diamond (111) quarter-wave plate in Laue transmission.</description>
+</Project>

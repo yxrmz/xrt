@@ -223,7 +223,7 @@ export async function renderer(device,sim,presets,reveal) {
     ]);
     const canvas=document.querySelector('#world');
     const axesCanvas=document.querySelector('#localAxes');
-    const plots=[...document.querySelectorAll('.plot canvas')];
+    const plots=[...document.querySelectorAll('#plots .plot canvas')];
     const labels=[...document.querySelectorAll('#labels .label')];
     const contexts=[canvas,...plots].map(el=>{
         const ctx=el.getContext('webgpu');

@@ -2,7 +2,8 @@
 // Each ray is a pure function of its index. Only the first batch is retained.
 // Centers and axes are expressed in the source frame. W components store
 // the kind, upstream indices and face flags (1 round, 2 DCM exit, 3 grating,
-// 4 asymmetric crystal, 5 round asymmetric crystal).
+// 4 asymmetric crystal, 5 round asymmetric crystal, 6 elliptical cylinder,
+// 7 flat symmetric Laue reflector).
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f,
@@ -46,6 +47,30 @@ const MAP_BINS=65536u*MAX_MAPS;
 @group(0) @binding(9) var<storage,read_write> rayColors: array<vec4f>;
 
 @group(0) @binding(14) var<storage,read_write> sums: array<atomic<u32>>;
+
+// Reuse the resolved optical tables for a separate coherent sigma field.
+// Each job supplies the incident cosine and, on the first surface, source
+// angles. Writing a private buffer leaves the pilot and ray counts intact.
+@group(0) @binding(17) var<uniform> waveInfo:vec4f;
+@group(0) @binding(18) var<storage,read_write> waveNodes:array<vec4f>;
+@compute @workgroup_size(64)
+fn waveFactors(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>=arrayLength(&waveNodes) {return;}
+    let sample=waveNodes[id.x];
+    let e=model.nodes[u32(waveInfo.x)];
+    var a=vec4f(1,0,1,0);
+    if waveInfo.x>0. && e.curve.w>0. {
+        if e.z.w==7 {
+            // One continuous lattice order over the coherent pupil.
+            if waveInfo.w>0. {a=laueExit(e,waveInfo.y,sample);}
+            else {a=laueReflection(e,waveInfo.y,sample.z,sample.w,1u).f;}
+        } else {a=amplitudes(e,waveInfo.y,sample.z);}
+    }
+    if waveInfo.z>0. {
+        a*=sqrt(density(model.start.w+waveInfo.y,sample.x,sample.y).x);
+    }
+    waveNodes[id.x]=a;
+}
 
 fn hash(seed: u32) -> u32 {
     var x = seed;
@@ -209,7 +234,7 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     var normal=vec3f(0,0,1);
     q.z=0;
     let distorted=e.z.w<=1 && e.outer.w<0.;
-    if e.curve.y!=0 || distorted {
+    if e.curve.y!=0 || distorted || e.z.w==6 {
         let r=e.curve.x;
         let R=e.curve.y;
         for(var it=0;it<8;it++) {
@@ -217,7 +242,17 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
             // BentFlatMirror is flat across X and pinned at the physical
             // ends. Toroids add sagittal curvature and pass through z=0.
             var sag=0.;
-            if R!=0 {
+            if e.z.w==6 {
+                // Exact elliptical cylinder. Differentiate the implicit
+                // conic to obtain the slope without subtracting close roots.
+                let a=e.outer.x;
+                let b=e.outer.y;
+                let discriminant=1.-q.y*(2.*b+e.outer.z*q.y);
+                if discriminant<=0. {return missed;}
+                let root=sqrt(discriminant);
+                sag=a*q.y*q.y/(1.-b*q.y+root);
+                normal.y=-(a*q.y+b*sag)/root;
+            } else if R!=0 {
                 normal=vec3f(0,-q.y/R,1);
                 if r!=0 {
                     if abs(q.x)>=r {return missed;}
@@ -381,7 +416,8 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         let parent=f32(ray.previous+1u);
         if e.center.w==1 {
             if outside(hit.origin.xz,e.outer) {beams[k]=ray;continue;}
-            if outside(hit.origin.xz,e.bounds) {
+            if outside(hit.origin.xz,e.bounds) ||
+                (e.z.w==1 && dot(hit.origin.xz,hit.origin.xz)>e.bounds.y*e.bounds.y) {
                 h.points[k]=vec4f(hit.origin,-parent);
                 continue;
             }
@@ -391,7 +427,7 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         }
         if e.z.w==3 {
             hit.direction=diffract(e,i,k,model.start.w+h.angles.w,hit.origin,ray.direction,surface);
-        } else if e.z.w>=4 {
+        } else if e.z.w==4 || e.z.w==5 {
             // The cut tilts H towards local +Y. The tangential shift is
             // lambda/d * sin(alpha), independent of the material toggle.
             let s=e.outer.x+(e.outer.y-e.outer.x*h.angles.w)/(model.start.w+h.angles.w);
@@ -400,7 +436,25 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         if e.curve.z!=0 {h.angles.z=f32(k);}
         h.points[k]=vec4f(hit.origin,parent);
         var state=polarization[ray.previous];
-        if e.curve.w>0. {
+        if e.z.w==7 {
+            let d=normalize(ray.direction);
+            let signH=select(1.,-1.,dot(d,e.y.xyz)>0.);
+            let plane=signH*e.y.xyz;
+            let offset=h.angles.w;
+            let eV=model.start.w+offset;
+            let sineB=e.outer.x+(e.outer.y-e.outer.x*offset)/eV;
+            let incident=-dot(d,surface);
+            let difference=e.outer.x+dot(d,plane);
+            var shift=2.*sineB;
+            var correction=incident-sqrt(max(0.,incident*incident-2.*shift*(sineB+dot(d,plane))));
+            if e.curve.w>0. {
+                let order=laueReflection(e,offset,incident,difference,u32(e.outer.z));
+                shift=order.shift;
+                correction=order.correction;
+                state=applyPair(state,d,plane,order.f);
+            }
+            hit.direction=normalize(d+shift*plane+correction*surface);
+        } else if e.curve.w>0. {
             state=interact(state,ray.direction,hit.direction,surface,e,h.angles.w);
         }
         polarization[k]=state;
@@ -468,6 +522,7 @@ fn pilot(@builtin(global_invocation_id) id:vec3u) {
     for(var k=0u;k<count;k++) {
         if h.points[k].w<=0 {continue;}
         measure(k,coordinates(h,k));
+        atomicAdd(&extent[4u*(MAX_MAPS+2u)+k],1u);
         lo=min(lo,h.divergence[k]);
         hi=max(hi,h.divergence[k]);
     }

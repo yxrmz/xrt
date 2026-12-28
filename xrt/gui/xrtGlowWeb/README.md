@@ -137,6 +137,7 @@ At startup Glow fetches [webglow.json](webglow.json) beside the viewer. Set
 
 The build copies the original XML files from
 [the Qook examples](../../../examples/withRaycing/_QookBeamlines/) and
+[the P02 powder diffraction example](../../../examples/withRaycing/15_XRD/P02_PD.xml), then
 generates a catalog of their relative paths. Glow resolves the catalog
 relative to the configuration and the projects relative to the catalog.
 For example, a separately hosted library can publish
@@ -204,6 +205,10 @@ a unique case-insensitive name. Include the folder for duplicate filenames.
 | --- | --- |
 | `#lens1` | The first lens example with its default XZ′ color axis |
 | `#BioXAS_Main?jj=20&axis=xp` | A square 20 µm JJ opening, colored by source X′ |
+| `#glow_toroid?waves=1&waveEnergy=9000` | Compare ray and coherent wave footprints at 9 keV |
+| `#BioXAS_Main?jj=2&waves=1&waveEnergy=8000` | Inspect diffraction from a 2 µm square JJ opening |
+| `#BioXAS_Main?jj=2&waves=1&waveEnergy=8000&fineWaves=1&waveTolerance=1` | Check every segment against a 1% tolerance |
+| `#BioXAS_Main?jj=2&waves=1&kirchhoff=auto` | Repeat with automatic short-gap transport |
 | `#canted_undulators?source=undulator02` | The second undulator's beam path |
 | `#07_round_tripod?stage.Downstream.position=0.75&scene.Downstream.motion=1` | The downstream jack at 0.75 mm with its travel indicator |
 | `#canted_undulators?detector=screen02&oe.undulator02.yaw=0.04` | All sources, with screen02 selected and a 40 mrad yaw on undulator02 |
@@ -221,6 +226,291 @@ units (mm, radians and eV). Scene keys use `scene.<XML id>.<property>`.
 Use Share to see the exact keys for a particular template. WebGlow reloads
 the XML and starts a fresh calculation. Accumulated histograms, running
 scans, detail views and personal theme preferences stay out of the link.
+
+## Wave footprints
+
+Under **Beamline**, select **Zero emittance Kirchhoff (experimental)** and
+choose a photon energy in eV. The usual upper limit is 30 keV. For an
+undulator illuminating apertures, screens and flat symmetric Laue plates,
+the selector also accepts energies up to the source's configured maximum
+when the crystal tables cover the band. The viewer runs the ray survey
+first and uses its resolved positions, orientations and footprint limits.
+Changing the wave controls leaves the geometry and ray acquisition
+unchanged. When an automatic position or angle is
+unresolved, or a layout has an unsupported element, the checkbox explains
+why propagation is unavailable.
+
+At a first aperture parallel to the undulator's transverse plane, the
+wave grid covers the intersection of the opening with the source's
+angular limits. A zero-emittance beam can occupy a small fraction of the
+ray footprint. For apertures downstream of the first illuminated surface, 128
+transmitted pilot rays suffice to estimate a wave window. The solver adds
+6% on each side, at least four Fresnel lengths and, after another slit,
+at least four first-zero diffraction widths. It clips each axis to the
+physical opening. A sparse pilot or an opening up to 0.2 mm wide retains
+the physical limits on that axis. A slit can therefore transmit a wave
+even when the ray plot is empty. Truncating a weak diffracted tail remains
+possible. For a missing blade the padded survey sets the numerical
+boundary. If the survey is sparse, the ray plot supplies that side of
+the window. A round aperture also masks samples outside its radius.
+The tooltip identifies cropped windows. The ray plots keep their own ranges.
+
+**Full Kirchhoff** defaults to **All gaps**, integrating every flight
+after the incident source field. The selector appears when a gap qualifies
+for eikonal transport. Choose **Auto** to allow short-gap transport, or
+select a specific pair to require Kirchhoff there while allowing automatic
+transport elsewhere. Screens always
+observe the preceding wavefront without becoming secondary emitters.
+
+Click **3D**, **Ray footprints** or **Wave footprints** to collapse or
+restore each section. The two strips scroll together. Click a footprint to
+enlarge it. Hover over a wave plot for the method and center, and over a
+screen for approximate widths through its peak. Check the spans below each
+plot. The wave source shows angular intensity, and a narrow slit can require
+a wider screen window than the ray footprint.
+
+Each wave image shows √(I / peak) for that surface. **Grid Δ** compares
+two runs with both surface integration orders doubled, keeping screen pixels
+fixed. It is half the sum of absolute differences between the two intensity
+maps on common nodes, each normalized to unit sum. The tooltip also gives
+the relative change in integrated intensity from coarse to fine, including
+the upstream transmission. This estimate uses projected surface areas and
+trapezoidal weights. An asterisk marks a power change above **Wave
+tolerance**. A stable normalized image can accompany substantial changes
+in power, particularly at narrow slits.
+
+Click the status beside **Wave footprints** to inspect the first unresolved
+segment and a table of checks for every receiving optic. **Wave tolerance**
+defaults to 2% and accepts 0.1%, 0.5%, 1%, 2%, 5% and 10% (shared links
+use the percentage in `waveTolerance`). Changing it reclassifies the
+completed run immediately. Adaptive detector sampling depends on this
+target and runs again. The top bar tracks the separate ray survey.
+
+For each Kirchhoff step WebGlow compares the two full paths and three
+additional integrations on the same coarse receiver. Each extra integration
+uses the finer incoming field, including its accumulated gain, with a
+subset of the emitting nodes. These fields go through the same material
+response as the original. They never feed the next step.
+
+* **Inherited** compares the original coarse output with the result from
+  the finer input restricted to the coarse emitting nodes. Both integrations
+  use identical orders. This measures how much the changed input matters
+  at this particular receiver.
+* **Local** compares that restricted result with the full fine result.
+  Both sample the same input field. This includes receiver sampling and
+  material response, such as the Laue filter at the receiving plate.
+* **X** and **Y / Z** independently refine one emitting dimension from
+  the restricted input. X and Y are sagittal and meridional coordinates
+  on a mirror or crystal. A slit uses X and Z. These checks keep the
+  receiving grid coarse. Joint changes need not equal their sum.
+* Each check uses the largest of normalized image change, absolute relative
+  power change and 1 − **Overlap²**. Overlap² is the squared normalized
+  complex inner product on common nodes with trapezoid weights, including
+  both polarizations where tracked. It restores the spatial phase reference
+  and ignores an overall phase. Hover over a card for the individual values.
+
+**Converged** means the available refinement passed at this step and
+along its incoming path. **Grid limit reached** means a local or combined
+check exceeded tolerance at the selected grid pair. **Path** means only
+the combination exceeded tolerance. Use **Refine all surfaces** to try a
+higher order. The general surface integrator performs one doubling per
+run. **Uncertain** marks an inherited change, an unresolved upstream step,
+an unavailable comparison or an eikonal gap without a local integral.
+An observation screen can fail its own check without passing this flag to
+a later optic. The first illuminated grid has a sampling check only.
+These differences estimate stability on the selected windows. They cannot
+exclude common aliasing, clipping, phase errors between nodes or a bias
+shared by both resolutions.
+
+The preview normally compares 49 × 49 with 97 × 97 samples. It doubles the
+order along the length of grazing mirrors, and along both axes for mirrors
+in simple layouts, for slits immediately after a curved mirror, and for
+a grating and the surface just upstream of it.
+**Refine all surfaces** raises the minimum comparison to 97 × 97 versus
+193 × 193 on every integration surface. The default screen has 129 × 129
+sample positions. For consecutive parallel apertures the solver estimates the
+quartic phase term k h⁴/(8 D³) for pitch h and separation D. It doubles
+each axis independently toward 0.01 rad on the finer grid, up to 769 × 193
+nodes. This heuristic helps with the 17 mm gap in CLAESS. Grid Δ and
+the power check still matter downstream.
+
+**Adaptive focal plane** separates detector sampling from propagation
+after the last curved mirror. It appears when another emitting surface
+lies between that mirror and the terminal screen. Try
+`#CLAESS?waves=1&fineWaves=1&adaptiveFocus=1&waveEnergy=9001.2`.
+Use **After VFM** to choose the downstream comparison independently
+of **Refine all surfaces**. Auto uses the usual surface orders. A choice
+such as **193 → 385** (`focusGrid=385`) overrides them downstream, subject
+to the minimum orders for short gaps. Keep the upstream setting, geometry
+and energy unchanged when comparing different downstream grids.
+
+* The comparison through the VFM is unchanged. WebGlow then reuses the
+  finer outgoing complex field, its phase reference and gain for both
+  downstream paths. Only the downstream surface orders change. The last
+  slit tooltip gives Grid Δ. The sample tooltip also gives the squared
+  normalized overlap of the two complex fields at the last aperture on
+  shared nodes. This overlap is insensitive to an overall phase or scale.
+* **Path Δ** compares the two final images at identical receiver positions
+  with the same quadrature weights. The full ray-derived window is divided
+  into 128 × 128 pixels. Each pixel integrates projected intensity. The
+  separate power comparison restores the gain along each path.
+* **Pixel Δ** keeps the finer propagated field fixed. It reports the
+  largest normalized image change when halving the number of integration
+  intervals inside each pixel along X, Z or both. Hover for each change,
+  the largest signed power change by magnitude and the coarser path check.
+  The adaptive screen uses these diagnostics in place of Ray Δ and a
+  point-sampled peak width.
+* Both fields share a nested trapezoid grid. Starting at 257 × 257
+  positions, the sampler reuses nodes and preferentially doubles the X
+  or Z order in 4 × 4 pixel tiles contributing the most error. It targets
+  the selected wave tolerance in both shape and power on both paths.
+  A star beside Pixel Δ means
+  the position budget (1,048,576 per path) or the local limit (256
+  intervals per axis per pixel) was reached before meeting that target.
+  The comparisons measure stability of pixel integrals in this window.
+  Subpixel structure, clipping and upstream errors can remain unresolved.
+  Because pixel integrals discard phase, the convergence table uses a
+  separate 65 × 65 complex-field probe over the same detector window for
+  overlap and local, inherited and directional checks. The image and power
+  columns retain the integrated pixel comparisons.
+
+**Ray Δ** estimates the local effect of diffraction on intensity. Starting
+with the same coherent field on the preceding optic, it compares Kirchhoff
+propagation with geometric transport along the reference rays. It measures
+the incident intensity in the next surface's window before applying that
+surface's material response. Both estimates are integrated into 16 × 16 bins.
+The percentage is half the sum of absolute differences after normalizing
+each distribution. The separate ray row can include emittance and energy
+spread and does not enter the comparison. Intermediate screens are observers.
+
+Hover over the plot for the emitting surface, the signed difference in
+window power relative to the larger estimate, and the change on refinement.
+An amber **?** means the comparison is inconclusive. The input or output
+Grid Δ, the change in either binned distribution or the change in the power
+comparison reached 10%. A small, stable Ray Δ suggests geometric transport
+may suffice for the intensity at this scale. Check the power change too.
+This test cannot establish that phase errors, fine fringes, or effects
+further downstream are negligible.
+
+The WebGPU preview propagates a single coherent front. For an undulator,
+xrtSource evaluates the complex horizontal and vertical orbit integrals
+directly at the directions of the first surface samples. Each direction
+uses the source frame, the selected photon energy and zero energy spread.
+This retains the phase reversal of off-axis lobes. No ray histogram or
+electron size convolution enters this calculation. Other source models
+use a point source with the configured angular distribution, a bending
+magnet envelope or a single-pole approximation for a wiggler. The preview
+omits electron emittance, spectral averaging, wiggler pole interference
+and absolute flux calibration.
+
+The σ + π mode uses two scalar Kirchhoff integrals in a common transverse
+frame per flight. At each optic the solver rotates the components into
+the local incidence plane, applies the two complex material responses,
+then rotates back into the outgoing frame. This assumes a narrow angular
+spread about the chief ray on each leg. The displayed intensity is the
+sum of the two squared moduli. These layouts use full integration at
+every gap. The original coplanar previews use a single σ component.
+The integral uses quadratic phase interpolation on uniform surface panels.
+The solver estimates the stationary point across each row, then recenters
+a local quadratic fit up to three times to capture the nonquadratic path
+on wide surfaces separated by short gaps.
+For each flight the host subtracts the longitudinal part of each reference
+path in double precision. For forward separations the GPU computes the
+remaining distance as transverse separation squared divided by the sum
+of the full distance and longitudinal separation. This identity retains
+the full nonparaxial distance even for short gaps. With materials enabled,
+the viewer applies local complex amplitudes and treats a normal plate
+as a thin transmission element.
+
+The phase reference follows a specular ray from the source through the
+preceding mirrors and crystal planes. Newton iteration adjusts the two
+launch angles to hit each grid point. The carrier uses the sum of the
+actual flight lengths. Near a caustic the solver may find only one branch
+or none. At a miss it continues the nearest solved tangent in the same
+column. A fully missed column uses the fallback phase reference. At a
+spatial line focus the solver retains curvature along the resolved axis
+and uses the tangent plane along the focused axis. The local ray
+comparison leaving such a focus is flagged as uncertain.
+The tooltip reports the fraction of sampled intensity on these points.
+All field samples still enter the diffraction integral. This phase
+reference also works in **All gaps** mode.
+
+**Auto** transports the complex envelope between parallel DCM faces.
+For two opposed parallel flat mirrors, including the BioXAS DBHR pair,
+**Auto** uses eikonal transport if the gap is forward, no focus is crossed
+and the projected windows span at least 32 Fresnel lengths (√(λL), with
+L the local flight distance). This is a preview heuristic. The viewer
+traces back from each exit sample, interpolates the complex envelope and
+accounts for clipping, path length and projected beam expansion. It still
+applies both mirrors' material responses. A 49 × 49 Kirchhoff check at
+transported gaps supplies Ray Δ without feeding that check downstream.
+For example, `#BioXAS_Main?jj=2&waves=1&waveEnergy=8000&kirchhoff=all&fineWaves=1`
+selects a 2 µm square slit and full integration at 8 keV on the fine grid.
+Use `kirchhoff=7` or `kirchhoff=12` for just the DCM or DBHR gap in this
+layout. Older `mirrorGap=kirchhoff` links still override mirror pairs.
+
+The preview handles one forward path with rectangular or round apertures, ideal
+mirrors including elliptical cylinders, symmetric crystals and screens.
+It also supports far-field undulators and single-order plane gratings
+with a blaze profile or a constant order efficiency. Near-field undulator orbits, lens stacks,
+asymmetric crystals, grids, mounted assemblies and surface figure errors
+are among the unsupported cases. Turning off **Apply figure
+errors** lets you inspect the ideal optics on otherwise supported layouts.
+
+### Symmetric Laue plates
+
+Try `#P02_PD?source=Undulator01&waves=1`. The preview follows the 60 keV
+illumination through LP1 and LP2, past FSM_DCM, to Slit_EH. The full
+layout includes the powder experiment. Its source path ends at the
+rectangular aperture immediately before the powder sample.
+
+The wave calculation follows the specified hkl, Si(111) in P02_PD.
+**Laue diffraction** selects the wave model without realigning the optics.
+All three choices resolve the incident complex field into σ and π. The
+two spectral models remove the tangent plane and use a zero-padded 2D
+FFT. The lattice phase enters the outgoing eikonal in all three cases.
+Every free flight uses the full Kirchhoff distance.
+
+* **TT · back face** (default) evaluates the diffracted Takagi–Taupin
+  envelope at the physical rear face. For a flat symmetric unstrained
+  slab the two waves share the same sagittal drift and dispersion.
+  This common propagation factor commutes with the two-beam evolution
+  in the diffraction plane. A single constant-coefficient matrix
+  exponential therefore gives the same solution as the 3D crystal
+  calculator's depth steps. Only the entry taking incident D₀ to exit
+  Dₕ is needed. The two 1D spectra and one reusable 2D complex work
+  array replace the volume. The field, its phase reference and the
+  starting points of the next Kirchhoff integral all move to the back
+  face. The model uses first-order meridional transport and paraxial
+  sagittal dispersion inside the crystal. It assumes the illuminated
+  fan fits on the wafer and within the sampled window.
+* **Single surface** (`&laueModel=surface`) applies the original
+  finite-thickness plane-wave rocking amplitudes to the angular spectrum
+  and emits at the entrance coordinates. Its plotted field and the TT
+  field occupy different planes. To compare complex fields at the same
+  physical depth, propagate this outgoing field in vacuum to the rear.
+* **Pointwise** (`&laueModel=pointwise`) multiplies each entrance field
+  sample by the finite-thickness complex σ and π amplitudes at its local
+  incident eikonal direction. The flux amplitudes are converted to
+  electric fields with the local incident and outgoing surface cosines.
+  This skips both FFTs and assumes a single plane wave at each point.
+  It omits angular spread within that sample and crystal transport
+  between samples. Emission starts at the entrance plane. Grid
+  refinement alone cannot detect errors from this approximation.
+
+The example surveys the XML source spectrum before running waves.
+For a monochromatic alignment set `Undulator01.shine`'s `fixedEnergy` to
+`60000` in a copy of the XML. Changing only the preview photon energy
+keeps the existing broadband alignment.
+
+The wave windows follow the projected corners of the coherent beam with
+four Fresnel lengths or four first-zero diffraction widths of padding on
+each side, whichever is larger. They clip at the mechanical edges. Weak
+tails can extend beyond these windows. The ray footprints retain their
+own ranges. Compare 97 → 193 nodes per plate axis, or 193 → 385 with
+**Refine all surfaces**. Both passes evaluate the same 193 × 193 points
+at Slit_EH. Grid Δ there measures changes in the incoming wave calculation.
+It does not test the slit observation grid or the window size.
 
 ## Element controls and scans
 
@@ -471,7 +761,13 @@ finish is independent of the optical material.
   to the surface. Auto alignment accounts for refraction and the trace
   uses the tangential component of the reciprocal lattice vector for
   each ray's exit direction. The DCM shortcut requires symmetric cuts.
-  Laue, transmitted and bent-crystal diffraction remain outside this model.
+* Flat symmetric rectangular `LauePlate` elements support the **Laue
+  reflected** branch of finite perfect crystals. The ray geometry uses
+  the surface normal for intersections and the lattice normal for momentum
+  transfer. For a fixed `CrystalHarmonics` unit cell, each ray retains
+  the order maximizing |rσ| + |rπ| over the specified harmonics (up to 16).
+  The wave preview uses the fundamental order. Asymmetric Laue cuts,
+  the transmitted branch, bent crystals and powder diffraction are unsupported.
 
   The calculator computes the Bragg deviation in JavaScript FP64 before
   uploading its scan. Here the ray directions are only available on the
@@ -490,7 +786,7 @@ spectrum. Each uses its own peak.
 
 ## Scope
 
-All 16 bundled Qook XML templates support full beamline tracing, including
+Of the 22 bundled Qook XML templates, 19 support full ray tracing, including
 `4crystals.xml` and the three independent beams in `canted_undulators.xml`.
 The four mounted beamlines retain their pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
@@ -499,14 +795,30 @@ preserve the XML's vertical-to-horizontal ratios. The screen follows the
 chief ray. The bending magnet and wiggler examples are described below.
 
 All traceable templates compile into the same WebGPU propagation model. It
-supports multiple independent sources, rectangular apertures, grid apertures and grid beam
-stops, flat, bent flat and toroidal mirrors, reflective gratings, parabolic lenses,
+supports multiple independent sources, rectangular and round apertures, grid apertures and grid beam
+stops, flat, bent flat, toroidal and elliptical cylinder mirrors, reflective gratings, parabolic lenses,
 intermediate screens and one or more terminal detectors in up to 20 steps. Each DCM reflection occupies
 one step. Intermediate screens record footprints and pass the original
 beam to the next element. Apertures update their input beam in place.
-A shared screen takes up to two disjoint inputs from one source. Arbitrary Qook flows,
-absolute flux and coherent propagation between elements are outside this
-prototype.
+A shared screen takes up to two disjoint inputs from one source. Arbitrary Qook flows
+and absolute flux are outside this ray model. The optional wave preview
+has its own limits described under **Wave footprints**.
+
+### Beamline examples
+
+These layouts use fixed alignments from the corresponding Python examples.
+Select **Full layout** to inspect a partially supported line, then select
+the source path to run through its last supported monitor or the slit
+immediately before a powder sample.
+
+| Layout | WebGlow measurement |
+| --- | --- |
+| `P02_PD.xml` | `#P02_PD?source=Undulator01&waves=1&fineWaves=1` traces through the two 0.2 mm Si Laue plates to Slit_EH at 60 keV. Their nominal horizontal offset is 529.20 mm. The powder sample and the round beamstop remain schematic. |
+| `CLAESS.xml` | `#CLAESS?waves=1&waveEnergy=9001.2` traces the Rh stripes, two cold Si(111) crystals, slits and round flange to the sample. The XML uses the 9 keV alignment and 25 mm fixed exit from `08_CLAESS_BL`. The wiggler preview uses a single pole. The final focus remains sensitive to the grid. |
+| `FlexPES.xml` | `#FlexPES?waves=1` follows the 80 eV, 30 µm exit-slit setting of `09_Gratings/GratingFlexPES.py`. The grating uses the first-order efficiency interpolated from `efficiency1-LEG.txt` at 80 eV, held fixed at 48.6795%. Both polarizations use its positive square root and the signed groove phase. |
+| `SoftiMAX_STXM.xml` | `#SoftiMAX_STXM?source=Softi53&waves=1` stops at FSMFZP, the 280 eV illumination of the zone plate. The 3750-zone plate and its sample are available in the desktop XML ray trace. |
+| `BalderDMM.xml` | `#BalderDMM?source=SoleilW50&waves=1` stops at FSMVCM before the Si/W multilayer pair. The Python example `12_Multilayer/traceDMM.py` and desktop XML continue to FSMDCM. For the full crystal beamline use `Balder.xml`. |
+| `QWP_convergent.xml` | Layout only. The `05_QWP/07_convergent_LT_slit.py` source is vertically parallel. Its toroid has unspecified physical limits and the diamond plate uses Laue transmission. |
 
 ### Beam routing and grating orders
 
@@ -529,8 +841,47 @@ The groove density follows the local X or Y polynomial in
 in desktop xrt, including its square root of the absolute discriminant.
 This example uses silicon mirror reflectivity for every order. Clear
 **Apply material properties** to see dispersion with unit weights.
-Order-dependent efficiency tables and profiled grating solvers are outside
-this model.
+For a single order, a constant efficiency such as `[(1, 0.4)]` sets the
+transmitted fraction of the incident power in that order. This replaces
+the mirror reflectivity in the ray trace. External efficiency tables are
+outside this model.
+
+### SoftiMAX CXI
+
+`SoftiMAX_CXI.xml` follows the 280 eV ray configuration in
+`14_SoftiMAX/Softi_CXIw2D.py` at nominal focus. The undulator uses
+equal-weight sampling with zero electron emittance and energy spread.
+The `shine` method's `fixedEnergy` selects 280 eV within the source band.
+The −2° beamline azimuth rotates the source, mirrors and default slit axes.
+The sample has explicit global axes.
+
+M1 and M3 have effectively infinite meridional radii. The 300 lines/mm
+plane grating sends 40% of incident power into first order. The final
+Kirkpatrick–Baez pair uses open elliptical cylinders with fixed focal
+distances `p` and `q`. The nominal incident direction `pAxis` is a global
+vector and defaults to +Y. The GPU evaluates the ellipse and its slope
+in the tangent plane at each intersection. The sample's geometric RMS
+widths are about 3.4 µm horizontally and 3.1 µm vertically.
+
+Open `#SoftiMAX_CXI?waves=1` to compare the ray and wave images. The
+first-order wave calculation uses the triangular profile from the Python
+example. The WebGlow attributes `waveBlaze="0.6deg"` and
+`waveAntiblaze="89.982deg"` on the grating element specify its two
+facets. Keep these attributes when editing the template. The preview
+requires constant groove density along local Y and one selected order.
+For this grating the signed groove vector is −300 lines/mm and the
+xrtReflectivity solver order is −1.
+
+With material properties enabled, the browser uses xrtReflectivity's
+symmetric C-method with Fourier orders −25 to +25. It interpolates the
+complex amplitudes over the incidence angles, converts from power to
+surface-field normalization, and includes the signed groove phase once
+in the outgoing optical path. The grating tooltip gives the central σ
+and π efficiencies. At 280 eV the σ efficiency is about 38.7%. The
+Python CXI reference uses a different solver (RK45, truncation 35) and
+gives about 32.2%. This difference affects power even when normalized
+images agree. The wave sample has a central FWHM of about 9.6 × 5.8 µm.
+The sample window follows the ray survey and can clip diffracted tails.
 
 ### 3D alignment
 

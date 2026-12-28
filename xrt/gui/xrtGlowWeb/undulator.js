@@ -98,12 +98,33 @@ function distribution(plan,values,perEV) {
     return data;
 }
 
-export function undulatorSolver(device) {
-    const solve=orbitSolver(device,null,'auto',async()=>{
+function solver(device) {
+    return orbitSolver(device,null,'auto',async()=>{
         const response=await fetch(new URL('./source/orbit.wgsl',import.meta.url));
         if(!response.ok) throw Error('Could not load the undulator shader.');
         return response.text();
     });
+}
+
+// Keep the signed complex orbit integral before the incoherent ray reducer.
+// The carrier exp(ikR)/R is supplied by the physical wavefront.
+const waveSolvers=new WeakMap();
+export async function undulatorFields(device,p,energy,angles) {
+    if(!waveSolvers.has(device)) waveSolvers.set(device,solver(device));
+    const {magnet:m}=p;
+    const extent=[0,0];
+    for(let i=0;i<angles.length;i++) extent[i%2]=Math.max(extent[i%2],Math.abs(angles[i])*1000);
+    const plan=prepare({kind:'u',...m.undulator,eEspread:0,period:m.period,n:m.periods,
+        K:p.strength,Kx:p.Kx,phaseDeg:p.phaseDeg,terminationPeriods:p.terminationPeriods,
+        axes:[{role:'fixed',fixed:energy},...extent.map(fixed=>({role:'fixed',fixed}))]});
+    const step={first:0,size:angles.length/2,angles};
+    const {nodes,intervals,ends}=plan.orbit;
+    if(nodes*intervals*(1+2*ends)*step.size>4e9) throw Error('Undulator wave sampling exceeds the orbit budget.');
+    return waveSolvers.get(device)(plan,step,(out,first,rows,fields)=>out.set(fields,4*first));
+}
+
+export function undulatorSolver(device) {
+    const solve=solver(device);
     return async p=>{
         const plan=undulatorPlan(p);
         const values=await solve(plan,{first:0,size:plan.length},coherency);

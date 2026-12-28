@@ -99,11 +99,16 @@ export function hardware(data,materials,scale=[1,1,1]) {
             end(a,-.5);end(b,.5);end(a,.5);
         }
     }
-    function curvedMirror({model,material,x:[x0,x1],y:[y0,y1],R,r,back},kind) {
+    function curvedMirror({model,material,x:[x0,x1],y:[y0,y1],R,r,conic,back},kind) {
         const put=emit(model,material);
         const nx=r?48:1,ny=32;
         const surface=(i,j)=>{
             const x=x0+(x1-x0)*i/nx,y=y0+(y1-y0)*j/ny;
+            if(conic) {
+                const [a,b,d]=conic,root=Math.sqrt(1-y*(2*b+d*y));
+                const z=a*y*y/(1-b*y+root);
+                return {top:[x,y,z],bottom:[x,y,back],normal:[0,-(a*y+b*z)/root,1],uv:[y,x],edge:edges(i/nx,j/ny)};
+            }
             const q=r?Math.sqrt(r*r-x*x):0;
             const z=r ? .5*y*y/R+x*x/(r+q) : .5*(y*y-y0*y0)/R;
             return {top:[x,y,z],bottom:[x,y,back],normal:[r?-x/q:0,-y/R,1],uv:[y,x],edge:edges(i/nx,j/ny)};
@@ -259,10 +264,10 @@ export function hardware(data,materials,scale=[1,1,1]) {
             } else if(node.kind==='mirror') {
                 const model=center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]);
                 const depth=p.viewOptions?.[k]?.depth??node.thickness??p.thickness;
-                if(node.R) {
+                if(node.R || node.conic) {
                     const size=node.physical||node.bounds;
                     curvedMirror({model,material:'Si',x:size.slice(0,2),y:size.slice(2),
-                        r:node.r,R:node.R,back:-depth},k);
+                        r:node.r,R:node.R,conic:node.conic,back:-depth},k);
                 } else {
                     // The two channel-cut faces have different eccentric
                     // bounds. Use the same optical origin as the ray kernel.
@@ -278,16 +283,30 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 }
             } else if(node.kind==='screen') {
                 const [x0,x1,z0,z1]=node.displayBounds;
-                const screen=emit(box(cx,y,z,1,1,1),'Screen');
+                const screen=emit(center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]),'Screen');
                 for(const [x,h] of [[x0,z0],[x1,z0],[x1,z1],[x0,z0],[x1,z1],[x0,z1]])
                     screen([x,0,h],[0,-1,0],edges(Number(x===x0),Number(h===z0)),[x,h],k);
+            } else if(node.round && node.stop) {
+                const diameter=node.bounds[1]-node.bounds[0];
+                disk([diameter,0,0,cx, 0,0,1,y, 0,diameter,0,z],'Cu');
+            } else if(node.round) {
+                const put=emit(center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]),'Cu');
+                const r=node.bounds[1];
+                const point=(i,d,y)=>[d*Math.cos(i*Math.PI/32),y,d*Math.sin(i*Math.PI/32)];
+                for(let i=0;i<64;i++) for(const s of [-1,1]) {
+                    for(const [j,k] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
+                        put(point(i+j,r+5*k,s*.5),[0,s,0]);
+                        put(point(i+j,s<0?r:r+5,k-.5),point(i+j,s,0));
+                    }
+                }
             } else if(node.thickness) {
                 // The diamond footprint is the transmitted geometric window.
                 detector(node,node.bounds[1],node.bounds[3],k);
             } else {
                 const options=p.viewOptions?.[k]?.aperture||node.aperture||p.aperture;
                 for(const [x0,y0,z0,w,h,d] of bladeBoxes(node.bounds,options))
-                    plate(box(cx+x0,y+y0,z+z0,w,h,d),'Cu');
+                    plate(center.flatMap((v,i)=>[axes[0][i]*w,axes[1][i]*h,axes[2][i]*d,
+                        v+axes[0][i]*x0+axes[1][i]*y0+axes[2][i]*z0]),'Cu');
             }
         });
     }

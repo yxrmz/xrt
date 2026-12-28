@@ -23,8 +23,28 @@ def export_crystals(target):
         symbols=element.elementsList, formFactors=element.read_f0_all()))
 
 
+def export_blaze(target):
+    """Bundle xrtReflectivity's single-order differential solver on demand."""
+    from xrt.backends.raycing.materials import grating_blazed as blaze
+    from xrt.backends.raycing.physconsts import AVOGADRO, PI2
+    source = Path(__file__).resolve().parent.parent / 'xrtReflectivityWeb'
+    for name in ('gpu.js', 'diffraction.js', 'gratingStack.js', 'gratingBasis.js',
+                 'gratingGeometry.js', 'collect.wgsl'):
+        shutil.copyfile(source / name, target / name)
+    for name in ('fresnel.wgsl', 'grating_blazed.wgsl'):
+        shutil.copyfile(Path(element.dataDir) / 'wgpu' / name, target / name)
+    params = [blaze._ROTATION.real, blaze._ROTATION.imag,
+              blaze._TRACE_TOLERANCE, blaze._SIGN_TOLERANCE_FP32]
+    materials = {name: dict(atoms=[[name, z, 1]], mass=element.read_atomic_data(z))
+                 for z, name in enumerate(element.elementsList) if 0 < z <= 92}
+    catalog = dict(ch=CH, chbar=CHBAR, factor=1e-24*AVOGADRO*R0/PI2,
+                   materials=materials, gratings=dict(blazeParams=params))
+    (target / 'blaze.json').write_text(json.dumps(catalog), encoding='utf-8')
+
+
 def export_optics(target, scenes):
     export_crystals(target / 'reflectivity')
+    export_blaze(target / 'reflectivity')
     # Addresses are in vec4f units. Zero denotes an ideal surface.
     rows = [[CH, CHBAR, 0, 0]]
     addresses = {}

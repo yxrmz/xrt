@@ -26,7 +26,7 @@ const positive=(v,key)=>{
 
 // Older Qook files include simple arithmetic such as 10000-10 and np.pi/2.
 // Parse only a bounded grammar of real numbers, pi, parentheses and +-*/.
-function number(value,fallback) {
+function number(value,fallback,limit=1e20) {
     if(missing(value) && fallback!==undefined) return fallback;
     const text=String(value).trim();
     const fail=()=>{throw Error('Unsupported numeric expression “'+text.slice(0,60)+'”');};
@@ -62,7 +62,7 @@ function number(value,fallback) {
         return a;
     }
     const result=expression();
-    if(i!==text.length || !Number.isFinite(result) || Math.abs(result)>1e20) fail();
+    if(i!==text.length || !Number.isFinite(result) || Math.abs(result)>limit) fail();
     return result;
 }
 
@@ -81,6 +81,26 @@ function items(value) {
 }
 const vector=value=>items(value).map(x=>number(x));
 
+// xrt uses a very large finite meridional radius for cylindrical toroids.
+const meridional=value=>positive(number(value,undefined,1e30),'meridional radius');
+
+function unitAxis(value,fallback) {
+    if(missing(value) || auto(value)) return fallback;
+    const v=vector(value);
+    if(v.length!==3) throw Error('Expected a three-component axis');
+    const norm=positive(Math.hypot(...v),'axis length');
+    return v.map(a=>a/norm);
+}
+
+// Explicit aperture and detector axes are global. Defaults follow the beamline.
+function planeAxes(p,azimuth) {
+    const x=unitAxis(p.x,[Math.cos(azimuth),-Math.sin(azimuth),0]);
+    const z=unitAxis(p.z,[0,0,1]);
+    if(Math.abs(x.reduce((s,v,i)=>s+v*z[i],0))>1e-8) throw Error('Nonorthogonal plane axes');
+    const y=[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]];
+    return [x,y,z];
+}
+
 // Accept the numeric subset used by Qook without evaluating Python.
 function diffractionOrders(value) {
     if(missing(value)) return [1];
@@ -98,8 +118,7 @@ function diffractionOrders(value) {
 }
 
 function gratingSpec(p,material,reader,data) {
-    if(!missing(material?.efficiency) || !missing(material?.efficiencyFile))
-        throw Error('Order-dependent grating efficiency');
+    if(!missing(material?.efficiencyFile)) throw Error('External grating efficiency table');
     const [dir,rho,...terms]=items(p.gratingDensity);
     const axis=dir?.replace(/['"]/g,'');
     if(!['x','y'].includes(axis) || !terms.length || terms.length>16)
@@ -109,10 +128,18 @@ function gratingSpec(p,material,reader,data) {
     // derivative and order list once, alongside the project optical data.
     const coefficients=terms.map((term,i)=>(i+1)*density*number(term));
     const orders=diffractionOrders(p.order);
+    let efficiency;
+    if(!missing(material?.efficiency)) {
+        const pair=/^\[\s*\(\s*([^,()]+),\s*([^,()]+)\)\s*,?\s*\]$/.exec(material.efficiency);
+        if(!pair || orders.length!==1 || number(pair[1])!==orders[0])
+            throw Error('Expected one constant efficiency for the selected grating order');
+        efficiency=number(pair[2]);
+        if(efficiency<0 || efficiency>1) throw Error('Invalid grating efficiency');
+    }
     const offset=(data.rows.length+reader.extra.length)/4;
     reader.extra.push(...orders,...coefficients);
     while(reader.extra.length%4) reader.extra.push(0);
-    return {axis,offset,orders,coefficients};
+    return {axis,offset,orders,coefficients,efficiency};
 }
 function limits(value) {
     if(missing(value) || value.includes('None')) return null;
@@ -154,15 +181,17 @@ function project(text) {
         const name=missing(p.name)?node.localName:p.name;
         const center=items(p.center);
         if(center.length!==3) throw Error('Invalid center for '+name);
-        return {id:node.localName,name,type:type(node),p,center:center.map(v=>auto(v)?0:number(v)),
-            autoCenter:center.map(auto),autoZ:auto(center[2]),input:values(child(method,'parameters')).beam,
+        const {beam:input,fixedEnergy}=values(child(method,'parameters'));
+        const waveBlaze=node.getAttribute('waveBlaze'),waveAntiblaze=node.getAttribute('waveAntiblaze');
+        return {id:node.localName,name,type:type(node),p,waveBlaze,waveAntiblaze,center:center.map(v=>auto(v)?0:number(v)),
+            autoCenter:center.map(auto),autoZ:auto(center[2]),input,fixedEnergy,
             output:values(child(method,'output')).beamGlobal,method:type(method)};
     });
     if(nodes.length<2 || nodes.length>128) throw Error('Expected 2–128 elements in the beamline.');
     const materials=new Map(children(child(root,'Materials')).map(m=>[m.localName,{...props(m),type:type(m)}]));
     const figures=new Map(children(child(root,'FigureErrors')).map(entry=>
         [entry.localName,{kind:type(entry),...props(entry)}]));
-    return {nodes,materials,alignE:props(line).alignE,figures};
+    return {nodes,materials,alignE:props(line).alignE,azimuth:props(line).azimuth,figures};
 }
 
 function figureLayer(p) {
@@ -230,8 +259,8 @@ function figureReader(definitions) {
 const sourceTypes=['GeometricSource','Wiggler','BendingMagnet','Undulator'];
 
 function undulator(p,constants,gamma,period,periods) {
-    if(!missing(p.taper) || !missing(p.customField) || p.uniformRayDensity==='True')
-        throw Error('Taper, custom fields or uniform ray density');
+    if(p.uniformRayDensity==='True') throw Error('undulators with uniform ray density');
+    if(!missing(p.taper) || !missing(p.customField)) throw Error('taper or custom fields');
     positive(period,'undulator period');
     positive(periods,'undulator length');
     let Kx=number(p.Kx,0),Ky=number(p.Ky,0);
@@ -264,7 +293,7 @@ function undulator(p,constants,gamma,period,periods) {
                 reduceZ:!!R0 || p.zPrimeMaxAutoReduce!=='False'}}};
 }
 
-function source({p,type},constants) {
+function source({p,type,fixedEnergy},constants) {
     if(type==='GeometricSource') {
         const distE=missing(p.distE)?'lines':p.distE;
         const dims=['x','z','xprime','zprime'];
@@ -291,6 +320,8 @@ function source({p,type},constants) {
     const beam={distE:'flat',energies:[number(p.eMin),number(p.eMax)],widths:[...widths,...divergences],
         xPrimeMax:number(p.xPrimeMax),zPrimeMax:number(p.zPrimeMax)};
     if(type==='Undulator') {
+        if(!missing(fixedEnergy) && fixedEnergy!=='False' && number(fixedEnergy)!==0)
+            beam.energies=Array(2).fill(positive(number(fixedEnergy),'fixed energy'));
         const src={...beam,...undulator(p,constants,gamma,period,periods)};
         undulatorPlan(src);
         return src;
@@ -303,12 +334,24 @@ function source({p,type},constants) {
 }
 
 function crystalSpec(p) {
-    if(p.geom && p.geom!=='Bragg reflected') throw Error('Unsupported crystal geometry '+p.geom);
+    const laue=p.geom==='Laue reflected';
+    if(p.geom && !laue && p.geom!=='Bragg reflected') throw Error('Unsupported crystal geometry '+p.geom);
     const spec={type:p.type,hkl:vector(p.hkl),table:p.table||'Chantler',
         factDW:positive(number(p.factDW,1),'Debye-Waller factor'),
         thickness:missing(p.t)?0:positive(number(p.t),'crystal thickness')};
+    if(laue) {
+        if(!spec.thickness || number(p.mosaicity,0) || p.volumetricDiffraction==='True' ||
+            p.useTT==='True') throw Error('Expected a finite perfect flat Laue crystal');
+        spec.laue=p.type==='CrystalHarmonics'?number(p.Nmax,3):1;
+        if(!Number.isInteger(spec.laue) || spec.laue<1 || spec.laue>16)
+            throw Error('Expected 1–16 Laue harmonics');
+        if(p.type==='CrystalHarmonics') {
+            if(number(p.tK,0)) throw Error('Temperature-dependent harmonic cell');
+            spec.type='CrystalFromCell';
+        }
+    }
     if(p.type==='CrystalSi') Object.assign(spec,{element:'Si',tK:number(p.tK,297.15)});
-    if(p.type==='CrystalFromCell') {
+    if(spec.type==='CrystalFromCell') {
         spec.name=missing(p.name)?'Crystal':p.name;
         const a=number(p.a),atoms=items(p.atoms).map(v=>v.replace(/['"]/g,''));
         const lengths=[a,number(p.b,a),number(p.c,a)];
@@ -336,7 +379,16 @@ async function projectCrystals({nodes,materials}) {
         if(missing(p?.hkl)) return;
         // Defer errors to the node using this material. A supported source
         // prefix must remain usable when later optics are unavailable.
-        try { crystals.set(key,await crystalTable(crystalSpec(p))); }
+        try {
+            const spec=crystalSpec(p),table=await crystalTable(spec);
+            // One complete susceptibility table per harmonic. The first
+            // remains the alignment and coherent diffraction order.
+            for(let h=2;h<=spec.laue;h++) {
+                const next=await crystalTable({...spec,hkl:spec.hkl.map(i=>h*i)});
+                for(const value of next.rows) table.rows.push(value);
+            }
+            crystals.set(key,table);
+        }
         catch(error) { crystals.set(key,{error}); }
     }));
     return crystals;
@@ -353,6 +405,7 @@ function materialReader(specs,{materials,rows,crystals}) {
         const p=specs.get(key);
         if(!p || depth>1) throw Error('Unknown material '+key);
         let info;
+        if(p.type==='Multilayer') throw Error('Unsupported multilayer '+key);
         if(p.type==='Coated') {
             const film=resolve(p.coating,0,depth+1),substrate=resolve(p.substrate,0,depth+1);
             if(!film.response || !substrate.response) throw Error('Incomplete coating '+key);
@@ -435,6 +488,7 @@ export function braggAngle(rows,info,energy) {
     const base=info.crystalOffset??4*info.response;
     if(energy<rows[base+4] || energy>rows[base+4+8*(rows[base+1]-1)])
         throw Error('Alignment energy outside crystal data');
+    if(info.optical?.laue) return theta;
     let i=base+4;
     while(i<base+4+8*(rows[base+1]-2) && rows[i+8]<energy) i+=8;
     const t=(energy-rows[i])/(rows[i+8]-rows[i]);
@@ -534,18 +588,22 @@ function toroid(nodes,src) {
         slitY:slit?.center[1]||0,mirrorY:positive(mirror.center[1],'mirror position'),
         halfX:x1,halfY:y1,flip:Math.cos(roll)<0?-1:1,pitch:angle(p.pitch)*1000,
         distance:(last.center[1]-mirror.center[1])/1000,sagittal:positive(number(p.r),'radius'),
-        meridional:positive(number(p.R),'radius')/1000};
+        meridional:meridional(p.R)/1000};
 }
 
 function traceable(project,data) {
     const {nodes,materials,alignE}=project;
+    const azimuth=angle(project.azimuth);
+    if(azimuth && nodes.some(n=>sourceTypes.includes(n.type) && n.type!=='Undulator' || lensTypes.includes(n.type)))
+        throw Error('Beamline azimuth with this source or lens');
     const first=nodes[0],last=nodes.at(-1);
-    if(last.type!=='Screen') throw Error('Expected a terminal screen');
+    const atSlit=last.type==='RectangularAperture' && project.stopAtSlit;
+    if(last.type!=='Screen' && !atSlit) throw Error('Expected a terminal screen');
     const src=source(first,data.source);
     spectrum(src);
     const reader=materialReader(materials,data);
     const surfaces=figureReader(project.figures);
-    const steps=[{kind:'source',center:first.center,name:first.type==='Wiggler'?'Wiggler':first.name}];
+    const steps=[{kind:'source',center:first.center,azimuth,name:first.type==='Wiggler'?'Wiggler':first.name}];
     function branch(node,emission) {
         const [lo,hi]=emission.energies;
         const energy=missing(alignE)||auto(alignE)?(emission.distE==='flat'?(lo+(hi??lo))/2:lo):number(alignE);
@@ -566,7 +624,7 @@ function traceable(project,data) {
             branches.push(path);
             current=output;
             beams.set(current,{parent:steps.length,path});
-            steps.push({kind:'source',center,name,emission});
+            steps.push({kind:'source',center,name,emission,azimuth});
             continue;
         }
         const key=missing(input)?current:input;
@@ -579,7 +637,17 @@ function traceable(project,data) {
         const step={name,center,autoCenter,autoZ,inputs:[parent]};
         surfaces.attach(step,p,type,materials.get(p.material));
         const positionRoll=angle(p.positionRoll),roll=positionRoll+angle(p.roll),yaw=angle(p.yaw);
-        const mirror=['OE','ToroidMirror','BentFlatMirror','DCM'].includes(type);
+        const mirror=['OE','ToroidMirror','BentFlatMirror','EllipticalMirrorParam','DCM','LauePlate'].includes(type);
+        if(type==='NormalFZP') throw Error('Fresnel zone plate at '+name);
+        if(type==='LauePlate') {
+            const mat=materials.get(p.material);
+            if(mat?.type==='Powder') throw Error('Powder diffraction at '+name);
+            if(mat?.geom!=='Laue reflected' || angle(p.alpha) || p.shape!=='rect' && !missing(p.shape))
+                throw Error('Expected a symmetric rectangular Laue reflector at '+name);
+        } else if(materials.get(p.material)?.geom==='Laue reflected') {
+            throw Error('Laue reflection requires a Laue plate at '+name);
+        }
+        if(type==='RoundBeamStop') throw Error('Round beamstop at '+name);
         if((mirror || lensTypes.includes(type)) && !autoCenter[1] && center[1]<=path.xml[0].center[1])
             throw Error('Non-forward beamline');
         if(lensTypes.includes(type)) {
@@ -604,19 +672,31 @@ function traceable(project,data) {
                     throw Error('Asymmetric cuts require a single flat crystal');
                 step.alpha=angle(p.alpha);
             }
-            Object.assign(step,{positionRoll,roll:angle(p.roll),yaw});
+            Object.assign(step,{positionRoll,roll:angle(p.roll),yaw,azimuth});
         } else if(Math.abs(Math.sin(roll))>1e-6 || yaw) throw Error('Off-plane aperture rotations');
+        if(['Screen','RectangularAperture','RoundAperture','GridAperture','GridBeamStop'].includes(type))
+            step.axes=planeAxes(p,azimuth);
         if(type==='GridAperture' || type==='GridBeamStop') {
             Object.assign(step,{kind:'slit',grid:gridSpec(type,p)});
+        } else if(type==='RoundAperture') {
+            const r=positive(number(p.r),'aperture radius');
+            Object.assign(step,{kind:'slit',round:true,bounds:[-r,r,-r,r]});
         } else if(type==='RectangularAperture') {
             Object.assign(step,{kind:'slit',bounds:opening(p),
                 aperture:{style:p.renderStyle||'mask',...renderOptions(p)}});
+            if(atSlit && node===last) step.terminal=true;
         } else if(type==='Plate') {
             const thickness=positive(number(p.t),'plate thickness');
             if(Math.abs(Math.cos(angle(p.pitch)))>1e-6) throw Error('Inclined plate');
             Object.assign(step,{kind:'slit',bounds:bounds(p),thickness},reader.resolve(p.material,thickness));
         } else if(type==='Screen') {
             step.kind='screen';
+        } else if(type==='LauePlate') {
+            const info=reader.resolve(p.material);
+            const autoPitch=auto(p.pitch),theta=reader.bragg(info,energy);
+            Object.assign(step,info,{kind:'mirror',crystal:true,laue:info.optical.laue,
+                bounds:bounds(p),thickness:info.optical.thickness,energy,autoPitch,
+                braggTarget:theta,pitch:autoPitch?Math.PI/2+theta:angle(p.pitch)});
         } else if(type==='DCM') {
             if([p.cryst1roll,p.cryst2roll,p.cryst2pitch,p.cryst2finePitch].some(v=>angle(v)))
                 throw Error('Nonparallel DCM crystals');
@@ -631,14 +711,25 @@ function traceable(project,data) {
             Object.assign(step,{kind:'mirror',crystal:true,name:'DCM 2',autoZ:false,autoCenter:null,inputs:[steps.length-1],
                 bounds:bounds(p,'2'),thickness:8,gap:number(p.cryst2perpTransl),along:number(p.cryst2longTransl,0)},
                 reader.resolve(missing(p.material2)?p.material:p.material2));
-        } else if(['OE','ToroidMirror','BentFlatMirror'].includes(type)) {
+        } else if(mirror) {
             const material=materials.get(p.material);
             if(!missing(p.gratingDensity)) {
                 if(!missing(material?.hkl)) throw Error('Crystal grating');
                 step.grating=gratingSpec(p,material,reader,data);
+                if(node.waveBlaze && node.waveAntiblaze && material) {
+                    const [name]=items(material.elements).map(x=>x.replace(/['"]/g,''));
+                    if(items(material.elements).length===1) step.grating.profile={
+                        optic:'blazed',blaze:angle(node.waveBlaze)*180/Math.PI,
+                        antiblaze:angle(node.waveAntiblaze)*180/Math.PI,table:material.table,
+                        substrate:{name,density:positive(number(material.rho),'grating density')}};
+                }
             } else if(material?.kind==='grating' || !missing(p.order) && p.order!=='1')
                 throw Error('Missing grating density');
-            const info=reader.resolve(p.material);
+            // A prescribed order efficiency replaces Fresnel reflection.
+            const efficiency=step.grating?.efficiency;
+            const info=efficiency==null?reader.resolve(p.material):
+                {optical:{element:p.material},response:(data.rows.length+reader.extra.length)/4};
+            if(efficiency!=null) reader.extra.push(5,Math.sqrt(efficiency),0,0);
             const autoPitch=auto(p.pitch);
             const pitch=autoPitch?reader.bragg({...info,alpha:step.alpha},energy):angle(p.pitch);
             const face=bounds(p);
@@ -649,9 +740,16 @@ function traceable(project,data) {
             if(type==='BentFlatMirror') Object.assign(step,bentFlat(p,pitch));
             if(type==='ToroidMirror') {
                 step.r=positive(number(p.r),'sagittal radius');
-                step.R=positive(number(p.R),'meridional radius');
+                step.R=meridional(p.R);
                 if(Math.max(...step.bounds.slice(0,2).map(Math.abs))>=step.r)
                     throw Error('Mirror bounds exceed the sagittal radius');
+            }
+            if(type==='EllipticalMirrorParam') {
+                if(p.isCylindrical!=='True' || p.isClosed==='True' || !missing(p.f1) || !missing(p.f2) ||
+                    auto(p.pAxis) || autoPitch || step.crystal || step.grating)
+                    throw Error('Expected an open elliptical cylinder with fixed p, q and axis');
+                step.ellipse={p:positive(number(p.p),'p'),q:positive(number(p.q),'q'),
+                    axis:unitAxis(p.pAxis,[0,1,0])};
             }
         } else throw Error(type);
         steps.push(step);
@@ -664,7 +762,7 @@ function traceable(project,data) {
             throw Error('Lens extends into the next element');
     }
     const linear=branches.length===1 && steps.every((s,k)=>!k || s.inputs[0]===k-1);
-    const simple=linear && !steps.some(s=>s.grating) && toroid(nodes,src);
+    const simple=linear && !steps.some(s=>s.grating || s.axes?.[1][1]!==undefined && s.axes[1][1]!==1) && toroid(nodes,src);
     if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex};
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
     if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some(s=>s.inputs && s.center[1]<=steps[s.inputs[0]].center[1]))
@@ -696,27 +794,59 @@ export async function readQook(text,path) {
     } catch(error) {
         // Keep unsupported projects inspectable without inventing trajectories.
         const scene={...base,layout:layout(parsed,data),reason:error.message};
-        if(parsed.nodes.some(n=>n.type==='Undulator')) {
+        if(parsed.nodes.some(n=>n.type==='Undulator' || n.type==='Wiggler')) {
             // Keep the full schematic. Only offer a prefix if the same
-            // compiler can trace every element from its source to a screen.
+            // compiler can trace every element up to a detector.
             const paths=[];
             for(let i=0;i<parsed.nodes.length;i++) {
                 if(!sourceTypes.includes(parsed.nodes[i].type)) continue;
                 const nodes=[parsed.nodes[i]];
-                for(const node of parsed.nodes.slice(i+1)) {
+                let path;
+                for(let j=i+1;j<parsed.nodes.length;j++) {
+                    const node=parsed.nodes[j];
                     if(sourceTypes.includes(node.type)) break;
                     nodes.push(node);
-                    if(node.type!=='Screen') continue;
+                    // The last physical aperture before a powder sample
+                    // is itself a useful detector for the illumination.
+                    const next=parsed.nodes[j+1];
+                    const stopAtSlit=node.type==='RectangularAperture' &&
+                        parsed.materials.get(next?.p.material)?.type==='Powder';
+                    if(node.type!=='Screen' && !stopAtSlit) continue;
                     try {
-                        paths.push({...base,xml:nodes,...traceable({...parsed,nodes},data)});
-                    } catch { /* This prefix also needs unsupported optics. */ }
-                    break;
+                        // Keep the last reachable monitor before an unsupported
+                        // optic, even if the source has its own nearby screen.
+                        const xml=nodes.slice();
+                        path={...base,xml,...traceable({...parsed,nodes:xml,stopAtSlit},data)};
+                    } catch { break; }
                 }
+                if(path) paths.push(path);
             }
             if(paths.length) scene.sourcePaths=paths;
         }
         return scene;
     }
+}
+
+// Nominal placement only, for a symmetric, horizontally dispersing Laue
+// plate in a cubic cell. Its surface is perpendicular to its lattice planes.
+function horizontalLaue(p,mat,energy,yaw,e2wc) {
+    if(!auto(p.pitch) || mat?.geom!=='Laue reflected' || !(energy>0)) return;
+    try {
+        const sr=Math.sin(angle(p.positionRoll)+angle(p.roll));
+        if(Math.abs(sr)<1-1e-12 || angle(p.alpha) || angle(p.yaw)) return;
+        const a=number(mat.a);
+        if(!(a>0) || [mat.b,mat.c].some(v=>number(v,a)!==a) ||
+            [mat.alpha,mat.beta,mat.gamma].some(v=>number(v,90)!==90)) return;
+        const hkl=vector(mat.hkl);
+        if(hkl.length!==3) return;
+        const d=a*1e-7/Math.hypot(...hkl); // Å to mm
+        const theta=Math.asin(Math.PI/(energy*e2wc*d));
+        if(!(theta>0)) return;
+        const sign=Math.sign(sr),pitch=Math.PI/2+theta+sign*yaw;
+        const s=Math.sin(pitch),c=Math.cos(pitch);
+        return {yaw:yaw+sign*2*theta,
+            axes:[[0,0,-sign],[sign*s,c,0],[sign*c,-s,0]]};
+    } catch { return; }
 }
 
 // Schematic placements for unsupported layouts. Follow named global beams
@@ -737,9 +867,12 @@ function layout({nodes,alignE,materials},data) {
             if(auto(items(p.center)[0])) center[0]=parent.center[0]+dy*Math.tan(parent.yaw);
         }
         const placement={name,center,kind:'screen',axes:[[1,0,0],[0,1,0],[0,0,1]]};
-        let slope=incoming,yaw=parent?.yaw||0;
+        let slope=incoming,yaw=parent?.yaw||0,energy=parent?.energy;
         if(sourceTypes.includes(type)) {
             placement.kind='source';
+            try {
+                energy=missing(alignE)||auto(alignE)?(number(p.eMin)+number(p.eMax))/2:number(alignE);
+            } catch { energy=undefined; }
             yaw=-rad(p.yaw);
             if(type==='Undulator') placement.axes=sourceAxes(-yaw,rad(p.pitch));
             if(type!=='GeometricSource') placement.magnet={period:Math.abs(rad(p.period)),
@@ -750,7 +883,10 @@ function layout({nodes,alignE,materials},data) {
         } else if(type.includes('Aperture') || type.includes('BeamStop')) {
             placement.kind='slit';
             try {
-                if(type==='GridAperture'||type==='GridBeamStop') placement.grid=gridSpec(type,p);
+                if(type==='RoundBeamStop') {
+                    const r=positive(number(p.r),'beamstop radius');
+                    Object.assign(placement,{round:true,stop:true,bounds:[-r,r,-r,r]});
+                } else if(type==='GridAperture'||type==='GridBeamStop') placement.grid=gridSpec(type,p);
                 else if(type==='RectangularAperture') {
                     placement.bounds=opening(p);
                     placement.aperture={style:p.renderStyle||'mask',...renderOptions(p)};
@@ -767,17 +903,27 @@ function layout({nodes,alignE,materials},data) {
             }
             const c=Math.cos(pitch),s=Math.sin(pitch);
             const box=bounds(p).map(v=>Math.abs(v)>=1000?Math.sign(v)*10:v);
-            Object.assign(placement,{kind:'mirror',crystal:!!crystal,bounds:box,thickness:5,
+            let thickness=5;
+            if(type==='LauePlate') {
+                try { thickness=positive(number(materials.get(p.material)?.t),'plate thickness'); }
+                catch { /* Keep the schematic depth for incomplete materials. */ }
+            }
+            Object.assign(placement,{kind:'mirror',crystal:!!crystal,bounds:box,thickness,
                 axes:[[flip,0,0],[0,c,flip*s],[0,-s,flip*c]]});
             if(type==='ToroidMirror' && rad(p.r)>Math.max(-box[0],box[1]) && rad(p.R)>0)
                 Object.assign(placement,{r:rad(p.r),R:rad(p.R)});
             if(type==='BentFlatMirror') {
                 try {Object.assign(placement,bentFlat(p,pitch));} catch { /* Flat schematic. */ }
             }
-            if(type!=='DCM') slope=2*pitch*flip-incoming;
+            const laue=type==='LauePlate' && !incoming &&
+                horizontalLaue(p,materials.get(p.material),energy,yaw,data.source.e2wc);
+            if(laue) {
+                placement.axes=laue.axes;
+                yaw=laue.yaw;
+            } else if(type!=='DCM') slope=2*pitch*flip-incoming;
         }
         objects.push(placement);
-        if(output) beams.set(output,{center,slope,yaw});
+        if(output) beams.set(output,{center,slope,yaw,energy});
     }
     return objects;
 }

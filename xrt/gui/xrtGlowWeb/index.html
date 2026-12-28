@@ -32,6 +32,26 @@
             <label>Copy this link<input id="shareUrl" type="text" readonly></label>
         </form>
     </dialog>
+    <dialog id="waveDetails" aria-labelledby="waveHeading">
+        <form method="dialog">
+            <div class="title"><h2 id="waveHeading">Wave convergence</h2><button>Close</button></div>
+            <p id="waveExplanation"></p>
+            <div class="waveTable">
+                <table>
+                    <thead><tr><th>Receiver</th><th>Status</th><th>Origin</th>
+                        <th>Grid Δ</th><th>Power Δ</th><th>Overlap²</th>
+                        <th>Local</th><th>Inherited</th><th>X</th><th>Y / Z</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <p>Local and inherited values show the largest change in image shape, power or 1 − overlap².
+                Local uses a fixed fine input and includes receiver sampling.
+                Inherited changes only the incoming field on the coarse grid.</p>
+            <p>X and Y (mirror) or Z (slit) refine one axis of the emitting grid at a time.
+                Path means the total exceeds tolerance while the separate changes pass.
+                Upstream marks an earlier unresolved step. A dash indicates an unavailable or inapplicable check.</p>
+        </form>
+    </dialog>
     <section id="library" popover aria-label="Template library">
         <div class="title"><h2>Template library</h2><button id="examples">Use default</button></div>
         <p id="libraryName"></p>
@@ -63,6 +83,7 @@
         <canvas id="localAxes" aria-hidden="true" hidden></canvas>
         <div id="labels"></div>
         <div class="toolbar">
+            <button class="fold" id="foldScene" aria-expanded="true" aria-controls="world" title="Toggle the 3D scene">3D</button>
             <label><input type="checkbox" id="rays" checked> Rays</label>
             <label><input type="checkbox" id="caustic"> Caustic</label>
             <label><input type="checkbox" id="names" checked> Labels</label>
@@ -165,6 +186,46 @@
         <div class="title" id="beamTitle"><h2>Beamline</h2><button id="reset">Reset</button></div>
         <label id="materialOption" hidden><input type="checkbox" id="materialMode" checked> Apply material properties</label>
         <label id="figureOption" hidden><input type="checkbox" id="figureMode" checked> Apply figure errors</label>
+        <div id="waveOption">
+            <label><input type="checkbox" id="waveMode" disabled aria-describedby="waveReason"> Zero emittance Kirchhoff (experimental)</label>
+            <p id="waveReason"></p>
+            <div id="waveSettings" hidden>
+                <div class="pair">
+                    <label for="waveEnergy">Photon energy</label>
+                    <input id="waveEnergy" type="number" min="0.001" max="30000" step="any"><span>eV</span>
+                </div>
+                <label class="pair">Wave tolerance
+                    <select id="waveTolerance" aria-label="Wave convergence tolerance">
+                        <option value="0.1">0.1%</option>
+                        <option value="0.5">0.5%</option>
+                        <option value="1">1%</option>
+                        <option value="2" selected>2%</option>
+                        <option value="5">5%</option>
+                        <option value="10">10%</option>
+                    </select>
+                </label>
+                <label class="pair" hidden>Full Kirchhoff
+                    <select id="wavePropagation" aria-label="Full Kirchhoff"></select>
+                </label>
+                <label class="pair" hidden>Laue diffraction
+                    <select id="laueModel" aria-label="Laue diffraction">
+                        <option value="exit">TT · back face</option>
+                        <option value="surface">Single surface</option>
+                        <option value="pointwise">Pointwise</option>
+                    </select>
+                </label>
+                <label class="pair"><input id="fineWaves" type="checkbox"> Refine all surfaces to at least 193 × 193</label>
+                <label class="pair" hidden><input id="adaptiveFocus" type="checkbox"> Adaptive focal plane</label>
+                <label class="pair" hidden><span id="focusStart"></span>
+                    <select id="focusGrid" aria-label="Downstream propagation grids">
+                        <option value="0">Auto</option>
+                        <option value="97">49 → 97</option>
+                        <option value="193">97 → 193</option>
+                        <option value="385">193 → 385 (slow)</option>
+                    </select>
+                </label>
+            </div>
+        </div>
         <p id="preview" hidden></p>
         <details id="project" class="inspector" hidden>
             <summary>Elements</summary>
@@ -186,7 +247,7 @@
         </div>
     </aside>
     <section id="footprints">
-        <div class="title"><h2>Footprints</h2><div class="key"><span></span><i></i><span></span></div>
+        <div class="title"><h2><button class="fold" id="foldRays" aria-expanded="true" aria-controls="plots">Ray footprints</button></h2><div class="key"><span></span><i></i><span></span></div>
             <span id="frozen"></span><span id="transmission"></span>
             <div id="plotScroll" hidden>
                 <button id="prevPlot" aria-label="Previous footprint" aria-controls="plots">
@@ -198,6 +259,22 @@
             </div>
         </div>
         <div id="plots"></div>
+    </section>
+    <section id="waveStrip" hidden>
+        <div class="title">
+            <h2><button class="fold" id="foldWaves" aria-expanded="true" aria-controls="wavePlots">Wave footprints</button></h2>
+            <button id="waveSummary" hidden aria-haspopup="dialog" aria-controls="waveDetails" title="View wave convergence by segment"></button>
+            <span id="waveStatus" role="status"></span>
+            <span id="waveScroll" hidden>
+                <button aria-label="Previous wave footprint" aria-controls="wavePlots">
+                    <svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+                </button>
+                <button aria-label="Next wave footprint" aria-controls="wavePlots">
+                    <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+            </span>
+        </div>
+        <div id="wavePlots"></div>
     </section>
 </main>
 <script type="module" src="app.js"></script>
