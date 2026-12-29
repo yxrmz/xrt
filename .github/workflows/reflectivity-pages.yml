@@ -41,7 +41,7 @@ jobs:
       - name: Check out WebGlow
         uses: actions/checkout@v6
         with:
-          ref: 81538a871c2f6552832bf8593059114564de4d28
+          ref: b97d5e85b17a39db999f05294669ba43d6df26f8
           path: webglow-source
           persist-credentials: false
           sparse-checkout: |
