@@ -999,18 +999,18 @@ console.log(JSON.stringify(values));
         result = subprocess.run(['node', '--input-type=module'], cwd=self.site,
                                 input=script, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # Qt field_map NumPy FP64 at three pixel centres, s then p per
-        # geometry. Its Fourier solver uses eigendecomposition, independent
-        # of the browser's scattering matrix doubling.
+        # Three pixel centres, s then p per geometry. Bent-crystal probes
+        # use independent DOP853 integration of the two-wave equations.
+        # Other probes use Qt field_map NumPy FP64 with eigendecomposition.
         np.testing.assert_allclose(json.loads(result.stdout), [
             [.001085731005687, 2.627556e-14, 3.759291e-26],
             [.002438616993005, 1.516737e-12, 2.552557e-23],
-            [.001418696970832, .000154718466073, .000045928671676],
-            [.003372836634329, .000564144186110, .000176440505744],
+            [.001417633684155, .000154334021347, .000045768418333],
+            [.003370065495061, .000562846173523, .000175942124324],
             [.8161723175426, .9789064792418, .2962303279149],
             [.7797546454241, .9302029327720, .5708519408611],
-            [.8090394806738, .9813095687715, .5346295133940],
-            [.7735729325019, .8947587809909, .5443908511775],
+            [.8100673846242, .9820405271513, .5114909662057],
+            [.7744615163824, .9006663824634, .5608590160746],
             [1.357388232229, .3940603313701, .1570225453146],
             [1.356267840305, .3944682179588, .1570924191503],
             [1.515550883492, .9472766055869, .1144089217664],
