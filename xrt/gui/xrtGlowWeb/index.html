@@ -85,6 +85,8 @@
         <div class="toolbar">
             <button class="fold" id="foldScene" aria-expanded="true" aria-controls="world" title="Toggle the 3D scene">3D</button>
             <label><input type="checkbox" id="rays" checked> Rays</label>
+            <label title="Show rays that clear a mirror without reflecting"><input type="checkbox" id="over" checked> Over</label>
+            <label title="Show ray segments that end on a blade or mirror body"><input type="checkbox" id="lost" checked> Lost</label>
             <label><input type="checkbox" id="caustic"> Caustic</label>
             <label><input type="checkbox" id="names" checked> Labels</label>
             <select id="projection" aria-label="Camera projection">
@@ -183,7 +185,10 @@
                 </select>
             </div>
         </section>
-        <div class="title" id="beamTitle"><h2>Beamline</h2><button id="reset">Reset</button></div>
+        <div class="title" id="beamTitle"><h2>Beamline</h2>
+            <button id="openScan" hidden aria-controls="scanPanel" aria-expanded="false">Scan…</button>
+            <button id="reset">Reset</button>
+        </div>
         <label id="materialOption" hidden><input type="checkbox" id="materialMode" checked> Apply material properties</label>
         <label id="figureOption" hidden><input type="checkbox" id="figureMode" checked> Apply figure errors</label>
         <div id="waveOption">
@@ -246,6 +251,54 @@
             <p id="sigma"></p>
         </div>
     </aside>
+    <section id="scanPanel" hidden aria-label="Beamline scan">
+        <div class="title">
+            <h2>Scan</h2>
+            <span id="scanStatus" role="status"></span>
+            <label id="scanSeek" hidden>Point
+                <input id="scanCursor" type="range" min="1" step="1" value="1" aria-label="Replay point">
+                <output for="scanCursor"></output>
+            </label>
+            <button id="scanLoad" title="Open a desktop Glow timeline recipe">Load</button>
+            <input id="scanFile" hidden type="file" accept=".json,application/json">
+            <button id="scanSave" title="Download scan recipe">Save</button>
+            <button id="scanCSV" disabled title="Download measured points">CSV</button>
+            <button id="scanClose" aria-label="Close scan panel">×</button>
+        </div>
+        <div id="scanBody">
+            <div id="scanPlan">
+                <div class="scanTracks scanHead"><span>Parameter</span><span>From</span><span>To</span></div>
+                <div id="scanTracks"></div>
+                <div class="scanOptions">
+                    <button id="scanAdd">+ Parameter</button>
+                    <label>Points <input id="scanPoints" type="number" min="2" max="501" value="11" required></label>
+                </div>
+                <div class="scanOptions">
+                    <select id="scanMode" aria-label="Statistics">
+                        <option value="preview">Preview</option><option value="fixed" selected>Fixed</option>
+                        <option value="adaptive">Adaptive</option>
+                    </select>
+                    <label id="scanBudget"><span>Rays / point</span><select id="scanRays"></select></label>
+                </div>
+                <label id="scanTarget" hidden>Effective hits per monitor
+                    <input id="scanHits" type="number" min="1" max="16777216" required value="2048">
+                </label>
+                <div class="scanOptions" id="scanTransport">
+                    <button id="scanRun">Run scan</button>
+                    <button id="scanPause" disabled>Pause</button>
+                    <button id="scanStop" disabled>Stop</button>
+                    <button id="scanRestore" disabled title="Restore the parameters from before this scan">Restore</button>
+                </div>
+            </div>
+            <div id="scanResults">
+                <div id="scanMonitors"></div>
+                <div class="scanOptions">
+                    <button id="scanMonitor">+ Monitor</button>
+                    <span id="scanReadout"></span>
+                </div>
+            </div>
+        </div>
+    </section>
     <section id="footprints">
         <div class="title"><h2><button class="fold" id="foldRays" aria-expanded="true" aria-controls="plots">Ray footprints</button></h2><div class="key"><span></span><i></i><span></span></div>
             <span id="frozen"></span><span id="transmission"></span>

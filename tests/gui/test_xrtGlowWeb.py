@@ -34,7 +34,8 @@ class TestGlowWeb(unittest.TestCase):
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
                      'kinematics.js',
-                     'qook.js', 'library.js', 'links.js', 'elements.js', 'scan.js', 'commands.js', 'bridge.js',
+                     'qook.js', 'library.js', 'links.js', 'elements.js', 'scan.js', 'scanPlan.js',
+                     'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',
                      'crystals.js', 'reflectivity/crystal.js', 'reflectivity/materials.js',
                      'reflectivity/data/crystals.json', 'reflectivity/data/Chantler-O.json',
@@ -375,7 +376,7 @@ process.stdout.write(Buffer.from(data.buffer));
         from xrt.backends import raycing
         line = raycing.BeamLine()
         line.load_from_xml(str(QOOK / 'SoftiMAX_CXI.xml'))
-        xp, zp, x, z, parent, sx, sz, power = np.asarray(data).T
+        xp, zp, x, z, state, sx, sz, power = np.asarray(data).T
         beam = raycing.sources.Beam(nrays=len(x))
         beam.state[:], beam.E[:] = 1, 280.
         beam.x[:], beam.z[:] = x, z
@@ -390,15 +391,18 @@ process.stdout.write(Buffer.from(data.buffer));
             if mirror is m3:
                 slit.propagate(beam)
         screen = sample.expose(beam)
-        good = screen.state == 1
-        common = good & (parent > 0)
-        # Allow occasional fp32 boundary crossings over the 48 m beamline.
-        self.assertGreater(common.sum(), .70 * len(x))
-        self.assertLessEqual(np.count_nonzero(good != (parent > 0)), 4)
-        for gpu, cpu in [(sx, screen.x), (sz, screen.z)]:
-            rms = np.sqrt(np.mean((gpu[common] - cpu[common])**2))
-            self.assertLess(rms, .0003)  # 0.3 µm
-        self.assertAlmostEqual(power.sum() / len(x), .071, delta=.004)
+        # M5 bypasses arrive about 62 mm below the focus. Check the two
+        # populations independently, allowing occasional fp32 edge crossings.
+        for kind in (1, 3):
+            expected, observed = screen.state == kind, state == kind
+            common = expected & observed
+            self.assertGreater(common.sum(), .70 * len(x) if kind == 1 else 0)
+            self.assertLessEqual(np.count_nonzero(expected != observed), 4)
+            for gpu, cpu in [(sx, screen.x), (sz, screen.z)]:
+                rms = np.sqrt(np.mean((gpu[common] - cpu[common])**2))
+                self.assertLess(rms, .0003)  # 0.3 µm
+        self.assertAlmostEqual(power[state == 1].sum() / len(x), .071, delta=.004)
+        self.assertGreater(power[state == 3].sum(), 0)
 
     def check_gratings(self, data):
         """Match each independent arm against all five desktop orders."""

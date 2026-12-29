@@ -2,11 +2,14 @@ import {packUndulator} from './undulator.js';
 
 // Ordered optical operations and independent sources share one coordinate
 // frame in mm relative to the first source. Axes are physical unit vectors.
-// Hit stores XYZ and parent, power and axial divergence for each surface.
+// Hit stores XYZ and parent, power and axial divergence for each surface,
+// then an over-state bit mask padded to the next vec4 boundary.
 export const maxElements=20, maxMaps=maxElements+2;
 // Bound the number of solid cells and walls allocated for a user-supplied grid.
 export const maxGridIndex=32;
-export const pathFloats=4+6*maxElements;
+export const pathFloats=4+6*maxElements+4;
+const nodeFloats=36;
+export const modelFloats=16+nodeFloats*maxElements;
 const identity=[[1,0,0],[0,1,0],[0,0,1]];
 const zero=[0,0,0];
 const extent=[-1e20,1e20,-1e20,1e20];
@@ -82,7 +85,7 @@ function toroidLine(p) {
     const source={name:p.magnet?(p.magnet.K?'Wiggler':'Bending magnet'):'Source',kind:'source',center:zero};
     const mirror={name:'Toroidal mirror',kind:'mirror',inputs:[p.slitY?1:0],center:[0,p.mirrorY,0],
         axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]],bounds:[-p.halfX,p.halfX,-p.halfY,p.halfY],
-        r:m[10],R:m[11],figureIndex:p.figureIndex};
+        r:m[10],R:m[11],figureIndex:p.figureIndex,overBounds:p.overBounds,thickness:p.thickness};
     const screen={name:'Screen',kind:'screen',inputs:[2],center:[0,p.mirrorY+m[12],m[13]]};
     const [x,z]=p.slitOffset||[0,0];
     return [
@@ -263,7 +266,7 @@ export function sourceAxes(yaw,pitch) {
 export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
     const {nodes,count,reference,screen,start}=line;
     const {widths,profiles,angle,energyOrigin,index,stream}=emitter;
-    const data=new Float32Array(16+28*maxElements);
+    const data=new Float32Array(modelFloats);
     data.set(widths);
     data.set(profiles.map(p=>p==='flat'?2:p==='normal'?1:0),4);
     data.set([count,reference,screen,angle,...start,energyOrigin],8);
@@ -300,7 +303,8 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
         const face=laue?7:conic?6:grating?3:gap!==undefined?2:(alpha?4:0)+Number(!!round);
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
             ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,
-            k?(response||0):line.weightFrom],16+28*k);
+            k?(response||0):line.weightFrom,...(nodes[k].overBounds||[0,0,0,0]),
+            nodes[k].thickness??0,0,0,0],16+nodeFloats*k);
     });
     return data;
 }

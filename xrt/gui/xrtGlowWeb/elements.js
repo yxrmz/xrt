@@ -94,8 +94,8 @@ function properties(p,element,rows) {
         };
         blades.forEach((blade,i)=>{
             if(opening()[i]==null) return;
-            const limits=()=>{
-                const other=opening()[i^1];
+            const limits=changes=>{
+                const other=changes?.['blades.'+blades[i^1]]??opening()[i^1];
                 if(other==null) return [-1e4,1e4];
                 return i%2?[other+.000001,1e4]:[-1e4,other-.000001];
             };
@@ -298,7 +298,7 @@ function stageBranch(row,name) {
 
 // A DCM or CRL has two stored optical faces per XML element. A missing
 // slit in the compact toroid model occupies an unused GPU slot.
-export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
+export function inspector(p,rows,dispatch,edit,redraw,centerElement,wake) {
     const rig=p.kinematics?kinematics(p,rows):null;
     const line=p.layout?{nodes:p.layout}:compileLine(p);
     const project=$('project'),tree=$('elements');
@@ -344,7 +344,11 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
         }
     }
     const refresh=[];
-    const scan=scanPanel();
+    const commands=elementCommands(elements,(scanning,changed)=>{
+        if(changed.some(e=>e.stage)) rig.update();
+        sync();
+        edit(scanning);
+    },redraw);
     for(const element of elements) {
         const {node,xml,stage}=element;
         const apply=(field,v,scanning=false)=>dispatch(editCommand(element,field,v),scanning);
@@ -430,8 +434,7 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
             create('small',row,field.unit);
             if(stage && field.path==='position') stageSlider(details,stage,field,apply,refresh,readout);
         }
-        const adjustable=fields.filter(f=>f.set && !f.integer && !f.text);
-        if(adjustable.length && !stage) scan.attach(details,adjustable,apply);
+        element.details=details;
     }
     function sync(line) {
         if(line) for(const e of elements) if(!e.stage) e.live=line.nodes[e.index];
@@ -450,9 +453,6 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement) {
         details.querySelector('summary').focus({preventScroll:true});
         details.scrollIntoView({block:'nearest'});
     }
-    return {sync,scan,reveal,...elementCommands(elements,(scanning,element)=>{
-        if(element.stage) rig.update();
-        sync();
-        edit(scanning);
-    },redraw)};
+    const scan=scanPanel(p,line,elements,commands.frame,wake);
+    return {sync,scan,reveal,...commands};
 }

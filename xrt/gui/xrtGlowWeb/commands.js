@@ -29,7 +29,7 @@ export function elementCommands(elements,edit,redraw) {
             scene:Object.fromEntries([...e.scene].map(([key,f])=>[key,f.value]))
         }));
     }
-    function modify({uuid,object_type,kwargs},scanning=false) {
+    function prepare({uuid,object_type,kwargs}) {
         const element=elements.find(e=>e.id===uuid);
         if(!element) throw Error('Unknown element '+uuid);
         if(object_type!=='scene' && object_type!==(element.stage?'stage':'oe'))
@@ -55,21 +55,32 @@ export function elementCommands(elements,edit,redraw) {
                 throw Error(key+' must be between '+min+' and '+max+' '+unit);
             return ()=>field.set(value/native(field)[1]);
         });
-        if(scene) {
-            setters.forEach(set=>set());
-            const keys=Object.keys(kwargs);
-            redraw(keys.some(key=>element.scene.get(key).mesh)?'mesh':
-                keys.includes('surface')?'surface':'display');
-        } else {
+        if(!scene) {
             for(const [lo,hi] of [['left','right'],['bottom','top']]) {
                 if(kwargs['blades.'+hi]-kwargs['blades.'+lo]<.000001)
                     throw Error('Slit blades would cross');
             }
-            setters.forEach(set=>set());
-            edit(scanning,element);
         }
+        return {element,apply:()=>setters.forEach(set=>set())};
     }
-    return {describe,modify};
+    // Prepare every target before touching the model. A frame produces
+    // one kinematic update and one propagation revision, even for a tripod.
+    function frame(messages) {
+        const jobs=messages.map(prepare);
+        return scanning=>{
+            jobs.forEach(job=>job.apply());
+            edit(scanning,jobs.map(job=>job.element));
+        };
+    }
+    function modify(message,scanning=false) {
+        if(message.object_type!=='scene') return frame([message])(scanning);
+        const {element,apply}=prepare(message);
+        apply();
+        const keys=Object.keys(message.kwargs);
+        redraw(keys.some(key=>element.scene.get(key).mesh)?'mesh':
+            keys.includes('surface')?'surface':'display');
+    }
+    return {describe,modify,frame};
 }
 
 export function summary(result,line,revision) {
@@ -77,7 +88,8 @@ export function summary(result,line,revision) {
         if(kind==='skip') return [];
         const m=result.quality[k],rays=result.launches[k];
         return [{index:k,name,rays,hits:result.accepted[k],frozen:!!m.stop,
-            flux:m.visiblePower/rays,sigma:result.sigmas[k]}];
+            flux:m.visiblePower/rays,sigma:result.sigmas[k],effective:m.visibleEffective,
+            center:m.center,rms:m.rms}];
     });
     return {revision,rays:result.rays,screen:maps.find(m=>m.index===line.screen),maps};
 }

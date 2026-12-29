@@ -1,7 +1,7 @@
 import {opticsData} from './qook.js';
 import {convergence,summaryWords} from './convergence.js';
 import {axes,domain,spectrum,defaultAxis,xzprimeIndex} from './color.js';
-import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats} from './propagation.js';
+import {compileLine,alignNode,packLine,packMagnet,mapLimits,maxMaps,maxElements,pathFloats,modelFloats} from './propagation.js';
 import {undulatorSolver,undulatorWords} from './undulator.js';
 import {figureMaps} from './figures.js';
 
@@ -56,7 +56,7 @@ export async function simulation(device) {
     const read=buffer(Math.max(stats.size+513*4,alignment.size),MAP_READ|COPY_DST);
     const mapBytes=maxMaps*4*65536;
     const counts=buffer(3*mapBytes,STORAGE|COPY_DST|COPY_SRC);
-    const partials=buffer(256*16*maxMaps,STORAGE);
+    const partials=buffer(256*32*maxMaps,STORAGE);
     const tmp=buffer(4*mapBytes,STORAGE);
     const texture=device.createTexture({size:[512,128*maxMaps],format:'rgba32float',
         usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
@@ -99,7 +99,7 @@ export async function simulation(device) {
     // All streams deposit directly into one atlas using global node indices.
     function createStream() {
         return {
-            model:buffer((16+28*maxElements)*4),
+            model:buffer(modelFloats*4),
             paths:buffer(batch*pathFloats*4,STORAGE|COPY_SRC),
             rayColors:buffer(batch*maxElements*16,STORAGE|COPY_SRC),
             magnet:buffer(48),
@@ -336,7 +336,7 @@ export async function simulation(device) {
         if(!replay) rays+=n;
         await device.queue.onSubmittedWorkDone();
     }
-    async function resolve(mode,sigma,intensity=false) {
+    async function resolve(mode,sigma,intensity=false,monitors=null) {
         const all=intensity && !selection;
         const samples=all ? rays : colored;
         device.queue.writeBuffer(style,0,new Uint32Array([intensity,all,words[4],words[7]]));
@@ -370,8 +370,18 @@ export async function simulation(device) {
         const sigmas=new Float32Array(data,8*maxMaps,line.count+2);
         for(const k of changed) {
             const summary=new Uint32Array(data,4*(3*maxMaps+k*summaryWords),summaryWords);
-            quality.observe(k,summary,rays);
-            words[8+k]=quality.maps[k].stop||maxLaunches;
+            // A selected population may need more samples than the whole map.
+            quality.observe(k,summary,rays,monitors?.has(k));
+            const m=quality.maps[k];
+            words[8+k]=m.stop||maxLaunches;
+            const sums=new Float32Array(data,summary.byteOffset+4*(summaryWords-4),4);
+            m.center=null;
+            m.rms=null;
+            if(m.visiblePower>0) {
+                const mean=[sums[0]/m.visiblePower,sums[1]/m.visiblePower];
+                m.center=mean.map((v,i)=>ranges[4*(maxMaps+k)+i]+ranges[4*k+i]*v);
+                m.rms=mean.map((v,i)=>ranges[4*k+i]*Math.sqrt(Math.max(0,sums[2+i]/m.visiblePower-v*v)));
+            }
         }
         // A bin cannot receive more than one hit per new ray. Bound its
         // existing count by its entire tile to protect 8-bit RGB sums.

@@ -407,18 +407,20 @@ async function run(browser) {
     assert.equal(await page.inputValue('#width'),'0.5');
     assert.equal(await slitRow.locator('[data-path="blades.right"]').inputValue(),'0.125');
     await slitRow.locator('.scanOpen').click();
-    const scanFields=slitRow.locator('.interval input');
-    for(const [i,v] of ['-0.5','0.05','4'].entries()) await scanFields.nth(i).fill(v);
-    await slitRow.locator('.scanRun').click();
-    await page.waitForSelector('#elements .scan svg circle:nth-of-type(4)',{state:'visible'});
+    const scanFields=page.locator('#scanTracks input');
+    for(const [i,v] of ['-0.5','0.05'].entries()) await scanFields.nth(i).fill(v);
+    await page.fill('#scanPoints','4');
+    await page.click('#scanRun');
+    await page.waitForSelector('#scanMonitors svg circle:nth-of-type(4)',{state:'visible'});
     assert.equal(await page.textContent('#total'),'262,144 rays');
-    const curve=await slitRow.locator('circle').evaluateAll(nodes=>nodes.map(n=>+n.getAttribute('cy')));
+    const curve=await page.locator('#scanMonitors circle').evaluateAll(nodes=>nodes.map(n=>+n.getAttribute('cy')));
     assert.ok(curve[0]<curve[3]);
     assert.equal(await blade.inputValue(),'0.05');
     await page.click('#reset');
     assert.equal(await page.inputValue('#width'),'1.5');
     assert.equal(await blade.inputValue(),'-0.75');
-    assert.equal(await page.locator('#elements .scan circle').count(),0);
+    assert.equal(await page.locator('#scanMonitors circle').count(),0);
+    assert.ok(await page.isHidden('#scanPanel'));
     await page.selectOption('#scene','toroid_focus_lips.xml');
     await page.waitForFunction(()=>document.querySelectorAll('article:not([hidden])').length===3);
     assert.ok(await page.isChecked('#figureMode'));
@@ -979,6 +981,89 @@ async function run(browser) {
         check(weaker.some((v,i)=>i%pathFloats===1 && v!==source[i]),'Stale K distribution');
         await sim.reset(bio);
         check((await read(sim.paths)).every((v,i)=>v===source[i]),'Non-reproducible wiggler');
+        // A pencil beam clears the first blank, then reflects from
+        // the second one. Hitting an unpolished margin, the back, or
+        // missing sideways must not be classified as going over.
+        const flat={kind:'mirror',pitch:.01,bounds:[-2,2,-5,5],overBounds:[-2,2,-10,10],thickness:1};
+        for(const [x,z,clear] of [[0,-.2,true],[0,-.08,false],[0,.2,false],[3,-.2,false]]) {
+            await sim.reset({widths:[0,0,0,0],distE:'lines',energies:[8000],steps:[
+                {name:'Source',kind:'source',center:[0,0,0]},
+                {...flat,name:'First',center:[x,100,z],inputs:[0]},
+                {...flat,name:'Second',center:[0,200,0],inputs:[1]},
+                {name:'Screen',kind:'screen',center:[0,300,0],inputs:[2]}
+            ]});
+            const {accepted}=await sim.resolve('raw'),ray=await read(sim.paths);
+            const mask=new Uint32Array(ray.buffer)[4+6*maxElements];
+            check(!accepted.slice(1).some(Boolean) && mask===(clear?14:0),
+                'A display-only path entered the maps');
+            if(clear) check(ray[19]===-3 && ray[18]>1.9,'Missing second reflection after bypass');
+            else if(z>0) check(ray[11]===-1 && close(ray[9],-10,.001) && !ray[15],
+                'Lost ray did not stop at the front of the mirror');
+            else check(!ray[11],'False mirror endpoint');
+        }
+        // At a shared detector a display-only branch must never hide
+        // a reflected ray from the other input, even in the pilot.
+        await sim.reset({widths:[0,0,0,0],distE:'lines',energies:[8000],steps:[
+            {name:'Source',kind:'source',center:[0,0,0]},
+            {...flat,name:'Bypass',center:[0,100,-.2],inputs:[0]},
+            {...flat,name:'Reflector',center:[0,200,0],inputs:[0]},
+            {name:'Screen',kind:'screen',center:[0,300,0],inputs:[1,2]}
+        ]});
+        const shared=await sim.resolve('raw'),sharedRay=await read(sim.paths);
+        check(shared.accepted[3]===batch && sharedRay[11]===-1 && sharedRay[19]===3,
+            'Bypass hid the reflected beam at a shared detector');
+        // With the XML opening, a pitch scan takes the once-reflected
+        // bundle from the top JJ blade into the opening. Rays over both
+        // mirrors keep travelling below the useful beam.
+        for(const pitch of [2.3,2.1]) {
+            const steps=bio.steps.map(n=>n.name==='DBHR1'?{...n,pitch:pitch*.001}:n);
+            const displayRanges=await sim.reset({...bio,steps},'energy');
+            const result=await sim.resolve('raw'),paths=await read(sim.paths);
+            const bits=new Uint32Array(paths.buffer,paths.byteOffset,paths.length);
+            const high=[],low=[];
+            let passed=0,reflected=0;
+            for(let j=0;j<paths.length;j+=pathFloats) {
+                const mask=bits[j+4+6*maxElements];
+                const point=k=>j+4*(k+1);
+                if(!(mask & (1<<12))) {
+                    if(paths[point(12)+3]>0) reflected++;
+                    continue;
+                }
+                const both=mask & (1<<11);
+                for(let k=both?11:12;k<=12;k++) {
+                    const power=j+4+4*maxElements+k;
+                    check(paths[power]===paths[power-1] &&
+                        paths[power+maxElements]===paths[power+maxElements-1],
+                        'Over ray changed weight or divergence');
+                }
+                const z=paths[point(13)+2],pass=!!(mask & (1<<13));
+                (both?low:high).push(z);
+                check(paths[point(13)+3]===-13 && pass===(Math.abs(z)<=.2) &&
+                    paths[point(14)+3]===(pass?-14:0),'JJ blade did not stop or transmit an over ray');
+                if(pass) passed++;
+            }
+            const median=a=>a.sort((x,y)=>x-y)[a.length>>1];
+            check(low.length>0 && high.length>100 && close(median(low),pitch===2.3?-1.083:-1.143,.12) &&
+                close(median(high),pitch===2.3?0.458:0.257,.05),'DBHR bypass heights vs desktop');
+            check(result.accepted[12]===reflected && result.accepted[13]===reflected &&
+                result.accepted[14]===reflected && (pitch===2.3?!passed:passed>0),
+                'Over ray counted in a mirror, blade or sample map');
+            const mirror=await recolor('mx');
+            check(mirror.selected===reflected && (await recolor('sz')).selected===reflected,
+                'Over ray acquired a mirror or screen color coordinate');
+            // Compare all map sizes, counts and poses to a trace that stops
+            // at every missed mirror, including after the retained pilot.
+            await recolor('energy');
+            await sim.advance(batch);
+            const counts=(await sim.resolve('raw')).accepted;
+            const poses=sim.line.nodes.map(n=>n.center);
+            const baseline=await sim.reset({...bio,steps:steps.map(n=>({...n,overBounds:null}))},'energy');
+            await sim.advance(batch);
+            check((await sim.resolve('raw')).accepted.every((v,i)=>v===counts[i]) &&
+                baseline.every((v,i)=>Math.abs(v-displayRanges[i])<1e-5) &&
+                sim.line.nodes.every((n,i)=>n.center.every((v,j)=>Math.abs(v-poses[i][j])<1e-5)),
+                'Display-only paths changed the survey or accumulated counts');
+        }
         // The narrow aperture may have zero hits in the retained pilot.
         // Extra range probes must never enter intensity or display statistics.
         const tight=await sim.reset({...bio,materials:false,jj:[5,5]});
@@ -1367,12 +1452,15 @@ async function run(browser) {
             'Complex grating order or normalization mismatch');
         await sim.reset(softi);
         const cxi=await read(sim.paths),softiRays=[];
+        const states=new Uint32Array(cxi.buffer);
         for(let i=0;i<2048;i++) {
             const j=i*pathFloats,screen=j+4*(sim.line.screen+1),power=j+4+4*maxElements;
             check(cxi[j+3]===0,'SoftiMAX energy offset');
             if(cxi[j+4*5+3]>0)
                 check(Math.abs(cxi[power+4]-.4*cxi[power+3])<1e-6,'SoftiMAX grating efficiency');
-            softiRays.push([cxi[j],cxi[j+1],cxi[j+4],cxi[j+6],cxi[screen+3],
+            const over=states[j+4+6*maxElements] & (1<<sim.line.screen);
+            check(!over || cxi[screen+3]<0,'M5 bypass reached the analytical screen');
+            softiRays.push([cxi[j],cxi[j+1],cxi[j+4],cxi[j+6],over?3:cxi[screen+3]>0?1:0,
                 cxi[screen],cxi[screen+2],cxi[power+sim.line.screen]]);
         }
         device.destroy();
@@ -1493,6 +1581,31 @@ async function run(browser) {
         await frame();
         assert.ok((await scenePixels()).equals(original),name+' did not reset');
         if(name==='07_round_tripod.xml') {
+            await page.click('#openScan');
+            assert.equal(await page.locator('#scanTracks select').count(),2);
+            const travel=page.locator('#scanTracks input');
+            const revision=await page.evaluate(()=>webGlow.beamline().revision);
+            await travel.nth(3).fill('6');
+            await page.click('#scanRun');
+            assert.match(await page.textContent('#scanStatus'),/between/);
+            assert.equal(await page.evaluate(()=>webGlow.beamline().revision),revision);
+            await travel.nth(3).fill('0.05');
+            await page.fill('#scanPoints','3');
+            await page.selectOption('#scanMode','preview');
+            await page.click('#scanRun');
+            await page.waitForSelector('#scanMonitors circle[data-point="2"]');
+            assert.equal(await page.evaluate(()=>webGlow.beamline().revision),revision+3);
+            const heights=await page.locator('#scanMonitors title').evaluateAll(dots=>
+                dots.map(dot=>Number(dot.textContent.split(' · ')[1])));
+            assert.ok(heights[0]>heights[1] && heights[1]>heights[2]);
+            await page.click('#scanMonitors circle[data-point="1"]');
+            const jacks=()=>page.evaluate(()=>webGlow.beamline().stages
+                .filter(s=>s.name.startsWith('Upstream')).map(s=>s.properties.position.value));
+            assert.deepEqual(await jacks(),[0,0]);
+            await page.click('#scanRestore');
+            await page.click('#scanClose');
+            await page.waitForFunction(()=>webGlow.results());
+            const restoredTotal=await page.textContent('#total');
             const stage=page.locator('[data-stage="Downstream"]');
             assert.equal(await page.locator('#stages [data-stage]').count(),5);
             assert.equal(await page.locator('#stages [data-layer=motion]').count(),3);
@@ -1503,7 +1616,7 @@ async function run(browser) {
             await stage.locator('[data-layer=surface]').uncheck();
             await frame();
             assert.ok(!(await scenePixels()).equals(original));
-            assert.equal(await page.textContent('#total'),total);
+            assert.equal(await page.textContent('#total'),restoredTotal);
             const move=position=>page.evaluate(position=>webGlow.command({command:'modify',
                 object_type:'stage',uuid:'Downstream',kwargs:{position}}),position);
             await assert.rejects(move(6),/between/);
@@ -1543,6 +1656,13 @@ async function run(browser) {
     await page.click('#toggle');
     await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
     const countAtSample=await page.textContent('#total');
+    assert.ok(await page.isChecked('#over'));
+    assert.ok(await page.isChecked('#lost'));
+    await page.uncheck('#over');
+    await page.uncheck('#lost');
+    assert.equal(await page.textContent('#total'),countAtSample);
+    await page.check('#over');
+    await page.check('#lost');
     assert.equal(await page.locator('article:not([hidden])').count(),15);
     assert.equal(await page.textContent('#hardware'),'View DCM');
     await page.click('#hardware');
@@ -1791,13 +1911,29 @@ async function run(browser) {
     const externalLink=await copyLink();
     assert.ok(externalLink.startsWith(url+'#b/beam.xml?'));
     assert.equal(new URLSearchParams(externalLink.split('?')[1]).get('catalog'),base+'catalog.json');
-    await page.goto(url+'#bioxas_main?jj=20&axis=xp&scale=7,2,5&azimuth=20&labels=0');
+    await page.goto(url+'#bioxas_main?jj=20&axis=xp&scale=7,2,5&azimuth=20&labels=0&over=0&lost=0');
     await page.waitForFunction(()=>window.webGlow.beamline().scene==='BioXAS_Main.xml' && window.webGlow.results());
     assert.equal(await page.inputValue('#jjWidth'),'20');
     assert.equal(await page.inputValue('#scaleXValue'),'7');
+    assert.equal(await page.isChecked('#over'),false);
+    assert.equal(await page.isChecked('#lost'),false);
+    assert.match(await copyLink(),/lost=0/);
+    assert.match(await copyLink(),/over=0/);
     assert.equal(await page.isChecked('#names'),false);
     assert.equal(await page.evaluate(()=>localStorage.getItem('xrtGlow.library')),base+'catalog.json');
     assert.match(await copyLink(),/jj=20/);
+    await page.click('#openScan');
+    assert.equal(await page.locator('#scanTracks input').first().inputValue(),'7998');
+    await page.fill('#scanPoints','2');
+    await page.selectOption('#scanMode','adaptive');
+    await page.selectOption('#scanRays','65536');
+    await page.click('#scanRun');
+    await page.waitForSelector('#scanMonitors circle[data-point="1"]');
+    assert.equal(await page.locator('#scanMonitors .limited').count(),2);
+    await page.click('#scanRestore');
+    await page.waitForFunction(()=>webGlow.results());
+    assert.equal(await page.evaluate(()=>webGlow.beamline().elements.find(e=>e.uuid==='SSRL_DCM')
+        .properties['bragg.energy'].value),8000);
     await page.goto(externalLink);
     await page.waitForFunction(()=>window.webGlow.beamline().scene==='b/beam.xml' && window.webGlow.results());
     assert.equal(await page.isChecked('#names'),true);
@@ -1835,7 +1971,22 @@ async function run(browser) {
     const remote=await page.evaluate(async()=>{
         const {command,beamline}=window.webGlow;
         await command({command:'modify',object_type:'oe',uuid:'mirror',kwargs:{pitch:.0032}});
-        const result=await command({command:'run_once',kwargs:{rays:32768}});
+        document.querySelector('#mode [data-mode="raw"]').click();
+        const result=await command({command:'run_once',kwargs:{rays:32768,histogram:true}});
+        // Independently check the GPU's unblurred bin-center moments.
+        const {width,height,x_mm,z_mm,intensity}=result.histogram;
+        for(const [j,[lo,hi]] of [x_mm,z_mm].entries()) {
+            let total=0,sum=0,sum2=0;
+            intensity.forEach((v,i)=>{
+                const x=lo+(hi-lo)*((j?Math.floor(i/width):i%width)+.5)/(j?height:width);
+                total+=v;
+                sum+=v*x;
+                sum2+=v*x*x;
+            });
+            const mean=sum/total,rms=Math.sqrt(sum2/total-mean*mean);
+            if(!(total>0 && Math.abs(mean-result.screen.center[j])<1e-5 &&
+                Math.abs(rms-result.screen.rms[j])<1e-5)) throw Error('Incorrect screen moments');
+        }
         return [beamline().paused,result.rays,document.querySelector('#pitch').value];
     });
     assert.deepEqual(remote,[true,32768,'3.2']);

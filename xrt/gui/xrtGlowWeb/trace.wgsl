@@ -6,7 +6,8 @@
 // 7 flat symmetric Laue reflector).
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
-    bounds:vec4f, outer:vec4f, curve:vec4f,
+    bounds:vec4f, outer:vec4f, curve:vec4f, overBounds:vec4f,
+    thickness:f32,
 }
 struct Optics {
     widths:vec4f, profile:vec4f,
@@ -16,9 +17,10 @@ struct Optics {
 }
 struct Hit {
     angles:vec4f, // slopes, reference hit index, energy offset (eV)
-    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
+    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative for display only)
     power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
     divergence:array<f32,MAX_ELEMENTS>, // outgoing axial divergence in mrad
+    over:u32, // display path continuing after a bypass, one bit per node
 }
 struct Color {
     limits: vec2f, selection: vec2f,
@@ -146,7 +148,10 @@ fn world(h: Hit,k:u32) -> vec3f {
     let e=model.nodes[k];
     return e.center.xyz+axes(e)*h.points[k].xyz;
 }
-struct Ray { origin:vec3f, previous:u32, direction:vec3f, valid:bool }
+const GOOD=1u;
+const OVER=3u;
+const LOST=4u;
+struct Ray { origin:vec3f, previous:u32, direction:vec3f, state:u32 }
 
 // raycing.get_xzprime in the beamline frame. Use the actual wave direction
 // even across adjacent CRL faces where differencing positions loses precision.
@@ -212,22 +217,40 @@ fn figureSample(base:u32,xy:vec2f) -> vec3f {
     return vec3f(dot(z,wy),slopes)*1e-6; // nm to mm, then mm/mm
 }
 
-// Intersect in physical local coordinates. Start at the global Y of this
-// element so the small grazing-incidence correction isn't added to metres.
-fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
-    let missed=Ray(vec3f(0),0u,vec3f(0),false);
-    let rotation=axes(e);
-    let delta=ray.origin-e.center.xyz;
-    if abs(ray.direction.y)<1e-8 {return missed;}
-    let offset=vec3f(delta.xz-ray.direction.xz*(delta.y/ray.direction.y),0).xzy;
-    let p=transpose(rotation)*offset;
-    let d=transpose(rotation)*ray.direction;
-    if e.center.w!=2.0 {
-        if abs(d.y)<1e-8 {return missed;}
-        var q=p-d*(p.y/d.y);
-        q.y=0;
-        return Ray(q,ray.previous,ray.direction,true);
+// Local normal and height for both the intersection and physical edge
+// tests. A zero normal marks an undefined part of the surface.
+fn profileAt(e:Element,q:vec2f) -> vec4f {
+    let r=e.curve.x;
+    let R=e.curve.y;
+    if e.z.w==6 {
+        // Exact elliptical cylinder. Differentiate the implicit conic.
+        let a=e.outer.x;
+        let b=e.outer.y;
+        let discriminant=1.-q.y*(2.*b+e.outer.z*q.y);
+        if discriminant<=0. {return vec4f(0);}
+        let root=sqrt(discriminant);
+        let sag=a*q.y*q.y/(1.-b*q.y+root);
+        return vec4f(0,-(a*q.y+b*sag)/root,1,sag);
     }
+    if R==0 {return vec4f(0,0,1,0);}
+    if r==0 {
+        // BentFlatMirror is flat across X and pinned at the physical ends.
+        return vec4f(0,-q.y/R,1,.5*(q.y*q.y-e.outer.z)/R);
+    }
+    if abs(q.x)>=r {return vec4f(0);}
+    let root=sqrt(r*r-q.x*q.x);
+    return vec4f(-q.x/root,-q.y/R,1,.5*q.y*q.y/R+q.x*q.x/(r+root));
+}
+
+fn clearance(e:Element,q:vec3f) -> f32 {
+    let profile=profileAt(e,q.xy);
+    var sag=profile.w;
+    if e.z.w<=1 && e.outer.w<0. {sag+=figureSample(u32(-e.outer.w),q.xy).x;}
+    return select(-1e30,q.z-sag,profile.z!=0);
+}
+
+const missed=Ray(vec3f(0),0u,vec3f(0),0u);
+fn mirrorHit(e:Element,p:vec3f,d:vec3f,ray:Ray,surface:ptr<function,vec3f>) -> Ray {
     if d.z>=-1e-8 {return missed;}
     var t=-p.z/d.z;
     var q=p+d*t;
@@ -235,34 +258,12 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
     q.z=0;
     let distorted=e.z.w<=1 && e.outer.w<0.;
     if e.curve.y!=0 || distorted || e.z.w==6 {
-        let r=e.curve.x;
-        let R=e.curve.y;
         for(var it=0;it<8;it++) {
             q=p+d*t;
-            // BentFlatMirror is flat across X and pinned at the physical
-            // ends. Toroids add sagittal curvature and pass through z=0.
-            var sag=0.;
-            if e.z.w==6 {
-                // Exact elliptical cylinder. Differentiate the implicit
-                // conic to obtain the slope without subtracting close roots.
-                let a=e.outer.x;
-                let b=e.outer.y;
-                let discriminant=1.-q.y*(2.*b+e.outer.z*q.y);
-                if discriminant<=0. {return missed;}
-                let root=sqrt(discriminant);
-                sag=a*q.y*q.y/(1.-b*q.y+root);
-                normal.y=-(a*q.y+b*sag)/root;
-            } else if R!=0 {
-                normal=vec3f(0,-q.y/R,1);
-                if r!=0 {
-                    if abs(q.x)>=r {return missed;}
-                    let root=sqrt(r*r-q.x*q.x);
-                    sag=.5*q.y*q.y/R+q.x*q.x/(r+root);
-                    normal.x=-q.x/root;
-                } else {
-                    sag=.5*(q.y*q.y-e.outer.z)/R;
-                }
-            }
+            let profile=profileAt(e,q.xy);
+            if profile.z==0 {return missed;}
+            normal=profile.xyz;
+            var sag=profile.w;
             var perturb=vec3f(0);
             if distorted {
                 perturb=figureSample(u32(-e.outer.w),q.xy);
@@ -292,8 +293,40 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>) -> Ray {
         let v=(2.0*q.xy-e.bounds.xz-e.bounds.yw)/(e.bounds.yw-e.bounds.xz);
         if dot(v,v)>1 {return missed;}
     }
-    *surface=normalize(rotation*normal);
-    return Ray(q,ray.previous,reflect(ray.direction,*surface),true);
+    *surface=normalize(axes(e)*normal);
+    return Ray(q,ray.previous,reflect(ray.direction,*surface),GOOD);
+}
+
+// Start at the global Y of this element so the small grazing-incidence
+// correction isn't added to metres.
+fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>,display:bool) -> Ray {
+    let rotation=axes(e);
+    let delta=ray.origin-e.center.xyz;
+    if abs(ray.direction.y)<1e-8 {return missed;}
+    let offset=vec3f(delta.xz-ray.direction.xz*(delta.y/ray.direction.y),0).xzy;
+    let p=transpose(rotation)*offset;
+    let d=transpose(rotation)*ray.direction;
+    if e.center.w!=2.0 {
+        if abs(d.y)<1e-8 {return missed;}
+        var q=p-d*(p.y/d.y);
+        q.y=0;
+        return Ray(q,ray.previous,ray.direction,ray.state);
+    }
+    let hit=mirrorHit(e,p,d,ray,surface);
+    if !display || hit.state!=0u || e.overBounds.w<=e.overBounds.z || d.y<=1e-8 {return hit;}
+    // raycing's default overEdge is yMax. Test both ends on the vacuum
+    // side, even when the ray recedes from an inverted second mirror.
+    let exit=p+d*((e.overBounds.w-p.y)/d.y);
+    let entry=p+d*((e.overBounds.z-p.y)/d.y);
+    if entry.x<e.overBounds.x || entry.x>e.overBounds.y {return missed;}
+    let gap=clearance(e,entry);
+    // A ray arriving below the leading edge ends on the front of the
+    // substrate. A side miss or a ray below the body has no such endpoint.
+    if gap<=0 && gap>=-e.thickness {return Ray(entry,ray.previous,ray.direction,LOST);}
+    if gap>0 && exit.x>=e.overBounds.x && exit.x<=e.overBounds.y && clearance(e,exit)>0 {
+        return Ray(exit,ray.previous,ray.direction,OVER);
+    }
+    return missed;
 }
 
 fn tableValue(base:u32,index:u32) -> f32 {
@@ -326,7 +359,7 @@ fn diffract(e:Element,i:u32,k:u32,energyEV:f32,q:vec3f,incident:vec3f,normal:vec
     return gratingExit(incident,normal,g,shift);
 }
 
-fn trace(i:u32,alignAt:u32) -> Hit {
+fn trace(i:u32,alignAt:u32,display:bool) -> Hit {
     var h:Hit;
     let src=sourceIndex();
     // Offset within the 28-bit launch sequence. A solo view uses the same
@@ -355,16 +388,19 @@ fn trace(i:u32,alignAt:u32) -> Hit {
     let horizontal=normalize(cross(direction,model.nodes[src].z.xyz));
     polarization[src]=Polarization(horizontal,vec4f(horiz,1.-horiz,jsp));
     var beams:array<Ray,MAX_ELEMENTS>;
-    beams[src]=Ray(world(h,src),src,direction,true);
+    beams[src]=Ray(world(h,src),src,direction,GOOD);
     h.divergence[src]=axialDivergence(direction);
     for(var k=src+1u;k<u32(model.info.x);k++) {
         let e=model.nodes[k];
         if e.center.w==0 {continue;}
         var ray=beams[u32(e.x.w)];
-        // The twin mirrors have disjoint acceptance. Their shared detector
-        // uses the surviving input, without counting the source twice.
-        if !ray.valid && e.y.w>=0 {ray=beams[u32(e.y.w)];}
-        if !ray.valid {continue;}
+        // A shared detector records a launch once. Always prefer a
+        // contributing input over a display-only path from its sibling.
+        if ray.state!=GOOD && e.y.w>=0 {
+            let other=beams[u32(e.y.w)];
+            if ray.state==0u || other.state==GOOD {ray=other;}
+        }
+        if ray.state==0u {continue;}
         // Alignment sees the incoming distribution, before this element
         // can reject any rays. The partial path is never displayed.
         if k==alignAt {
@@ -376,19 +412,22 @@ fn trace(i:u32,alignAt:u32) -> Hit {
             // Like multiple_refract, retain the first and last footprints
             // regardless of the number of intermediate lenslets.
             let lens=throughLens(e,ray,h.angles.w,polarization[ray.previous]);
+            let signLink=select(1.,-1.,ray.state==OVER);
             if lens.front.w>0 {
-                h.points[k]=vec4f(lens.front.xyz,f32(ray.previous+1u));
+                if ray.state==OVER {h.over|=1u<<k;}
+                h.points[k]=vec4f(lens.front.xyz,signLink*f32(ray.previous+1u));
                 h.power[k]=lens.front.w;
                 h.divergence[k]=lens.frontDivergence;
             }
             k+=1u;
             if !lens.valid {continue;}
-            if model.nodes[k].curve.z!=0 {h.angles.z=f32(k);}
-            h.points[k]=vec4f(lens.back,f32(k));
+            if ray.state==OVER {h.over|=1u<<k;}
+            else if model.nodes[k].curve.z!=0 {h.angles.z=f32(k);}
+            h.points[k]=vec4f(lens.back,signLink*f32(k));
             h.power[k]=clamp(lens.state.j.x+lens.state.j.y,0.,1.);
             h.divergence[k]=axialDivergence(lens.direction);
             polarization[k]=lens.state;
-            beams[k]=Ray(model.nodes[k].center.xyz+axes(e)*lens.back,k,lens.direction,true);
+            beams[k]=Ray(model.nodes[k].center.xyz+axes(e)*lens.back,k,lens.direction,ray.state);
             continue;
         }
         var surface=vec3f(0,1,0);
@@ -406,14 +445,18 @@ fn trace(i:u32,alignAt:u32) -> Hit {
             let xy=vec2f(-q.x,q.y-e.outer.z);
             if outside(xy,e.bounds) {continue;}
             surface=e.z.xyz;
-            hit=Ray(vec3f(xy,0),ray.previous,input.direction,true);
+            hit=Ray(vec3f(xy,0),ray.previous,input.direction,GOOD);
             origin=input.origin+2.*e.outer.w*first.z.xyz;
         } else {
-            hit=intercept(e,ray,&surface);
+            hit=intercept(e,ray,&surface,display);
             if e.center.w==2 {origin=e.center.xyz+axes(e)*hit.origin;}
         }
-        if !hit.valid {continue;}
+        if hit.state==0u {continue;}
         let parent=f32(ray.previous+1u);
+        if hit.state==LOST {
+            h.points[k]=vec4f(hit.origin,-parent);
+            continue;
+        }
         if e.center.w==1 {
             if outside(hit.origin.xz,e.outer) {beams[k]=ray;continue;}
             if outside(hit.origin.xz,e.bounds) ||
@@ -433,8 +476,20 @@ fn trace(i:u32,alignAt:u32) -> Hit {
             let s=e.outer.x+(e.outer.y-e.outer.x*h.angles.w)/(model.start.w+h.angles.w);
             hit.direction=gratingExit(ray.direction,surface,e.y.xyz,2.*s*e.outer.z);
         }
-        if e.curve.z!=0 {h.angles.z=f32(k);}
-        h.points[k]=vec4f(hit.origin,parent);
+        // A bypass is retained only in the display pilot. Keep its entire
+        // continuation out of plots, color references and wave windows,
+        // even if it later reflects or passes through an open slit.
+        let bypass=ray.state==OVER || hit.state==OVER;
+        if bypass {h.over|=1u<<k;}
+        else if e.curve.z!=0 {h.angles.z=f32(k);}
+        h.points[k]=vec4f(hit.origin,select(parent,-parent,bypass));
+        if hit.state==OVER && e.center.w==2 {
+            polarization[k]=polarization[ray.previous];
+            h.power[k]=h.power[ray.previous];
+            h.divergence[k]=h.divergence[ray.previous];
+            beams[k]=Ray(ray.origin,k,ray.direction,OVER);
+            continue;
+        }
         var state=polarization[ray.previous];
         if e.z.w==7 {
             let d=normalize(ray.direction);
@@ -462,7 +517,7 @@ fn trace(i:u32,alignAt:u32) -> Hit {
         h.divergence[k]=axialDivergence(hit.direction);
         // Screens and slits sample the beam without moving its optical
         // origin. Keep the segment link for rendering through each plane.
-        beams[k]=Ray(origin,k,hit.direction,true);
+        beams[k]=Ray(origin,k,hit.direction,select(GOOD,OVER,bypass));
     }
     return h;
 }
@@ -494,7 +549,7 @@ fn surveyAlignment(@builtin(global_invocation_id) id:vec3u,
                    @builtin(workgroup_id) group:vec3u) {
     let k=u32(model.nodes[0].curve.z);
     if id.x<u32(model.nodes[0].curve.x) {
-        let h=trace(id.x,k);
+        let h=trace(id.x,k,false);
         let p=h.points[k];
         positions[j]=vec4f(p.xyz,1)*p.w;
         directions[j]=h.angles*p.w;
@@ -514,7 +569,7 @@ fn surveyAlignment(@builtin(global_invocation_id) id:vec3u,
 
 @compute @workgroup_size(128)
 fn pilot(@builtin(global_invocation_id) id:vec3u) {
-    let h=trace(id.x,0u);
+    let h=trace(id.x,0u,true);
     paths[id.x]=h;
     let count=u32(model.info.x);
     var lo=h.divergence[sourceIndex()];
@@ -551,7 +606,7 @@ fn measureExit(h:Hit) {
 // for drawing. These indices are counted only by the usual refinement.
 @compute @workgroup_size(128)
 fn surveyExit(@builtin(global_invocation_id) id:vec3u) {
-    let h=trace(id.x+arrayLength(&paths),0u);
+    let h=trace(id.x+arrayLength(&paths),0u,false);
     let end=u32(model.info.z);
     if h.points[end].w>0 {
         let plane=u32(model.info.y);
@@ -762,5 +817,5 @@ fn binPilot(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(128)
 fn refine(@builtin(global_invocation_id) id: vec3u) {
     let i=color.first+id.x;
-    bin(trace(i,0u),i);
+    bin(trace(i,0u,false),i);
 }

@@ -14,9 +14,13 @@
 @group(0) @binding(9) var<uniform> jobs: array<vec4f,MAX_MAPS>;
 
 // Per tile, keep unfiltered and visible sums of w and w² apart.
-@group(0) @binding(10) var<storage,read_write> partials:array<vec4f>;
+struct Tile {
+    power: vec4f,
+    spatial: vec4f,
+}
+@group(0) @binding(10) var<storage,read_write> partials:array<Tile>;
 const MAP_BINS=MAX_MAPS*65536u;
-const SUMMARY=263u;
+const SUMMARY=267u;
 
 fn population() -> u32 {
     if style.w!=0u {return 0u;}
@@ -52,6 +56,7 @@ fn sampleBin(index:u32, weighted:bool) -> vec4f {
 
 var<workgroup> block: array<vec3u,256>;
 var<workgroup> power: array<vec4f,256>;
+var<workgroup> spatial: array<vec4f,256>;
 @compute @workgroup_size(256)
 fn tally(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i: u32) {
     let job=jobs[group.y];
@@ -66,12 +71,17 @@ fn tally(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i
     var pair=vec4f(f32(raw),f32(raw),f32(visible),f32(visible));
     if job.z!=0. {pair=vec4f(moments(index,1u),moments(index,population()));}
     power[i]=pair;
+    // Accumulate visible intensity at bin centers before Gaussian blur.
+    // Keep these coordinates near zero even for distant beamlines.
+    let uv=2.*(vec2f(f32(x),f32(y))+.5)/maps[k].zw-1.;
+    spatial[i]=pair.z*vec4f(uv,uv*uv);
     block[i]=vec3u(visible,raw,select(0u,1u,pair.x>0.));
     for(var stride=128u;stride>0u;stride/=2u) {
         workgroupBarrier();
         if i<stride {
             block[i]+=block[i+stride];
             power[i]+=power[i+stride];
+            spatial[i]+=spatial[i+stride];
         }
     }
     if i==0u {
@@ -81,7 +91,7 @@ fn tally(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i
         atomicMax(&stats[base+1u],block[0].y);
         atomicAdd(&stats[base+2u],block[0].y);
         atomicStore(&stats[base+7u+group.x],bitcast<u32>(power[0].x));
-        partials[k*256u+group.x]=power[0];
+        partials[k*256u+group.x]=Tile(power[0],spatial[0]);
     }
 }
 fn effective(p:vec2f) -> f32 {
@@ -95,7 +105,15 @@ fn gaussian(@builtin(global_invocation_id) id: vec3u) {
     let k=u32(job.x);
     let summary=3u*MAX_MAPS+SUMMARY*k;
     var flux=vec4f(0);
-    for(var i=0u;i<256u;i++) {flux+=partials[k*256u+i];}
+    var sumsXY=vec4f(0);
+    for(var i=0u;i<256u;i++) {
+        let tile=partials[k*256u+i];
+        flux+=tile.power;
+        sumsXY+=tile.spatial;
+    }
+    for(var j=0u;j<4u;j++) {
+        atomicStore(&stats[summary+263u+j],bitcast<u32>(sumsXY[j]));
+    }
     let visible=effective(flux.zw);
     atomicStore(&stats[summary+3u],bitcast<u32>(flux.x));
     atomicStore(&stats[summary+4u],bitcast<u32>(effective(flux.xy)));

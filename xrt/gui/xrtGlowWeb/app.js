@@ -365,7 +365,7 @@ async function start() {
     let config,mode='adaptive',sigma=1.5,paused=false,revision=0,applied=-1;
     let dirty=true,busy=false,scheduled=0,changed=0;
     let latest=null,waiting=null,notify=()=>{},automatic=true,staged=false,launches=0;
-    let recolor=false;
+    let recolor=false,wavePending=false;
     const colors=colorControls(()=>{tree?.scan.stop();recolor=true;request();},
         ()=>{tree?.scan.stop();dirty=true;request();});
     // Redraw directly from the existing atlas, even when paused or complete.
@@ -383,6 +383,7 @@ async function start() {
                 busy=false;
                 if(current!==revision) return request();
                 cancel(error);
+                tree.scan.stop(error.message);
                 failure(error);
             });
         };
@@ -400,6 +401,7 @@ async function start() {
     function change(scanning=false,force=false,rays=0) {
         cancel();
         waves.invalidate(config);
+        wavePending=false;
         if(config.magnet?.undulator || config.steps?.some(n=>n.emission?.magnet?.undulator)) {
             $('error').hidden=true;
             $('restart').disabled=false;
@@ -439,7 +441,7 @@ async function start() {
         automatic=true;
         staged=false;
         latest=null;
-        tree?.scan.stop();
+        tree?.scan.dispose();
         original=()=>reset(project,undefined,path);
         config={...scene};
         if(path) config.pathName=scene.name+'#'+scene.xml[0].id;
@@ -488,7 +490,7 @@ async function start() {
             if(key==='mesh') display.update(config,currentMaps,currentLine);
             if(key==='surface') display.shadows();
             display.redraw();
-        },display.centerElement);
+        },display.centerElement,()=>{notify();request();});
         link.elements(tree,config);
         restoring=false;
         if(config.layout && $('viewport').classList.contains('folded')) $('foldScene').click();
@@ -521,7 +523,7 @@ async function start() {
         if(command==='reset') return original();
         if(config.layout) throw Error('Propagation unavailable for a schematic layout');
         if(command==='run_once') {
-            const {rays=tree.scan.rays,histogram=false}=kwargs;
+            const {rays=16*batch,histogram=false}=kwargs;
             if(!Number.isInteger(rays) || rays<batch || rays>64*batch || rays%batch)
                 throw Error('rays must be a multiple of '+batch+' up to '+64*batch);
             if(typeof histogram!=='boolean') throw Error('histogram must be boolean');
@@ -584,7 +586,7 @@ async function start() {
         if(applied!==revision) return;
         $('toggle').disabled=tree.scan.running;
         const done=sim.done;
-        $('status').textContent=tree.scan.running?'Scanning':sim.remaining?'Recoloring '+Math.floor(100*(1-sim.remaining/sim.rays))+'%':
+        $('status').textContent=tree.scan.running?(tree.scan.paused?'Scan paused':'Scanning'):sim.remaining?'Recoloring '+Math.floor(100*(1-sim.remaining/sim.rays))+'%':
             sim.converged?'Converged':
             done?'Ray limit':paused?'Paused':'Refining';
         $('status').dataset.idle=paused||done;
@@ -647,7 +649,7 @@ async function start() {
                 if(config.jj && applied<0) bar.scrollLeft=bar.scrollWidth;
                 if(!recolor) colors.setLimits(sim.limits,sim.selection);
                 applied=current;
-                waves.aligned(config,sim.line,maps);
+                wavePending=true;
                 dirty=true;
             }
         } else if(recolor) {
@@ -658,7 +660,10 @@ async function start() {
         } else if(sim.remaining) {
             await sim.advance((sim.rays>target?64:16)*batch);
             dirty=true;
-        } else if(!dirty && !paused && !sim.done && performance.now()-changed>=200) {
+        } else if(!dirty && tree.scan.more) {
+            await sim.advance(tree.scan.more);
+            dirty=true;
+        } else if(!dirty && !tree.scan.running && !paused && !sim.done && performance.now()-changed>=200) {
             // With fewer active maps amortize the readback over larger batches.
             await sim.advance((sim.rays>=target?64:sim.rays>=target/4?16:4)*batch);
             dirty=true;
@@ -667,7 +672,7 @@ async function start() {
         // Full color-axis changes never enter the replay path.
         if(current===revision && dirty && !recolor && !sim.remaining) {
             dirty=false;
-            const result=await sim.resolve(mode,sigma,colors.intensity);
+            const result=await sim.resolve(mode,sigma,colors.intensity,tree.scan.monitors);
             if(current===revision && !dirty && !recolor) {
                 metrics(result);
                 display.draw(result.changed);
@@ -681,14 +686,18 @@ async function start() {
                         waiting=null;
                     }
                 }
-                const k=sim.line.screen;
-                if(current===revision) tree.scan.sample(100*result.quality[k].visiblePower/result.launches[k]);
+                if(current===revision) tree.scan.sample(result,sim.line,sim.done);
             }
+        }
+        // Defer Kirchhoff propagation until a scan settles on one frame.
+        if(wavePending && current===revision && !tree.scan.running) {
+            wavePending=false;
+            waves.aligned(config,sim.line,currentMaps);
         }
         status();
         busy=false;
-        if(waiting || applied!==revision || dirty || recolor || sim.remaining) request();
-        else if(!paused && !sim.done) setTimeout(request,85);
+        if(waiting || applied!==revision || dirty || recolor || sim.remaining || tree.scan.more) request();
+        else if(!tree.scan.running && !paused && !sim.done) setTimeout(request,85);
     }
     await library(models,reset,preference,()=>link.snapshot());
     if(tree) {

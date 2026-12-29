@@ -204,6 +204,7 @@ a unique case-insensitive name. Include the folder for duplicate filenames.
 | URL suffix | What opens |
 | --- | --- |
 | `#lens1` | The first lens example with its default XZ′ color axis |
+| `#BioXAS_Main?oe.DBHR1.pitch=0.0023&center=DBHR2&zoom=16` | See the beams clearing DBHR2 at a DBHR1 pitch of 2.3 mrad. Append `&over=0` or `&lost=0` to hide either category. |
 | `#BioXAS_Main?jj=20&axis=xp` | A square 20 µm JJ opening, colored by source X′ |
 | `#glow_toroid?waves=1&waveEnergy=9000` | Compare ray and coherent wave footprints at 9 keV |
 | `#BioXAS_Main?jj=2&waves=1&waveEnergy=8000` | Inspect diffraction from a 2 µm square JJ opening |
@@ -535,15 +536,51 @@ scene. No EPICS connection or write access to the XML is required.
   separate JJ preset controls the full opening in µm and recenters it.
   Calculated positions marked **auto** and mounted optical poses are
   readbacks. Move the supporting stages to change a mounted optic's pose.
-* In **BioXAS_Main.xml**, open **SSRL channel cut DCM** and choose
-  **Scan…**. Select **Energy**, set **From** to 7998 and **To** to 8002 eV,
-  then choose **Run scan**. Each point uses the same sequence of 262,144
-  source rays. The graph shows visible screen intensity as a percentage
-  of launched rays. Hover over points for individual values. A scan uses
-  the current material and color selection settings. Very narrow slits
-  can give noisy or empty points at this sample count.
-* The sweep leaves the beamline at its last setting. **Stop** interrupts
-  it. Ordinary refinement continues there unless the viewer was paused.
+
+### Synchronized ray scans
+
+Choose **Scan…** beside **Beamline** or inside an element or motor.
+**+ Parameter** adds a track. All tracks interpolate linearly over the same
+2–501 points, including both endpoints. A descending range reverses one
+motion. WebGlow checks the ranges before moving, then applies each point's
+settings together and updates the mounting chain once.
+
+* For **BioXAS_Main.xml**, the Beamline shortcut starts with DCM energy
+  from 7998 to 8002 eV and transmission at Sample. Add a monitor at M2
+  Paddle to compare the beam before and after the downstream optics.
+* For **07_round_tripod.xml**, both upstream jacks move from −0.05 to
+  +0.05 mm. The plot follows global Z at Beam_monitor. Compare it with
+  local Z center to see how automatic screen alignment follows the spot.
+
+Each point starts with the same ray sequence per source. **Preview**
+uses 16,384 rays. **Fixed** defaults to 262,144. **Adaptive** adds batches
+until every selected monitor reaches the requested effective hit count
+(sum of weights squared divided by the sum of squared weights) or the ray
+limit is reached. Amber points reached the limit with insufficient signal.
+Narrow JJ slits can require millions of launches even for a few hits.
+
+Monitors use the current color selection and raw bin intensities, before
+Gaussian smoothing. Transmission is visible intensity in the footprint as a
+percentage of launched rays. Center and RMS are intensity-weighted estimates
+from bin centers in mm. An empty distribution has no center or width and
+leaves a gap in the plot. Global screen coordinates include the screen pose.
+The command API reports the two local map axes in `center` and `rms` and
+the effective count in `effective`. The existing `sigma` is blur in bins.
+
+**Pause** keeps the current scan. **Stop** retains measured points. After
+the scan, click a plot or move the point slider to replay all tracks at a
+point. **Restore** returns the scanned parameters to their pre-scan values.
+Ray refinement resumes at the final setting unless paused. Kirchhoff
+calculations wait until the ray scan ends. **CSV** exports the measured
+values even after a partial scan.
+
+**Save** downloads a v1 `timeline_recipe` with acquisition options under
+`webGlow`. **Load** accepts synchronous, full-length `linspace` and
+`constant` tracks for supported properties. For example, load
+`_QookBeamlines/BXM_M1_pitch_scan.json` with BioXAS Main. Angles in degrees
+are converted to the inspector units. Stage targets use `Stage: <name>`
+and values in the motor's own unit. Desktop events, staggered tracks,
+movie output and desktop plot targets are outside this subset.
 
 ## Try it
 
@@ -572,10 +609,15 @@ scene. No EPICS connection or write access to the XML is required.
   the new proportions after either action.
   These are camera transforms. The current accumulation, physical footprint
   limits and enlarged caustic view are unaffected.
+* **Rays** controls all ray lines. **Over** shows paths clearing a mirror
+  without reflecting. **Lost** shows the final segment ending on a blade
+  or the leading face of a mirror body. A bypass ending on a blade needs
+  both switches to show its last segment. These display changes preserve
+  the accumulated histograms. Sparse bypasses get extra opacity in 3D.
 * Drag a slit, mirror or screen parameter. The first 16,384 rays establish
-  the plot ranges and the first 1,024 supply the visible lines. For
-  three or more crystal reflections, the viewer draws the remaining pilot
-  rays downstream of the second crystal when materials are enabled. A fixed
+  the plot ranges and the first 1,024 supply the visible lines. When a
+  third crystal or a finite mirror follows two crystals and materials are
+  enabled, the viewer draws the full pilot after the second crystal. A fixed
   source sequence makes successive settings comparable. Edits reset the
   statistics. Changing the camera, smoothing or display palette preserves them.
 * Pause near the beginning of a run. Compare **Raw**, **Adaptive** and
@@ -684,8 +726,8 @@ This can give a different center from desktop auto-alignment.
 All other templates open with **Energy** in eV. **Reset** restores the
 template's default axis. For most axes one reference value colors the whole
 ray, including its footprints and both caustic slices. Choose source X′,
-Z′, X, Z or energy to include all launched rays. Local mirror X or Y uses
-each ray's last successful reflection. Lens lines offer exit X and Y,
+Z′, X, Z or energy to include all launched rays. Local mirror X or Y requires
+a hit on the reference mirror. Lens lines offer exit X and Y,
 and unfocused lines offer X and Z at the last aperture or plate.
 Screen X or Z follows only rays
 that reached the detector back through the system.
@@ -828,7 +870,7 @@ global output leaves the input available for another arm. In
 300 lines/mm grating feeds LGScreen and the curved 1,200 lines/mm grating
 feeds SGScreen. Both arms accumulate footprints together. In **Color**,
 choose **Detector** to set the caustic, screen and grating color axes,
-detected spectrum, flux and scan result. The last terminal screen is the
+detected spectrum, flux and initial scan monitor. The last terminal screen is the
 default. Switching detectors starts a fresh accumulation with the same
 ray sequence.
 
@@ -1063,6 +1105,24 @@ and blue magnet blocks use reusable anodized aluminum materials.
 Their shapes are schematic. Wiggler period and length come from the XML.
 Choose **Source Z′** to inspect the angular distribution and try changing K.
 
+To see how the JJ blades reject unwanted paths, keep **XML opening**
+(10 × 0.4 mm), choose **Scan… → Load** and open
+[`BXM_DBHR1_pitch_scan.json`](../../../examples/withRaycing/_QookBeamlines/BXM_DBHR1_pitch_scan.json).
+This diagnostic sweep moves DBHR1 from 3.5 to 1.9 mrad in 17 steps.
+The XML's automatic centers follow the reflected beam at each step.
+Replay point 13 (2.3 mrad) and toggle **Over**. Rays that reflect from
+DBHR1 alone reach the upper blade. Rays that clear both mirrors reach
+the lower blade. Move to point 15 (2.1 mrad) to see some of the upper
+bundle pass the slit. The scan plots follow the doubly reflected beam.
+
+The ray solver implements the default `yMax` edge of rectangular mirrors
+with finite physical Y limits in the XML. A ray must clear the surface
+at both ends within the physical width. Missing only the polished stripe
+does not qualify. The 3D display keeps the incident direction, polarization
+and intensity across a bypass. From that point on, the path is excluded
+from all plots, scan measurements, automatic alignment and wave calculations.
+This treatment excludes round mirrors, gratings and crystals.
+
 Under **JJ slits**, choose 100 × 100 µm or 20 × 20 µm, or enter the full X
 and Z openings in µm. **XML opening** restores 10,000 × 400 µm. A link
 such as `#BioXAS_Main.xml?jj=20` opens a square 20 µm aperture. The XML
@@ -1111,7 +1171,7 @@ These grids were tested on the narrow energy bands in the XML.
 illuminates **screen03** through the rectangular aperture. The elliptical
 undulator feeds **screen02**, and the planar one feeds **screen01**.
 **Detector** selects the caustic, screen color coordinates, transmission
-and scan readout. Expand either undulator in **Elements** to change its
+and initial scan monitor. Expand either undulator in **Elements** to change its
 pitch or yaw. Its auto-centered screen follows that beam. **Beam path**
 opens an individual source with its original XML settings.
 

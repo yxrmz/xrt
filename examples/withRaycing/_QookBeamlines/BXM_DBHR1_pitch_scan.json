@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "kind": "timeline_recipe",
+  "frames": 17,
+  "items": [
+    {
+      "type": "track",
+      "id": "DBHR1.pitch",
+      "target": "DBHR1",
+      "property": "pitch",
+      "start": 0,
+      "duration": 17,
+      "values": {
+        "type": "linspace",
+        "start": "3.5 mrad",
+        "stop": "1.9 mrad",
+        "steps": 17
+      }
+    }
+  ],
+  "webGlow": {
+    "mode": "fixed",
+    "rays": 262144,
+    "hits": 2048,
+    "monitors": [
+      {
+        "name": "Sample",
+        "key": "flux"
+      },
+      {
+        "name": "DBHR2",
+        "key": "hits"
+      },
+      {
+        "name": "JJ slits",
+        "key": "hits"
+      }
+    ]
+  }
+}

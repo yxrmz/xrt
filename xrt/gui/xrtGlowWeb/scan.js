@@ -1,120 +1,402 @@
 import {batch} from './simulation.js';
+import {compileScan,measurement,quantities,recipe,readRecipe} from './scanPlan.js';
 
-// A short one-dimensional scan shares the interactive propagation queue.
-// Advance only from a resolved screen, never from a timer or a stale pilot.
-const rays=16*batch;
-const fmt=n=>String(+n.toPrecision(8));
+const $=id=>document.getElementById('scan'+id);
+const fmt=n=>n==null?'—':String(+n.toPrecision(7));
+const number=n=>n.toLocaleString('en-US');
+const defaultHits=2048;
+const budgets=[1,4,16,64,256,1024].map(n=>n*batch);
 
-export function scanPanel() {
-    let active;
-    function stop() {
-        if(active) active.finish();
+function download(name,text,type) {
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([text],{type}));
+    a.download=name;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+function preferred(parameters) {
+    return parameters.find(p=>['position','pitch','bragg.energy','blades.left'].includes(p.field.path))||parameters[0];
+}
+
+function select(el,options,selected) {
+    el.replaceChildren(...options.map(([id,text])=>new Option(text,id)));
+    el.value=selected;
+}
+
+function bounds({field}) {
+    const v=field.get(),[min,max]=field.limits();
+    const delta=field.span??(field.path==='position'?
+        Math.min((max-min)/20,field.unit==='eV'?2:.05):Math.max(Math.abs(v)*.2,.001));
+    return [Math.max(min,v-delta),Math.min(max,v+delta)].map(fmt);
+}
+
+// One panel and one scan per beamline. The renderer calls sample only
+// after resolving the current revision, never from a playback timer.
+export function scanPanel(p,line,elements,prepare,wake) {
+    const panel=$('Panel'),open=document.getElementById('openScan');
+    const parameters=[],tracks=[],monitors=[];
+    const samples=[];
+    let active,plan,position=-1,folded=false,disposed=false;
+    const names=line.nodes.map(n=>n.name);
+    const maps=line.nodes.flatMap((n,i)=>n.kind==='skip'?[]:[[i,n.name]]);
+    const detector=()=>p.detector??line.screen;
+    const status=text=>{$('Status').textContent=text;};
+    function attempt(fn) {
+        try {fn();} catch(error) {status(error.message);}
+    }
+    function lock() {
+        for(const item of panel.querySelectorAll('#scanTracks :is(input,select,button),#scanMonitors :is(select,button),'+
+            '#scanLoad,#scanAdd,#scanPoints,#scanMonitor,#scanMode,#scanHits,#scanRays,#scanRun')) item.disabled=!!active;
+        $('Rays').disabled=!!active || $('Mode').value==='preview';
+        $('Pause').disabled=$('Stop').disabled=!active;
+        $('Pause').textContent=active?.paused?'Resume':'Pause';
+        $('Restore').disabled=!!active || !plan;
+        $('CSV').disabled=!samples.length;
+        $('Seek').hidden=!!active || !samples.length;
+        $('Add').disabled=!!active || tracks.length===parameters.length;
+        panel.dataset.running=!!active;
+    }
+    function clear() {
+        samples.length=0;
+        position=-1;
+        plan=null;
+        for(const monitor of monitors) monitor.clear();
+        $('Readout').textContent='';
+        status('');
+        lock();
+    }
+    function stop(message) {
+        if(!active) return;
         active=null;
+        $('Cursor').max=samples.length;
+        describe(position);
+        status(message||'Stopped · '+samples.length+' / '+plan.frames.length);
+        lock();
+        wake();
     }
-    function sample(percent) {
-        if(active) active.sample(percent);
-    }
-    function attach(parent,fields,apply) {
-        const section=document.createElement('div');
-        section.className='scan';
-        section.innerHTML='<button class="scanOpen" aria-expanded="false">Scan…</button>'+
-            '<div hidden><select aria-label="Scan property"></select>'+
-            '<div class="interval"><label>From<input type="number" required step="any"></label>'+
-            '<label>To<input type="number" required step="any"></label>'+
-            '<label>Points<input type="number" required min="2" max="101" value="11"></label></div>'+
-            '<div class="pair"><button class="scanRun">Run scan</button><small>'+
-            rays.toLocaleString('en-US')+' rays / point</small></div>'+
-            '<div class="trace" hidden><div class="pair"><span>Screen flux</span><span></span></div>'+
-            '<svg viewBox="0 0 240 68" role="img" aria-label="Screen flux versus scan position"></svg>'+
-            '<div class="pair"><span></span><span></span></div></div>'+
-            '<p role="status"></p></div>';
-        parent.append(section);
-        const [open,run]=section.querySelectorAll('button');
-        const panel=open.nextElementSibling,select=panel.querySelector('select');
-        const [start,end,count]=panel.querySelectorAll('input');
-        const plot=panel.querySelector('.trace'),chart=plot.querySelector('svg'),caption=panel.querySelector('p');
-        const [,extent,left,right]=plot.querySelectorAll('span');
-        fields.forEach((f,i)=>select.add(new Option(f.label+' ('+f.unit+')',i)));
-        const preferred=fields.find(f=>['pitch','bragg.energy','blades.left'].includes(f.path));
-        if(preferred) select.value=fields.indexOf(preferred);
-        const selected=()=>fields[+select.value];
-        function range() {
-            const f=selected(),v=f.get(),[min,max]=f.limits();
-            const delta=f.span??Math.max(Math.abs(v)*.2,.001);
-            start.value=fmt(Math.max(min,v-delta));
-            end.value=fmt(Math.min(max,v+delta));
-            plot.hidden=true;
-            caption.textContent='';
-        }
-        select.onchange=range;
-        for(const input of [start,end,count]) input.oninput=()=>{
-            plot.hidden=true;
-            caption.textContent='';
-        };
-        open.onclick=()=>{
-            panel.hidden=!panel.hidden;
-            open.setAttribute('aria-expanded',String(!panel.hidden));
-            open.textContent=panel.hidden?'Scan…':'Hide scan';
-            if(!panel.hidden && !start.value) range();
-        };
-        run.onclick=()=>{
-            if(active?.run===run) {stop();return;}
-            const field=selected(),[min,max]=field.limits();
-            for(const input of [start,end,count]) {
-                if(input!==count) Object.assign(input,{min,max});
-                if(!input.reportValidity()) return;
-            }
-            const a=start.valueAsNumber,b=end.valueAsNumber,n=count.valueAsNumber;
-            if(a===b) {caption.textContent='Choose two different endpoints.';return;}
+    function show(visible) {
+        if(visible===!panel.hidden) return;
+        panel.hidden=!visible;
+        open.setAttribute('aria-expanded',visible);
+        const rays=document.getElementById('foldRays');
+        if(visible) {
+            folded=rays.getAttribute('aria-expanded')==='true';
+            if(folded) rays.click();
+            if(!tracks.length) defaults();
+            if(matchMedia('(max-width:920px)').matches) panel.scrollIntoView({block:'start'});
+        } else {
             stop();
-            const values=Array.from({length:n},(_,i)=>i===n-1?b:a+(b-a)*i/(n-1));
-            const flux=[];
-            run.textContent='Stop';
-            for(const input of [start,end,count,select]) input.disabled=true;
-            chart.replaceChildren();
-            plot.hidden=false;
-            extent.textContent='';
-            left.textContent=fmt(a)+' '+field.unit;
-            right.textContent=fmt(b)+' '+field.unit;
-            caption.textContent='Measuring screen flux…';
-            const svg=tag=>document.createElementNS(chart.namespaceURI,tag);
-            const curve=svg('polyline');
-            chart.append(curve);
-            const pct=v=>+v.toPrecision(5)+'%';
-            const describe=i=>fmt(values[i])+' '+field.unit+' · '+pct(flux[i]);
-            active={run,
-                finish() {
-                    run.textContent='Run scan';
-                    for(const input of [start,end,count,select]) input.disabled=false;
-                    if(flux.length<n) caption.textContent='Stopped at '+flux.length+' / '+n;
-                },
-                sample(percent) {
-                    const i=flux.length;
-                    flux.push(percent);
-                    const dot=svg('circle'),title=svg('title');
-                    title.textContent=describe(i);
-                    dot.append(title);
-                    chart.append(dot);
-                    const low=Math.min(...flux),high=Math.max(...flux);
-                    extent.textContent=low===high?pct(low):pct(low)+' – '+pct(high);
-                    curve.setAttribute('points',flux.map((y,j)=>{
-                        const x=5+230*j/(n-1),h=high===low?34:62-55*(y-low)/(high-low);
-                        const point=chart.children[j+1];
-                        point.setAttribute('cx',x);
-                        point.setAttribute('cy',h);
-                        point.setAttribute('r',3);
-                        return x+','+h;
-                    }).join(' '));
-                    const summary=()=>{caption.textContent=flux.length+' / '+n+' · '+describe(flux.length-1);};
-                    dot.onpointerenter=()=>{caption.textContent=(i+1)+' / '+n+' · '+describe(i);};
-                    dot.onpointerleave=summary;
-                    summary();
-                    if(flux.length===n) stop();
-                    else apply(field,values[i+1],true);
-                }
-            };
-            apply(field,a,true);
-        };
+            if(folded && rays.getAttribute('aria-expanded')==='false') rays.click();
+        }
     }
-    return {attach,stop,sample,rays,get running(){return !!active;}};
+    function addTrack(parameter,from,to) {
+        const row=document.createElement('div');
+        row.className='scanTracks';
+        row.innerHTML='<select aria-label="Scan parameter"></select>'+
+            '<input type="number" required step="any" aria-label="From">'+
+            '<input type="number" required step="any" aria-label="To">'+
+            '<button aria-label="Remove parameter">×</button>';
+        const picker=row.querySelector('select'),[a,b]=row.querySelectorAll('input');
+        const track={get parameter(){return parameters[+picker.value];},
+            get from(){return a.valueAsNumber;},get to(){return b.valueAsNumber;}};
+        select(picker,parameters.map((item,i)=>[i,item.label]),parameters.indexOf(parameter));
+        function range() {
+            picker.title=track.parameter.label;
+            [a.value,b.value]=bounds(track.parameter);
+            clear();
+        }
+        tracks.push(track);
+        $('Tracks').append(row);
+        picker.onchange=range;
+        a.oninput=b.oninput=clear;
+        row.querySelector('button').onclick=()=>{
+            tracks.splice(tracks.indexOf(track),1);
+            row.remove();
+            clear();
+        };
+        range();
+        if(from!=null) a.value=from;
+        if(to!=null) b.value=to;
+        return picker;
+    }
+    function describe(i) {
+        const row=samples[i];
+        $('Readout').textContent=row?number(row.rays)+' rays · '+row.values.map((v,j)=>
+            fmt(v)+' '+tracks[j].parameter.field.unit).join(' / '):'';
+        monitors.forEach((m,j)=>m.read(i,row?.measurements[j]));
+        if(row) $('Cursor').value=i+1;
+        $('Seek').querySelector('output').textContent=row?(i+1)+' / '+samples.length:'—';
+    }
+    function seek(i) {
+        if(active) return;
+        attempt(()=>{
+            plan.frames[i].apply(false);
+            position=i;
+            describe(i);
+            status('Replaying point '+(i+1));
+        });
+    }
+    function addMonitor(index=detector(),key='flux') {
+        const card=document.createElement('div');
+        card.className='scanChart';
+        card.innerHTML='<div class="scanOptions"><select aria-label="Monitor"></select>'+
+            '<select aria-label="Quantity"></select><output></output><button aria-label="Remove monitor">×</button></div>'+
+            '<div class="scanGraph"><div class="scanTicks"><span></span><span></span><span></span></div>'+
+            '<svg viewBox="0 0 320 92" preserveAspectRatio="none" role="group"></svg>'+
+            '<div class="scanScale"><span></span><span></span><span></span></div></div>';
+        const [map,quantity]=card.querySelectorAll('select'),value=card.querySelector('output');
+        const [top,middle,bottom,left,axis,right]=card.querySelectorAll('span'),svg=card.querySelector('svg');
+        select(map,maps,index);
+        const m={get index(){return +map.value;},get key(){return quantity.value;},
+            get label(){return names[m.index]+' · '+quantity.selectedOptions[0].text;},
+            clear() {
+                svg.replaceChildren();
+                top.textContent=middle.textContent=bottom.textContent='';
+                left.textContent=right.textContent=value.textContent='';
+                axis.textContent='No measurements';
+            },
+            read(i,data) {
+                value.textContent=data?fmt(data.value):'';
+                value.title=data?fmt(data.effective)+' effective hits':'';
+                svg.querySelector('.current')?.classList.remove('current');
+                svg.querySelector('[data-point="'+i+'"]')?.classList.add('current');
+            },
+            draw(j) {
+                const track=tracks.find(t=>t.from!==t.to),unit=track.parameter.field.unit;
+                left.textContent=fmt(track.from)+' '+unit;
+                right.textContent=fmt(track.to)+' '+unit;
+                const ys=samples.map(row=>row.measurements[j].value);
+                const valid=ys.filter(Number.isFinite);
+                const lo=Math.min(...valid),hi=Math.max(...valid);
+                const tick=v=>String(+v.toPrecision(5));
+                top.textContent=hi>lo?tick(hi):'';
+                middle.textContent=valid.length?tick((lo+hi)/2):'';
+                bottom.textContent=hi>lo?tick(lo):'';
+                axis.textContent=valid.length?track.parameter.label:'No signal';
+                svg.setAttribute('aria-label',m.label+' versus '+track.parameter.label);
+                const path=document.createElementNS(svg.namespaceURI,'path');
+                svg.replaceChildren(path);
+                let d='',move=true;
+                ys.forEach((y,i)=>{
+                    const x=6+308*i/(plan.frames.length-1);
+                    const h=y==null?86:hi===lo?46:83-74*(y-lo)/(hi-lo);
+                    if(y!=null) d+=(move?'M':'L')+x+' '+h;
+                    move=y==null;
+                    const dot=document.createElementNS(svg.namespaceURI,'circle');
+                    const row=samples[i],data=row.measurements[j];
+                    dot.setAttribute('cx',x);
+                    dot.setAttribute('cy',h);
+                    dot.setAttribute('r',.1);
+                    dot.style.strokeWidth=ys.length>80?'3px':'6px';
+                    dot.dataset.point=i;
+                    if(row.limited || y==null) dot.classList.add('limited');
+                    const title=document.createElementNS(svg.namespaceURI,'title');
+                    title.textContent='Point '+(i+1)+' · '+fmt(y)+' · '+fmt(data.effective)+' effective hits'+
+                        (row.limited?' · ray limit':'');
+                    dot.append(title);
+                    svg.append(dot);
+                });
+                path.setAttribute('d',d);
+            }};
+        function options(selected) {
+            select(quantity,Object.entries(quantities(line.nodes[m.index])),selected);
+            clear();
+        }
+        map.onchange=()=>options('flux');
+        quantity.onchange=clear;
+        // Nearest point works even when hundreds of markers overlap.
+        const nearest=e=>Math.min(samples.length-1,Math.max(0,Math.round(
+            (e.offsetX/svg.clientWidth*320-6)/308*((plan?.frames.length||1)-1))));
+        svg.onpointermove=e=>{if(samples.length) describe(nearest(e));};
+        svg.onpointerleave=()=>describe(position);
+        svg.onclick=e=>{if(samples.length) seek(nearest(e));};
+        card.querySelector('button').onclick=()=>{
+            monitors.splice(monitors.indexOf(m),1);
+            card.remove();
+            clear();
+        };
+        monitors.push(m);
+        $('Monitors').append(card);
+        options(key);
+    }
+    function defaults() {
+        const stage=name=>parameters.find(t=>t.element.stage && t.element.id===name);
+        const dcm=parameters.find(t=>t.element.id==='SSRL_DCM' && t.field.path==='bragg.energy');
+        if(p.name==='07_round_tripod.xml' && stage('Upstream__X') && stage('Upstream__X_2')) {
+            for(const name of ['Upstream__X','Upstream__X_2']) addTrack(stage(name));
+            if(!monitors.length) addMonitor(detector(),'global2');
+        } else addTrack(dcm||preferred(parameters));
+        if(!monitors.length) addMonitor();
+    }
+
+    function build() {
+        if(!monitors.length) throw Error('Add a monitor.');
+        if($('Mode').value==='adaptive' && !$('Hits').checkValidity())
+            throw Error('Choose a positive whole number of effective hits up to '+number(budgets.at(-1))+'.');
+        return compileScan(tracks,$('Points').valueAsNumber,prepare);
+    }
+    function startPoint() {
+        active.measuring=true;
+        plan.frames[samples.length].apply(true);
+        status('Measuring '+(samples.length+1)+' / '+plan.frames.length);
+    }
+    function run() {
+        const next=build();
+        clear();
+        plan=next;
+        active={paused:false,delta:0,monitored:new Set(monitors.map(m=>m.index)),
+            mode:$('Mode').value,budget:+$('Rays').value,goal:$('Hits').valueAsNumber};
+        lock();
+        startPoint();
+    }
+    function sample(result,aligned,done) {
+        if(!active?.measuring) return;
+        const measurements=monitors.map(m=>measurement(result,aligned,m));
+        const limited=active.mode==='adaptive' && measurements.some(d=>d.effective<active.goal);
+        const rays=result.rays;
+        if(limited && !done && rays<active.budget) {
+            active.delta=Math.min(rays,64*batch,active.budget-rays);
+            status('Point '+(samples.length+1)+' · '+number(rays)+' rays');
+            return;
+        }
+        active.delta=0;
+        active.measuring=false;
+        position=samples.length;
+        samples.push({values:plan.frames[position].values,rays,measurements,limited});
+        $('CSV').disabled=false;
+        monitors.forEach((m,i)=>m.draw(i));
+        describe(position);
+        if(samples.length===plan.frames.length) {
+            const low=samples.filter(s=>s.limited).length;
+            stop(samples.length+' points'+(low?' · '+low+' at ray limit':' · Complete'));
+        } else if(!active.paused) startPoint();
+        else status('Paused · '+samples.length+' / '+plan.frames.length);
+    }
+    function modeChanged() {
+        const adaptive=$('Mode').value==='adaptive';
+        $('Budget').querySelector('span').textContent=adaptive?'Max rays':'Rays / point';
+        $('Rays').value=$('Mode').value==='preview'?batch:adaptive?256*batch:16*batch;
+        $('Rays').disabled=$('Mode').value==='preview';
+        $('Target').hidden=!adaptive;
+    }
+    function save() {
+        build();
+        const data=recipe(tracks,$('Points').valueAsNumber,{mode:$('Mode').value,rays:+$('Rays').value,
+            hits:$('Mode').value==='adaptive'?$('Hits').valueAsNumber:defaultHits,
+            monitors:monitors.map(m=>({name:names[m.index],key:m.key}))});
+        download('scan.json',JSON.stringify(data,null,2),'application/json');
+    }
+    function load(data) {
+        const next=readRecipe(data,parameters);
+        compileScan(next.tracks,next.frames,prepare);
+        const {mode='fixed',rays=16*batch,hits=defaultHits,
+            monitors:targets=[{name:names[detector()],key:'flux'}]}=next.webGlow||{};
+        if(!['preview','fixed','adaptive'].includes(mode) || !budgets.includes(rays) ||
+            !Number.isInteger(hits) || hits<1 || hits>budgets.at(-1) ||
+            !Array.isArray(targets) || !targets.length) throw Error('Invalid acquisition settings.');
+        for(const {name,key} of targets) {
+            const node=line.nodes[names.indexOf(name)];
+            if(!node || node.kind==='skip' || !Object.hasOwn(quantities(node),key)) throw Error('Unknown monitor '+name);
+        }
+        resetRows();
+        for(const t of next.tracks) addTrack(t.parameter,t.from,t.to);
+        for(const t of targets) addMonitor(names.indexOf(t.name),t.key);
+        $('Points').value=next.frames;
+        $('Mode').value=mode;
+        $('Hits').value=hits;
+        modeChanged();
+        $('Rays').value=mode==='preview'?batch:rays;
+        status('Recipe loaded');
+    }
+    function resetRows() {
+        $('Tracks').replaceChildren();
+        $('Monitors').replaceChildren();
+        tracks.length=monitors.length=0;
+        clear();
+    }
+    function csv() {
+        const headers=['Point','Launched per source',...tracks.map(t=>t.parameter.label),
+            ...monitors.flatMap(m=>[m.label,m.label+' effective hits']),'Ray limit'];
+        const rows=[headers.map(text=>'"'+text.replace(/^([=+\-@])/,"'$1").replaceAll('"','""')+'"')];
+        samples.forEach((s,i)=>rows.push([i+1,s.rays,...s.values,
+            ...s.measurements.flatMap(m=>[m.value,m.effective]),Number(s.limited)]));
+        download('scan.csv',rows.map(row=>row.join(',')).join('\r\n'),'text/csv');
+    }
+
+    if(!p.layout) for(const element of elements) {
+        const choices=element.fields.filter(f=>f.set && !f.integer && !f.text).map(field=>({
+            element,field,label:(element.xml?.name||element.node.name)+' · '+field.label+
+                (field.unit?' ('+field.unit+')':'')
+        }));
+        if(!choices.length) continue;
+        parameters.push(...choices);
+        const button=document.createElement('button');
+        button.className='scanOpen';
+        button.textContent='Scan…';
+        button.onclick=()=>{
+            if(active) return;
+            const parameter=preferred(choices);
+            if(panel.hidden) resetRows();
+            if(!tracks.some(t=>t.parameter===parameter)) addTrack(parameter);
+            if(!monitors.length) addMonitor();
+            show(true);
+        };
+        element.details.append(button);
+    }
+    open.hidden=!parameters.length;
+    open.onclick=()=>show(panel.hidden);
+    $('Close').onclick=()=>show(false);
+    $('Run').onclick=()=>attempt(run);
+    $('Stop').onclick=()=>stop();
+    $('Pause').onclick=()=>{
+        active.paused=!active.paused;
+        lock();
+        if(active.paused) status('Paused · '+samples.length+' / '+plan.frames.length);
+        else if(!active.measuring) startPoint();
+        wake();
+    };
+    $('Restore').onclick=()=>attempt(()=>{
+        plan.restore();
+        position=-1;
+        describe(position);
+        status('Initial settings restored');
+    });
+    $('Add').onclick=()=>{
+        const unused=parameters.filter(t=>!tracks.some(s=>s.parameter===t));
+        addTrack(preferred(unused)).focus();
+    };
+    $('Cursor').oninput=()=>seek($('Cursor').valueAsNumber-1);
+    $('Monitor').onclick=()=>{
+        const index=detector();
+        const key=Object.keys(quantities(line.nodes[index])).find(key=>
+            !monitors.some(m=>m.index===index && m.key===key));
+        addMonitor(index,key);
+        $('Monitors').scrollTop=$('Monitors').scrollHeight;
+    };
+    $('Points').value=11;
+    $('Hits').value=defaultHits;
+    $('Points').oninput=clear;
+    select($('Rays'),budgets.map(n=>[n,number(n)]),16*batch);
+    $('Mode').value='fixed';
+    $('Mode').onchange=modeChanged;
+    modeChanged();
+    $('Load').onclick=()=>$('File').click();
+    $('File').onchange=async()=>{
+        const [file]=$('File').files;
+        $('File').value='';
+        if(!file) return;
+        try {
+            const text=await file.text();
+            if(!disposed && !active) load(JSON.parse(text));
+        } catch(error) {if(!disposed) status(error.message);}
+    };
+    $('Save').onclick=()=>attempt(save);
+    $('CSV').onclick=csv;
+    resetRows();
+    return {stop,sample,dispose(){disposed=true;show(false);resetRows();},
+        get running(){return !!active;},get paused(){return !!active?.paused;},
+        get rays(){return active?.mode==='fixed'?active.budget:batch;},
+        get more(){return active && !active.paused?active.delta:0;},
+        get monitors(){return active?.mode==='adaptive'?active.monitored:null;}};
 }

@@ -736,6 +736,13 @@ function traceable(project,data) {
             const depth=face.every(v=>Math.abs(v)===1000) ? .6 : 6;
             Object.assign(step,info,{kind:'mirror',bounds:face,pitch,autoPitch,
                 crystal:!!info.braggEnergy,thickness:type==='OE'?depth:20});
+            // Only a finite physical end can be cleared. The polished area
+            // can be much shorter than the substrate (e.g. BioXAS M2).
+            const ends=limits(p.limPhysY);
+            if(ends && p.shape!=='round' && !step.crystal && !step.grating &&
+                (missing(p.overEdge) || /ymax/i.test(p.overEdge))) {
+                step.overBounds=[...(limits(p.limPhysX)||face.slice(0,2)),...ends];
+            }
             if(autoPitch) Object.assign(step,{energy,braggTarget:pitch});
             if(type==='BentFlatMirror') Object.assign(step,bentFlat(p,pitch));
             if(type==='ToroidMirror') {
@@ -763,7 +770,8 @@ function traceable(project,data) {
     }
     const linear=branches.length===1 && steps.every((s,k)=>!k || s.inputs[0]===k-1);
     const simple=linear && !steps.some(s=>s.grating || s.axes?.[1][1]!==undefined && s.axes[1][1]!==1) && toroid(nodes,src);
-    if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex};
+    if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex,
+        overBounds:steps.at(-2).overBounds};
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
     if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some(s=>s.inputs && s.center[1]<=steps[s.inputs[0]].center[1]))
         throw Error('Expected forward aperture and screen positions');

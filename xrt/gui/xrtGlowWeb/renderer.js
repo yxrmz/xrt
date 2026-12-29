@@ -238,6 +238,8 @@ export async function renderer(device,sim,presets,reveal) {
     }
     let depth,color,scene,vertices,view,otherView,cam,queued=false;
     const drawRays=document.querySelector('#rays');
+    const drawOver=document.querySelector('#over');
+    const drawLost=document.querySelector('#lost');
     const caustic=document.querySelector('#caustic');
     const projection=document.querySelector('#projection');
     const hardware=document.querySelector('#hardware');
@@ -287,6 +289,7 @@ export async function renderer(device,sim,presets,reveal) {
             ...cam.gain,Number(!!scene.size),...cam.clipW,...cam.eye,Number(light),Number(histograms==='white'),
             0,0,...cam.axes.flatMap(axis=>[...axis,0]),...cam.gridOrigin,scene.labels.length,...(scene.origin||[0,0,0]),0
         ]);
+        new Uint32Array(frame.buffer)[51]=Number(drawOver.checked) | (Number(drawLost.checked)<<1);
         const hidden=new Uint32Array(frame.buffer,120,2);
         for(const [k,n] of scene.nodes.entries()) n.inputs?.forEach((parent,j)=>{
             if(scene.options[parent]?.hiddenTargets.has(k)) hidden[j]|=1<<k;
@@ -451,7 +454,7 @@ export async function renderer(device,sim,presets,reveal) {
         nav.center(name);
         if(matchMedia('(max-width:920px)').matches) canvas.scrollIntoView({block:'nearest'});
     }
-    drawRays.onchange=caustic.onchange=projection.onchange=redraw;
+    drawRays.onchange=drawOver.onchange=drawLost.onchange=caustic.onchange=projection.onchange=redraw;
     let overview,rebuildLens;
     let restoreView,fresh;
     function resetView(link) {
@@ -462,7 +465,8 @@ export async function renderer(device,sim,presets,reveal) {
         link.field('projection',()=>projection.value,v=>{projection.value=v;},
             v=>['perspective','orthographic'].includes(v),'perspective');
         const names=document.querySelector('#names');
-        for(const [key,control,on] of [['rays',drawRays,true],['caustic',caustic,false],['labels',names,true]])
+        for(const [key,control,on] of [['rays',drawRays,true],['over',drawOver,true],['lost',drawLost,true],
+            ['caustic',caustic,false],['labels',names,true]])
             link.field(key,()=>control.checked,v=>{control.checked=v;},undefined,on);
         controls.classList.toggle('noLabels',!names.checked);
         // Validate before starting the survey. Named targets and the initial
@@ -576,10 +580,13 @@ export async function renderer(device,sim,presets,reveal) {
             pendingCenter='';
         }
         const {nodes,count,screen,start}=line;
-        // Crossed Bragg reflections can leave only a few bright paths.
-        // Use the rest of the retained pilot downstream of the second one.
+        // Two Bragg reflections can leave very few bright paths, especially
+        // in the tails clearing a downstream mirror. Draw the rest of the
+        // retained pilot from the second crystal on, without re-tracing.
         const crystals=nodes.flatMap((n,i)=>n.crystal?[i]:[]);
-        if(crystals.length>2 && p.materials!==false) scene.extraRaysFrom=crystals[1];
+        if(crystals.length>=2 && p.materials!==false &&
+            (crystals.length>2 || nodes.slice(crystals[1]+1).some(n=>n.overBounds)))
+            scene.extraRaysFrom=crystals[1];
         scene.labelOrder=scene.items.map((_,i)=>i);
         if(p.kinematics) scene.labelOrder.sort((a,b)=>Number(b>=count)-Number(a>=count));
         // Give the sample and reflectors first choice of space on long lines.

@@ -1,6 +1,7 @@
 // Convergence is measured on unfiltered intensities, before color selection and smoothing.
 // Each map has 256 tiles of 16 x 16 bins irrespective of its aspect ratio.
-export const summaryWords=263;
+const tilesEnd=7+256;
+export const summaryWords=tilesEnd+4;
 const minInterval=16384;
 const minHits=32768;
 const hitsPerBin=8;
@@ -12,13 +13,13 @@ export function convergence(line) {
         stop:0, previous:null, stable:0, distance:null
     }));
 
-    function observe(k,summary,rays) {
+    function observe(k,summary,rays,hold=false) {
         const m=maps[k];
         const values=new Float32Array(summary.buffer,summary.byteOffset,summaryWords);
         m.visiblePower=values[5];
         m.visibleEffective=values[6];
         if(m.stop || m.skip) return;
-        const tiles=values.subarray(7);
+        const tiles=values.subarray(7,tilesEnd);
         m.largestTile=summary[1];
         m.hits=summary[2];
         m.power=values[3];
@@ -41,7 +42,7 @@ export function convergence(line) {
             }
             m.previous={power:m.power,effective:m.effective,tiles:tiles.slice()};
         }
-        if(m.effective>=m.goal && m.stable>=2) {
+        if(!hold && m.effective>=m.goal && m.stable>=2) {
             m.stop=rays;
             m.previous=null;
         }

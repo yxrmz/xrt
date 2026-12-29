@@ -334,12 +334,11 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 .layers input{margin:0}
 .layers .segment{grid-column:1/-1;overflow-wrap:anywhere}
 :is(#elements,#stages) .property{display:grid;grid-template-columns:1fr minmax(75px,39%) 29px;align-items:center;gap:5px;min-height:26px;margin:2px 0;font-size:12px;color:var(--secondary)}
-:is(#elements,#stages) .property input,:is(#elements,#stages) .interval input{width:100%;padding:3px 5px}
+:is(#elements,#stages) .property input{width:100%;padding:3px 5px}
 :is(#elements,#stages) .property.seed{grid-template-columns:1fr}
 :is(#elements,#stages) .seed input{color:var(--ink);background:var(--field);border:1px solid var(--outline);border-radius:4px;font:11px monospace}
 :is(#elements,#stages) output{text-align:right;color:var(--muted);padding-right:6px;overflow-wrap:anywhere}
 :is(#elements,#stages) .pair{font-size:12px;margin:5px 0}
-:is(#elements,#stages) .scan{font-size:12px}
 :is(#elements,#stages) .scanOpen{background:none;color:var(--accent);border:0;padding:4px 0}
 .mountLinks{font-size:11px;color:var(--muted);margin:2px 0 6px}
 .mountLinks button{display:inline;padding:2px 4px;font-size:inherit;border:none;background:var(--field);color:var(--accent);margin:1px}
@@ -360,20 +359,68 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 #stages .property:has(output){grid-template-columns:1fr auto 24px}
 #stages output{padding-right:0;font-variant-numeric:tabular-nums}
 #stages .travel{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin:-3px 0 5px}
-.scan select{width:100%}
-.scan .interval{display:grid;grid-template-columns:1fr 1fr 54px;gap:5px;margin:6px 0;color:var(--muted)}
-.scanRun{font-size:12px;padding:4px 7px}
-.scan .trace .pair{font-size:11px;color:var(--muted);margin:3px 0}
-.scan .trace span{width:auto;font-size:inherit}
-.scan svg{width:100%;display:block;background:var(--field);border-radius:5px}
-.scan polyline{fill:none;stroke:var(--accent);stroke-width:1.5}
-.scan circle{fill:var(--accent)}
-.scan circle:hover{fill:var(--ink);r:5px}
-.scan p{margin-top:4px;font-size:11px}
+#openScan{margin-left:auto;margin-right:7px;color:var(--accent)}
+#scanPanel{border-top:1px solid var(--rule);padding:10px 18px 14px;font-size:12px;min-height:0;overflow:auto;scrollbar-width:thin}
+#scanPanel .title,.scanOptions,.scanScale{display:flex;align-items:center;gap:7px}
+#scanPanel .title{margin-bottom:10px}
+#scanStatus{margin-right:auto;margin-left:6px;color:var(--accent);overflow-wrap:anywhere}
+#scanSeek{display:flex;align-items:center;gap:8px;color:var(--caption)}
+#scanCursor{width:clamp(68px,10vw,160px);margin:0;cursor:pointer}
+#scanBody{display:grid;grid-template-columns:minmax(318px,42%) minmax(0,1fr);gap:22px}
+#scanPanel :is(button,select,input){font-size:12px;min-width:0;padding:4px 7px}
+#scanPanel :is(button,select,input):disabled{opacity:.62}
+#scanPanel :is(select,input){color:var(--ink);border:1px solid var(--outline);background:var(--field)}
+#scanPanel select{text-overflow:ellipsis}
+.scanTracks{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 21% 21% 23px;gap:5px;margin-bottom:5px}
+.scanTracks input{width:100%}
+.scanHead{color:var(--caption)}
+.scanHead span:not(:first-child){text-align:right;padding-right:6px}
+.scanOptions label{display:flex;align-items:center;gap:6px;color:var(--caption)}
+.scanOptions{margin:8px 0}
+#scanPlan .scanOptions:not(#scanTransport){justify-content:space-between}
+#scanPoints{width:55px}
+#scanTarget{display:flex;justify-content:space-between;align-items:center;color:var(--caption)}
+#scanHits{width:95px}
+#scanRun{background:var(--accent);color:var(--field);border-color:var(--accent);font-weight:650}
+#scanTransport{margin:12px 0 0;flex-wrap:wrap}
+#scanRestore{margin-left:auto}
+#scanTracks,#scanMonitors{overflow:auto;scrollbar-width:thin;max-height:140px}
+#scanMonitors{max-height:clamp(166px,23vh,270px)}
+.scanChart+.scanChart{border-top:1px solid var(--rule);margin-top:10px;padding-top:10px}
+.scanChart .scanOptions{margin-top:0;display:grid;grid-template-columns:1fr 1fr auto 23px}
+.scanChart output{color:var(--accent);font-weight:600;min-width:52px;text-align:right}
+.scanGraph{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 7px}
+.scanTicks{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:36px;font-size:11px;color:var(--caption)}
+.scanChart svg{display:block;width:100%;height:104px;background:repeating-linear-gradient(0deg,var(--field) 0 25px,var(--rule) 25px 26px);border-radius:4px;cursor:crosshair}
+.scanChart path{fill:none;stroke:var(--accent);stroke-width:1.6;vector-effect:non-scaling-stroke}
+.scanChart circle{stroke:var(--accent);vector-effect:non-scaling-stroke;cursor:pointer}
+.scanChart .limited{stroke:#e79a31}
+.scanChart circle.current{stroke:var(--ink);stroke-width:9px!important}
+.scanChart circle.limited.current{stroke:#e79a31}
+.scanScale{grid-column:2;white-space:nowrap}
+.scanScale span:nth-child(2){overflow:hidden;text-overflow:ellipsis}
+.scanScale,#scanReadout{font-size:11px;color:var(--caption);justify-content:space-between;margin-top:2px}
+#scanMonitor{flex:none}
+#scanReadout{margin-left:auto;text-align:right}
+@media(min-width:921px){
+    main:has(#scanPanel:not([hidden])){grid-template-rows:var(--worldRow) auto var(--rayRow,var(--plotRow)) var(--waveRow)}
+    main:has(#scanPanel:not([hidden])) aside{grid-row:1/5}
+    #scanPanel{max-height:clamp(265px,40vh,410px)}
+}
+@media(max-width:1050px){#scanBody{gap:12px}#scanPanel{padding-inline:10px}}
+@media(max-width:700px){
+    #scanBody{display:block}
+    #scanResults{margin-top:16px}
+    #scanPanel .title{flex-wrap:wrap}
+    #scanStatus{order:1;margin-left:0}
+    #scanSeek{order:2}
+    #scanCursor{width:62px}
+    #scanLoad{margin-left:auto}
+}
 #layoutHint:not(:empty){line-height:1.5;margin-top:12px}
 body.layout #viewport{grid-row:1/3}
 body.layout :is(#colors,#footprints,#smoothing,#controls,#inspect,#toggle,#restart,#progress,#preview,#materialOption,#figureOption),
-body.layout .toolbar label:has(#rays,#caustic){display:none}
+body.layout .toolbar label:has(#rays,#over,#lost,#caustic){display:none}
 body.layout #project{border-top:none}
 
 /* Keep the controls accessible when any section is collapsed. */

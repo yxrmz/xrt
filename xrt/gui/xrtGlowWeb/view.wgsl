@@ -11,7 +11,7 @@ struct View {
     hiddenSegments: vec2u, // destination bits for the first and second input
     localToWorld: mat3x3f,
     gridOrigin: vec3f, elementCount: f32,
-    origin: vec4f,
+    origin: vec3f, rayFlags: u32, // 1 over, 2 lost
 }
 struct Material {
     ambient: vec4f, diffuse: vec4f, specular: vec4f, // shininess in specular.w
@@ -20,7 +20,8 @@ struct Material {
 // the kind, two upstream step indices and the round-aperture flag.
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
-    bounds:vec4f, outer:vec4f, curve:vec4f,
+    bounds:vec4f, outer:vec4f, curve:vec4f, overBounds:vec4f,
+    thickness:f32,
 }
 struct Optics {
     widths:vec4f, profile:vec4f,
@@ -30,9 +31,10 @@ struct Optics {
 }
 struct Hit {
     angles:vec4f, // launch angles and last reflection index
-    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative if stopped)
+    points:array<vec4f,MAX_ELEMENTS>, // local XYZ, previous node + 1 (negative for display only)
     power:array<f32,MAX_ELEMENTS>, // cumulative outgoing intensity
     divergence:array<f32,MAX_ELEMENTS>, // outgoing axial divergence in mrad
+    over:u32,
 }
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> stats: array<f32>;
@@ -250,19 +252,25 @@ fn illuminate(v: Vertex, contour: f32) -> vec4f {
     let endpoint = paths[ray].points[k];
     let parent = u32(max(0.0,abs(endpoint.w)-1.0));
     let input=select(0u,1u,model.nodes[k].y.w==f32(parent));
-    if endpoint.w==0. || model.nodes[k].center.w==0. || (view.hiddenSegments[input] & (1u<<k))!=0u {
+    // Include both legs of a bypass, also when the next blade stops it.
+    let over=(paths[ray].over & ((1u<<k)|(1u<<parent)))!=0u;
+    let blocked=endpoint.w<0. && (paths[ray].over & (1u<<k))==0u;
+    if endpoint.w==0. || model.nodes[k].center.w==0. || (view.hiddenSegments[input] & (1u<<k))!=0u ||
+        (over && (view.rayFlags & 1u)==0u) || (blocked && (view.rayFlags & 2u)==0u) {
         return Vertex(vec4f(0,0,-1,1),vec4f(0),vec2f(0),-1,vec3f(0),0,vec3f(0));
     }
     let j = select(parent,k,index%2u==1u && endpoint.w!=0.0);
     let e = model.nodes[j];
     let p = e.center.xyz+mat3x3f(e.x.xyz,e.y.xyz,e.z.xyz)*paths[ray].points[j].xyz;
-    let blocked = endpoint.w<0.0;
     let amber = select(vec3f(1,.66,.17),vec3f(1,.39,.12),blocked);
     let segment=select(0u,parent,style.z==XZPRIME);
     let col = rayColors[ray+segment*arrayLength(&paths)];
     let c = select(col.rgb,amber,style.x!=0u);
     let incoming=sqrt(paths[ray].power[parent]);
-    let a = incoming*select(col.a,1.0,style.y!=0u)*view.scale.w*select(1.0,0.4,blocked);
+    // Sparse bypasses should stay legible all the way to the blade.
+    // Boost display opacity only, preserving the energy/axis color.
+    let visibility=select(select(1.,.4,blocked),5.,over);
+    let a = incoming*select(col.a,1.0,style.y!=0u)*view.scale.w*visibility;
     return Vertex(project((p-view.origin.xyz)*view.scale.xyz),vec4f(c,a),vec2f(0),-1,vec3f(0),0,p);
 }
 @fragment fn glow(v: Vertex) -> @location(0) vec4f {
