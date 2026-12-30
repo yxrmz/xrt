@@ -4,7 +4,7 @@ import {packUndulator} from './undulator.js';
 // frame in mm relative to the first source. Axes are physical unit vectors.
 // Hit stores XYZ and parent, power and axial divergence for each surface,
 // then an over-state bit mask padded to the next vec4 boundary.
-export const maxElements=20, maxMaps=maxElements+2;
+export const maxElements=30, maxMaps=maxElements+2;
 // Bound the number of solid cells and walls allocated for a user-supplied grid.
 export const maxGridIndex=32;
 export const pathFloats=4+6*maxElements+4;
@@ -85,7 +85,7 @@ function toroidLine(p) {
     const source={name:p.magnet?(p.magnet.K?'Wiggler':'Bending magnet'):'Source',kind:'source',center:zero};
     const mirror={name:'Toroidal mirror',kind:'mirror',inputs:[p.slitY?1:0],center:[0,p.mirrorY,0],
         axes:[[f,0,0],[0,c,f*s],[0,-s,f*c]],bounds:[-p.halfX,p.halfX,-p.halfY,p.halfY],
-        r:m[10],R:m[11],figureIndex:p.figureIndex,overBounds:p.overBounds,thickness:p.thickness};
+        r:m[10],R:m[11],round:p.round,figureIndex:p.figureIndex,overBounds:p.overBounds,thickness:p.thickness};
     const screen={name:'Screen',kind:'screen',inputs:[2],center:[0,p.mirrorY+m[12],m[13]]};
     const [x,z]=p.slitOffset||[0,0];
     return [
@@ -261,6 +261,14 @@ export function sourceAxes(yaw,pitch) {
     return [[c,s,0],[-s*cp,c*cp,sp],[s*sp,-c*sp,cp]];
 }
 
+// Match raycing's rectangular overEdge selectors in local coordinates.
+function edgeMask(edges='') {
+    const names=edges.toLowerCase();
+    if(names==='all') return 15;
+    return ['xmin','xmax','ymin','ymax'].reduce((mask,edge,i)=>
+        names.includes(edge)?mask|(1<<i):mask,0);
+}
+
 // Layout shared by trace.wgsl and view.wgsl. A missing secondary input
 // uses -1 so index 0 always means the actual source.
 export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
@@ -273,6 +281,10 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
     nodes.forEach(({center,axes,kind,inputs=[],bounds=extent,outer=extent,round,r,R,physical,
                     response,braggEnergy,alpha,laue,gap,along,lens,grid,grating,figureAddress,conic},k)=>{
         if(!align && line.weightFrom===maxMaps) response=0;
+        // An optional bare plate has no opaque rim. Its empty outer
+        // rectangle lets any ray missing both faces pass around it.
+        const mask=edgeMask(nodes[k].overEdge);
+        if(mask && !nodes[k].outer) outer=[1,-1,1,-1];
         if(physical && R && !r) outer=[0,0,physical[2]**2,0];
         // Plain mirrors have no mask. A negative W locates a surface map
         // in the optics buffer, leaving Z free for a bent flat's support.
@@ -295,7 +307,10 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
         if(grid) {
             bounds=[grid.dx/2,grid.dz/2,grid.nx,grid.nz];
             outer=[grid.px,grid.pz,0,0];
-        } else if(kind==='slit') bounds=bounds.map((v,i)=>v??extent[i]);
+        } else if(kind==='slit') {
+            bounds=bounds.map((v,i)=>v??extent[i]);
+            outer=outer.map((v,i)=>v??extent[i]);
+        }
         const code=grid?(grid.stop?6:5):kinds[kind];
         // Source zero's unused outer box carries the active launch node,
         // independent random stream and offset into the shared energy axis.
@@ -304,7 +319,7 @@ export function packLine(line,align=0,samples=0,emitter=line.emitters[0]) {
         data.set([...center,code,...axes[0],inputs[0]??0,...axes[1],inputs[1]??-1,
             ...axes[2],face,...bounds,...outer,k?(r||0):samples,R||0,k?Number(!!nodes[k].reference):align,
             k?(response||0):line.weightFrom,...(nodes[k].overBounds||[0,0,0,0]),
-            nodes[k].thickness??0,0,0,0],16+nodeFloats*k);
+            nodes[k].thickness??0,mask,0,0],16+nodeFloats*k);
     });
     return data;
 }
@@ -348,12 +363,15 @@ export function mapLimits(p,line,extents,sparse=false) {
                 }
             }
         }
+        // The physical sensor defines the image even when the stage is out.
+        const sensor=node.kind==='screen' && node.bounds;
+        if(sensor) bounds=sensor;
         if(!bounds && node.lens) bounds=node.bounds;
         if(!bounds && node.kind==='mirror') bounds=[...node.bounds.slice(2),...node.bounds.slice(0,2)];
         const [l,r,b,t]=bounds||[0,0,0,0];
         const center=p.steps && k>0 ? [(l+r)/2,(b+t)/2] : [0,0];
         // A few dozen exit samples underestimate the beam tails.
-        const pad=node.kind==='slit'?1.1:sparse && k===screen?1.6:1.12;
+        const pad=sensor?1:node.kind==='slit'?1.1:sparse && k===screen?1.6:1.12;
         const x=Math.max(.001,pad*Math.max(r-center[0],center[0]-l));
         const y=Math.max(.001,pad*Math.max(t-center[1],center[1]-b));
         const aspect=x*(node.kind==='mirror'?Math.abs(node.axes[2][1]):1)/y;

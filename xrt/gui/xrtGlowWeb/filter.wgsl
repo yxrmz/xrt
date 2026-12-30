@@ -42,11 +42,14 @@ fn sampleBin(index:u32, weighted:bool) -> vec4f {
         if group==0u {
             let b=4u*index;
             rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
-        } else if style.z>=XZPRIME {
-            let b=12u*MAP_BINS+3u*((AXES-XZPRIME)*index+style.z-XZPRIME);
+        } else if style.z==XZPRIME {
+            let b=12u*MAP_BINS+3u*index;
             rgb=vec3u(bins[b],bins[b+1u],bins[b+2u]);
+        } else if style.z>=5u {
+            let b=3u*MAP_BINS+3u*(4u*index+style.z-5u-select(0u,1u,style.z>XZPRIME));
+            rgb=vec3u(counts[b],counts[b+1u],counts[b+2u]);
         } else {
-            let b=3u*(index*XZPRIME+style.z);
+            let b=3u*(index*5u+style.z);
             rgb=vec3u(sums[b],sums[b+1u],sums[b+2u]);
         }
     }

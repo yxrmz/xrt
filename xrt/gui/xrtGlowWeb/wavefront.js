@@ -23,6 +23,7 @@ export function unsupported(p,line) {
         const why=reason=>'Wave propagation does not support '+reason+' at '+n.name+'.';
         if(i && (n.inputs?.length!==1 || n.inputs[0]!==previous)) return why('branched beam paths');
         previous=i;
+        if(n.overEdge) return why('optional plates');
         if(n.lens || n.kind==='lens') return why('refractive lenses');
         if(n.grating) {
             const g=n.grating;

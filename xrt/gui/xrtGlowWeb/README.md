@@ -151,7 +151,7 @@ For example, a separately hosted library can publish
 
 Open **Library**, paste a URL and choose **Load**. **Use default** restores
 the configured catalog. The browser remembers a manually loaded library.
-The scene selector includes the four bundled kinematic assemblies as a
+The scene selector includes the five bundled kinematic assemblies as a
 separate group. Only the selected XML is downloaded.
 
 The dot beside each template describes the viewer's support for it.
@@ -596,7 +596,7 @@ movie output and desktop plot targets are outside this subset.
   Both settings default to dark and are saved in this browser when local
   storage is available. Switching either one preserves the current view,
   ray selection and accumulated statistics.
-* Drag to orbit, Shift-drag to pan and scroll to zoom. Orbiting uses
+* Drag to orbit, Shift-drag to pan and scroll to zoom from 0.3× to 4096×. Orbiting uses
   desktop Glow's rotation sensitivity and keeps the camera at a fixed
   distance all the way to either pole. Double-click or choose **Fit**
   to reframe the scene at the starting angle.
@@ -673,8 +673,8 @@ face. Its mesh uses the same pitch, roll and radii as the tracing kernel.
 The aperture and screen use the XML dimensions. Without screen limits
 the pilot footprint determines the size. The source housing is schematic.
 
-Choose **Kinematics** for the KB platform, round tripod, DCM stages or
-twin toroids. Each opens on the full beamline with equal scale along all
+Choose **Kinematics** for the KB platform, round tripod, DCM stages,
+twin toroids or BioXAS Main. Each opens on the full beamline with equal scale along all
 axes. **View assembly** frames the mounted hardware. **Full beamline**
 returns to the source-to-screen view. Both share the same running
 accumulation, as does **View caustic**.
@@ -710,10 +710,10 @@ XML settings. A plot marked **No hits** has no rays in the current selection.
 `assemblies.json` holds source distributions, ordered beam connections,
 aperture limits, material presets, local optical parameters,
 support relationships, controller settings, assembly transforms and
-navigation targets exported from the four XML examples in
-`examples/withRaycing/21_Kinematics` at xrt revision `f0c054db`.
-To refresh it, run `export_assemblies.py` as a script with that desktop
-checkout on `PYTHONPATH` and its GUI dependencies installed. The exporter
+navigation targets exported from five XML examples in
+`examples/withRaycing/21_Kinematics`. To refresh the file, install the
+desktop GUI dependencies and run `python -m xrt.gui.xrtGlowWeb.export_assemblies`
+from the repository root before rebuilding Web Glow. The exporter
 uses Glow's own surface bounds, optical axes, stage centers and `stage_plates`.
 The web build resolves the optical materials to coefficient table offsets. No desktop checkout is needed
 to serve these beamlines. The viewer estimates automatic screen Z from
@@ -830,7 +830,7 @@ spectrum. Each uses its own peak.
 
 Of the 22 bundled Qook XML templates, 19 support full ray tracing, including
 `4crystals.xml` and the three independent beams in `canted_undulators.xml`.
-The four mounted beamlines retain their pre-exported scene data.
+The five mounted beamlines use pre-exported scene data.
 `glow_toroid.xml` uses a Gaussian geometric source, centred rectangular slit,
 ideal specular toroid and screen. Changes to the source width or divergence
 preserve the XML's vertical-to-horizontal ratios. The screen follows the
@@ -839,7 +839,7 @@ chief ray. The bending magnet and wiggler examples are described below.
 All traceable templates compile into the same WebGPU propagation model. It
 supports multiple independent sources, rectangular and round apertures, grid apertures and grid beam
 stops, flat, bent flat, toroidal and elliptical cylinder mirrors, reflective gratings, parabolic lenses,
-intermediate screens and one or more terminal detectors in up to 20 steps. Each DCM reflection occupies
+intermediate screens and one or more terminal detectors in up to 30 steps. Each DCM reflection occupies
 one step. Intermediate screens record footprints and pass the original
 beam to the next element. Apertures update their input beam in place.
 A shared screen takes up to two disjoint inputs from one source. Arbitrary Qook flows
@@ -1098,7 +1098,49 @@ reflections. Each crystal has its own diffraction response.
 
 ### BioXAS
 
-`BioXAS_Main.xml` follows the 2.9 GeV wiggler through the front-end mask,
+Choose **Kinematics → bioxas-main-kinematics.xml** for the mounted
+beamline. Its 57 stages include the mirror tripods, Si(220) monochromator,
+filter drives and endstation. The wiggler uses desktop Glow's pole dimensions
+and gap at the same scale as the supports. The **Detector** menu selects the monitor
+before M2, the monitor before the DBHR, the sample or the endstation exit.
+
+The two movable monitors use **PreDBHRScreen_X** and **EndstationExitScreen_X**.
+Under **Beamline → Stages**, set **Position** to **0 mm** to insert a
+monitor or **50 mm** to withdraw it toward positive X. Each 15 × 10 mm
+detector records hits within its face. Rays continue downstream through
+the opening or around the frame. Only the 3 mm aluminum rim blocks rays.
+Try `#bioxas-main-kinematics?stage.PreDBHRScreen_X.position=5.3&detector=SampleScreen`
+to see the rim intercept part of the beam before the DBHR.
+
+Under **Beamline → Stages**, set a filter's **Position** to **0 mm** to
+insert it. The following drives are independent.
+
+| Drives | Thickness (µm) | Withdrawn position |
+| --- | --- | --- |
+| `Diamond700um_Z`, `Diamond50um_Z` | 700, 50 | 12 mm |
+| `Al250um_Z`, `Al500um_Z`, `Al1000um_Z`, `Al10000um_Z` | 250, 500, 1000, 10000 | 20 mm |
+
+The default inserts only the 50 µm diamond. The four 10 × 10 mm aluminum
+plates sit on 20 mm centers just upstream of the JJ slits. Each of the six
+filters shares its vertical drive with a rectangular mask. Its 10 × 10 mm
+opening matches the plate. The modeled holder is 34 mm wide, 18 mm high
+and 3 mm thick. Its finite `outerLimits` stop rays that hit the rim while
+letting the beam pass underneath when the drive is raised.
+
+Web Glow traces each coplanar mask and plate together. With
+`overEdge='all'`, rays clearing the holder and both plate faces retain
+their incident intensity and leave no footprint on the withdrawn filter.
+Rays crossing one face are lost. Rays crossing both receive the plate's attenuation
+when **Apply material properties** is enabled. Web Glow traces straight
+paths through these normal plates. This assembly supports ray tracing only.
+
+Try `#bioxas-main-kinematics?stage.Diamond700um_Z.position=0&stage.Al250um_Z.position=0&detector=SampleScreen`
+to insert both diamonds and the thinnest aluminum filter. To change the
+energy, adjust the wiggler energy band and **Bragg disk** independently.
+For example, `#bioxas-main-kinematics?energies=19998,20002&stage.Bragg_disk.position=20000&stage.Al10000um_Z.position=0`
+puts the 10 mm aluminum plate in the beam at 20 keV.
+
+The separate optical example `BioXAS_Main.xml` follows the 2.9 GeV wiggler through the front-end mask,
 diamond filter, white beam slits, M1, CM slits, both Si(220) crystals,
 M2 Paddle, M2, PS1, DBHR1, DBHR2 and JJ slits to the sample. The red
 and blue magnet blocks use reusable anodized aluminum materials.

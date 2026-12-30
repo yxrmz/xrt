@@ -12,6 +12,11 @@ const box=(x,y,z,w,l,h)=>[w,0,0,x, 0,l,0,y, 0,0,h,z];
 // these avoids outlining internal triangles or the toroid's tessellation.
 const edges=(x,y)=>[x,1-x,y,1-y];
 
+// Map a square mesh onto an ellipse without changing the rim.
+function ellipse(l,r,b,t,u,v) {
+    return [(l+r+(r-l)*u*Math.sqrt(1-v*v/2))/2,(b+t+(t-b)*v*Math.sqrt(1-u*u/2))/2];
+}
+
 // The perimeter remains solid even when adjacent openings touch.
 export function gridFrame(grid) {
     const {dx,dz,px,pz,stop}=grid;
@@ -24,7 +29,7 @@ export function gridFrame(grid) {
 // Finite blade bodies are for display only. An unpaired edge can still
 // clip a beam anywhere along its length in the propagation model.
 export function bladeBoxes([l,r,b,t],{style='mask',apertureBladeWidth=5,
-    slitThicknessFraction=50,apertureDefaultSpan=10,thickness=1}={}) {
+    slitThicknessFraction=50,apertureDefaultSpan=10,thickness=1}={},outer) {
     const mask=style==='mask',shift=mask?0:thickness/2;
     const w=apertureBladeWidth*(mask?slitThicknessFraction/50:1);
     const pairX=l!=null && r!=null,pairZ=b!=null && t!=null;
@@ -32,10 +37,13 @@ export function bladeBoxes([l,r,b,t],{style='mask',apertureBladeWidth=5,
     const width=pairX && mask?r-l+2*w:Math.max(pairX?r-l:0,apertureDefaultSpan);
     const height=pairZ && mask?t-b:Math.max(pairZ?t-b:0,apertureDefaultSpan);
     const boxes=[];
-    if(l!=null) boxes.push([l-w/2,shift,z,w,thickness,height]);
-    if(r!=null) boxes.push([r+w/2,shift,z,w,thickness,height]);
-    if(b!=null) boxes.push([x,-shift,b-w/2,width,thickness,w]);
-    if(t!=null) boxes.push([x,-shift,t+w/2,width,thickness,w]);
+    const [left,right,bottom,top]=mask && outer || [];
+    const x0=left??x-width/2,x1=right??x+width/2;
+    const l0=left??l-w,r1=right??r+w,b0=bottom??b-w,t1=top??t+w;
+    if(l!=null) boxes.push([(l0+l)/2,shift,z,l-l0,thickness,height]);
+    if(r!=null) boxes.push([(r1+r)/2,shift,z,r1-r,thickness,height]);
+    if(b!=null) boxes.push([(x0+x1)/2,-shift,(b0+b)/2,x1-x0,thickness,b-b0]);
+    if(t!=null) boxes.push([(x0+x1)/2,-shift,(t1+t)/2,x1-x0,thickness,t1-t]);
     return boxes;
 }
 
@@ -54,6 +62,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             if(face && k===1) {
                 const [l,r,b,t]=face.bounds;
                 uv=[b+(y+.5)*(t-b),l+(x+.5)*(r-l)];
+                if(face.transmission) uv.reverse();
                 kind=face.index;
             }
             const nx=u[0]*i+v[0]*j+w[0]*k, ny=u[1]*i+v[1]*j+w[1]*k, nz=u[2]*i+v[2]*j+w[2]*k;
@@ -99,11 +108,12 @@ export function hardware(data,materials,scale=[1,1,1]) {
             end(a,-.5);end(b,.5);end(a,.5);
         }
     }
-    function curvedMirror({model,material,x:[x0,x1],y:[y0,y1],R,r,conic,back},kind) {
+    function curvedMirror({model,material,x:[x0,x1],y:[y0,y1],R,r,conic,back},kind,round) {
         const put=emit(model,material);
-        const nx=r?48:1,ny=32;
+        const nx=r||round?48:1,ny=32;
         const surface=(i,j)=>{
-            const x=x0+(x1-x0)*i/nx,y=y0+(y1-y0)*j/ny;
+            let x=x0+(x1-x0)*i/nx,y=y0+(y1-y0)*j/ny;
+            if(round) [x,y]=ellipse(x0,x1,y0,y1,2*i/nx-1,2*j/ny-1);
             if(conic) {
                 const [a,b,d]=conic,root=Math.sqrt(1-y*(2*b+d*y));
                 const z=a*y*y/(1-b*y+root);
@@ -116,6 +126,13 @@ export function hardware(data,materials,scale=[1,1,1]) {
         const face=p=>put(p.top,p.normal,p.edge,p.uv,kind);
         function wall(a,b,n) {
             const d=n[0]?2:0;
+            if(round) {
+                const dx=b.top[0]-a.top[0],dy=b.top[1]-a.top[1];
+                n=dy*n[0]-dx*n[1]>0?[dy,-dx,0]:[-dy,dx,0];
+                const down=[0,0,-1];
+                put([(x0+x1)/2,(y0+y1)/2,back],down,white);
+                for(const p of [a,b]) put(p.bottom,down,[0,1,1,1]);
+            }
             const side=(p,t)=>put(t?p.top:p.bottom,n,edges(p.edge[d],t));
             side(a,1);side(b,1);side(b,0);side(a,1);side(b,0);side(a,0);
         }
@@ -134,6 +151,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             wall(row[nx],next[nx],[1,0,0]);
             row=next;
         }
+        if(round) return;
         for(const [x,y] of [[x0,y0],[x1,y0],[x1,y1],[x0,y0],[x1,y1],[x0,y1]])
             put([x,y,back],[0,0,-1],edges(Number(x===x0),Number(y===y0)));
     }
@@ -156,10 +174,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
             let x=l+((half?0:r)-l)*a,y=b+(u-b)*h;
             let onRim=false;
             if(round) {
-                // Map the square grid onto an ellipse, preserving its rim.
-                const s=half?a-1:2*a-1,v=2*h-1;
-                x=(l+r+(r-l)*s*Math.sqrt(1-v*v/2))/2;
-                y=(b+u+(u-b)*v*Math.sqrt(1-s*s/2))/2;
+                [x,y]=ellipse(l,r,b,u,half?a-1:2*a-1,2*h-1);
             } else if(rim) {
                 // Put a whole grid ring on the sharp lip. Use the exact
                 // parabolic normal inside it and a plane normal outside.
@@ -210,24 +225,62 @@ export function hardware(data,materials,scale=[1,1,1]) {
         }
     }
     function component(part,face) {
-        if(part.shape==='toroid') curvedMirror(part,face?.index??-1);
+        if(part.shape==='toroid') curvedMirror(part,face?.index??-1,face?.round);
         else if(part.shape==='box') plate(part.model,part.material,face);
         else disk(part.model,part.material,part.chord,face);
     }
-    // Schematic pole pieces. Keep the wiggler's actual longitudinal pitch.
-    function magnet({period,periods},center=[0,0,0],axes=[axis(0),axis(1),axis(2)]) {
+    // Mounted sources use desktop Glow's pole dimensions in mm. Schematic
+    // sources keep their display size independently of the axis scales.
+    function magnet({period,periods,pole},center=[0,0,0],axes=[axis(0),axis(1),axis(2)]) {
         const [sx,sy,sz]=scale;
         const count=periods?2*periods:1;
         const pitch=periods?period/2:680/sy;
+        const [width,length,height,gap]=pole??[520/sx,.91*pitch,230/sz,220/sz];
+        const offset=(gap+height)/2;
         for(let i=0;i<count;i++) {
             const y=(i+.5-count/2)*pitch;
             for(const side of [-1,1]) {
                 const red=((i%2)===0)===(side>0);
                 const [u,v,w]=axes;
-                const model=center.flatMap((a,j)=>[u[j]*520/sx,v[j]*.91*pitch,w[j]*230/sz,
-                    a+v[j]*y+w[j]*side*225/sz]);
+                const model=center.flatMap((a,j)=>[u[j]*width,v[j]*length,w[j]*height,
+                    a+v[j]*y+w[j]*side*offset]);
                 plate(model,red?'Aluminum (red anodized)':'Aluminum (blue anodized)');
             }
+        }
+        return [sx*width/2,sy*((count-1)*pitch+length)/2,sz*(offset+height/2)];
+    }
+    function aperture(node,k,options) {
+        const {center,axes,bounds,finish='Cu'}=node;
+        if(node.thickness) {
+            const [l,r,b,t]=bounds;
+            const model=center.flatMap((v,i)=>[axes[0][i]*(r-l),axes[2][i]*(t-b),
+                -axes[1][i]*node.thickness,v+axes[0][i]*(r+l)/2+
+                axes[2][i]*(b+t)/2+axes[1][i]*node.thickness/2]);
+            const face={bounds,index:k,transmission:true};
+            if(node.round) disk(model,finish,undefined,face);
+            else plate(model,finish,face);
+        } else if(node.round) {
+            const put=emit(center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]),finish);
+            const r=bounds[1],width=options?.apertureBladeWidth??5,depth=options?.thickness??1;
+            const segments=128;
+            const point=(i,d,y)=>[d*Math.cos(i*2*Math.PI/segments),y,d*Math.sin(i*2*Math.PI/segments)];
+            const quad=[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]];
+            for(let i=0;i<segments;i++) for(const s of [-1,1]) {
+                // Emit complete triangles for each annulus and cylinder.
+                // Contour only the rims, leaving adjacent sectors seamless.
+                for(const [j,k] of quad) {
+                    const a=i+(s>0?j:1-j);
+                    put(point(a,r+width*k,s*depth/2),[0,s,0],[k,1-k,1,1]);
+                }
+                for(const [j,k] of quad) {
+                    const a=i+(s>0?1-j:j);
+                    put(point(a,s<0?r:r+width,(k-.5)*depth),point(a,s,0),[k,1-k,1,1]);
+                }
+            }
+        } else {
+            for(const [x0,y0,z0,w,h,d] of bladeBoxes(bounds,options,node.outer))
+                plate(center.flatMap((v,i)=>[axes[0][i]*w,axes[1][i]*h,axes[2][i]*d,
+                    v+axes[0][i]*x0+axes[1][i]*y0+axes[2][i]*z0]),finish);
         }
     }
     function beamline(p,line,mark,cutaway,geometricSource) {
@@ -267,7 +320,7 @@ export function hardware(data,materials,scale=[1,1,1]) {
                 if(node.R || node.conic) {
                     const size=node.physical||node.bounds;
                     curvedMirror({model,material:'Si',x:size.slice(0,2),y:size.slice(2),
-                        r:node.r,R:node.R,conic:node.conic,back:-depth},k);
+                        r:node.r,R:node.R,conic:node.conic,back:-depth},k,node.round);
                 } else {
                     // The two channel-cut faces have different eccentric
                     // bounds. Use the same optical origin as the ray kernel.
@@ -279,7 +332,9 @@ export function hardware(data,materials,scale=[1,1,1]) {
                         model[i*4+3]+=axes[j][i]*offset[j];
                         model[i*4+j]*=size[j];
                     }
-                    plate(model,node.crystal?'Silicon':'Si',{bounds,index:k});
+                    const material=node.crystal?'Silicon':'Si';
+                    if(node.round) disk(model,material,undefined,{bounds,index:k});
+                    else plate(model,material,{bounds,index:k});
                 }
             } else if(node.kind==='screen') {
                 const [x0,x1,z0,z1]=node.displayBounds;
@@ -289,25 +344,9 @@ export function hardware(data,materials,scale=[1,1,1]) {
             } else if(node.round && node.stop) {
                 const diameter=node.bounds[1]-node.bounds[0];
                 disk([diameter,0,0,cx, 0,0,1,y, 0,diameter,0,z],'Cu');
-            } else if(node.round) {
-                const put=emit(center.flatMap((v,i)=>[axes[0][i],axes[1][i],axes[2][i],v]),'Cu');
-                const r=node.bounds[1];
-                const point=(i,d,y)=>[d*Math.cos(i*Math.PI/32),y,d*Math.sin(i*Math.PI/32)];
-                for(let i=0;i<64;i++) for(const s of [-1,1]) {
-                    for(const [j,k] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
-                        put(point(i+j,r+5*k,s*.5),[0,s,0]);
-                        put(point(i+j,s<0?r:r+5,k-.5),point(i+j,s,0));
-                    }
-                }
             } else if(node.thickness) {
-                // The diamond footprint is the transmitted geometric window.
                 detector(node,node.bounds[1],node.bounds[3],k);
-            } else {
-                const options=p.viewOptions?.[k]?.aperture||node.aperture||p.aperture;
-                for(const [x0,y0,z0,w,h,d] of bladeBoxes(node.bounds,options))
-                    plate(center.flatMap((v,i)=>[axes[0][i]*w,axes[1][i]*h,axes[2][i]*d,
-                        v+axes[0][i]*x0+axes[1][i]*y0+axes[2][i]*z0]),'Cu');
-            }
+            } else aperture(node,k,p.viewOptions?.[k]?.aperture||node.aperture||p.aperture);
         });
     }
     function detector({center,axes},w,h,index) {
@@ -316,5 +355,5 @@ export function hardware(data,materials,scale=[1,1,1]) {
         for(const [x,z] of [[-w,-h],[w,-h],[w,h],[-w,-h],[w,h],[-w,h]])
             put([x,0,z],[0,-1,0],edges(Number(x>0),Number(z>0)),[x,z],index);
     }
-    return {beamline,component,detector,magnet};
+    return {beamline,component,detector,magnet,aperture};
 }

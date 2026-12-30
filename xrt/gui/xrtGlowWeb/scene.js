@@ -68,7 +68,12 @@ export function assembly(model,materials,line,maps) {
         const index=items.findIndex(n=>n.name===part.name);
         parts.push({name:part.name,index,start:vertices.length/stride});
         const node=line.nodes[index];
-        mesh.component(part,node?.kind==='mirror'?{index,bounds:node.bounds}:undefined);
+        mesh.component(part,node?.kind==='mirror'?{index,bounds:node.physical||node.bounds,round:node.round}:undefined);
+    }
+    for(const [index,node] of line.nodes.entries()) {
+        if(!node.finish) continue;
+        parts.push({name:node.name,index,start:vertices.length/stride});
+        mesh.aperture({...node,center:node.center.map((v,i)=>v+line.source[i])},index,node.aperture);
     }
     const lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
     for(let i=0;i<vertices.length;i+=stride) for(let j=0;j<3;j++) {
@@ -98,24 +103,38 @@ export function assembly(model,materials,line,maps) {
     const factor=unit*last.center[1]/15000;
     const mark=k=>parts.push({name:nodes[k].name,index:k,start:vertices.length/stride});
     mark(0);
-    source(vertices,labels[0],factor);
+    const endpoints=hardware(vertices,materials,scale);
+    const magnetExtent=model.magnet && endpoints.magnet(model.magnet,origin.map(v=>-v));
+    if(!model.magnet) source(vertices,labels[0],factor);
     targets[first.name]={center:labels[0],axes:first.axes,beam:globalAxes[1]};
-    mark(screen);
-    const half=i=>maps[4*screen+i]+Math.abs(maps[4*(maxMaps+screen)+i]);
-    const w=last.width/2||Math.max(half(0),half(1)),h=last.height/2||w;
-    hardware(vertices,materials,scale).detector({...last,center:last.center.map((v,i)=>v-origin[i])},w,h,screen);
-    targets[last.name]={center:labels[screen],axes:last.axes};
+    const screens=new Map();
+    for(const [k,n] of nodes.entries()) {
+        if(n.finish) targets[n.name]??={center:labels[k],axes:n.axes};
+        if(n.kind!=='screen') continue;
+        mark(k);
+        const half=i=>maps[4*k+i]+Math.abs(maps[4*(maxMaps+k)+i]);
+        const w=n.width/2||Math.max(half(0),half(1)),h=n.height/2||w;
+        screens.set(k,[w,0,h]);
+        endpoints.detector({...n,center:n.center.map((v,i)=>v-origin[i])},w,h,k);
+        targets[n.name]={center:labels[k],axes:n.axes};
+    }
     // The export cannot resolve an auto-positioned screen until the pilot.
     for(const k of last.inputs) {
         const upstream=nodes[k];
-        targets[upstream.name].beam=last.center.map((v,i)=>v-upstream.center[i]);
+        const beam=last.center.map((v,i)=>v-upstream.center[i]);
+        // A detector and its frame share a center and define no outgoing axis.
+        if(Math.hypot(...beam)>1e-9) targets[upstream.name].beam=beam;
     }
     const solidCount=vertices.length/stride;
     sections(vertices,maps,line,scale,origin);
     const extents=nodes.map((n,k)=>{
-        if(!k) return [370,520,370].map(v=>v*factor);
-        if(k===screen) return [w,0,h].map(v=>v*unit);
-        const [l,r,b,t]=n.bounds,x=Math.max(-l,r),y=Math.max(-b,t);
+        if(!k) return magnetExtent??[370,520,370].map(v=>v*factor);
+        if(screens.has(k)) return screens.get(k).map(v=>v*unit);
+        if(n.round && n.aperture) {
+            const r=n.bounds[1]+(n.aperture.apertureBladeWidth??5);
+            return [r,(n.aperture.thickness??1)/2,r].map(v=>v*unit);
+        }
+        const [l,r,b,t]=n.outer||n.bounds,x=Math.max(-l,r),y=Math.max(-b,t);
         const axis=n.axes[n.kind==='mirror'?1:2];
         return n.axes[0].map((v,i)=>unit*(Math.abs(v)*x+Math.abs(axis[i])*y));
     });
@@ -178,6 +197,10 @@ export function geometry(p,maps,materials,line,cutaway=false) {
             node.displayBounds=face;
         }
         if(node.kind==='screen') {
+            if(node.bounds) {
+                node.displayBounds=node.bounds;
+                return;
+            }
             // A dispersed spectrum may be tall, narrow and far off axis.
             // Include the screen origin without mirroring the whole spot.
             const minimum=transverse?300/transverse:0;
@@ -247,7 +270,7 @@ export function geometry(p,maps,materials,line,cutaway=false) {
         }
         if(n.round) return [(n.bounds[1]+5)*sx,sy,(n.bounds[1]+5)*sz];
         if(n.thickness) return [n.bounds[1]*sx,sy,n.bounds[3]*sz];
-        const boxes=bladeBoxes(n.bounds,p.viewOptions?.[k]?.aperture||n.aperture||p.aperture);
+        const boxes=bladeBoxes(n.bounds,p.viewOptions?.[k]?.aperture||n.aperture||p.aperture,n.outer);
         return scale.map((s,j)=>s*Math.max(0,...boxes.map(box=>Math.abs(box[j])+box[j+3]/2)));
     });
     const dcm=line.nodes.findIndex(n=>n.bragg);

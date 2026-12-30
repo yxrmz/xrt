@@ -21,7 +21,7 @@ struct Material {
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f, overBounds:vec4f,
-    thickness:f32,
+    thickness:f32, overEdges:f32,
 }
 struct Optics {
     widths:vec4f, profile:vec4f,

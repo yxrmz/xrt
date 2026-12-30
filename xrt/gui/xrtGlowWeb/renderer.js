@@ -3,6 +3,8 @@ import {assembly,camera,geometry,home,orbit} from './scene.js';
 import {stride} from './optics.js';
 import {navigation} from './navigation.js';
 
+const minZoom=.3,maxZoom=4096;
+
 function defaultScale([x,y,z]) {
     return [Math.round(x/y),1,Math.round(z/y)];
 }
@@ -434,7 +436,10 @@ export async function renderer(device,sim,presets,reveal) {
     canvas.onwheel=e=>{
         if (!view) return;
         e.preventDefault();
-        view.zoom=Math.max(.3,Math.min(16,view.zoom*Math.exp(-e.deltaY*.0015)));
+        const unit=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1;
+        const zoom=Math.max(minZoom,Math.min(maxZoom,view.zoom*Math.exp(-e.deltaY*unit*.0015)));
+        if(zoom===view.zoom) return;
+        view.zoom=zoom;
         redraw();
     };
     canvas.ondblclick=fit;
@@ -474,8 +479,8 @@ export async function renderer(device,sim,presets,reveal) {
         const scale=link.value('scale',[],v=>v.length===3 && v.every(x=>x>=1 && x<=1e7));
         const az=link.value('azimuth',0,v=>Math.abs(v)<=180);
         const el=link.value('elevation',0,v=>Math.abs(v)<=90);
-        const zoom=link.value('zoom',1,v=>v>=.3 && v<=16);
-        const pan=link.value('pan',[],v=>v.length===2 && v.every(x=>Math.abs(x)<=1e5));
+        const zoom=link.value('zoom',1,v=>v>=minZoom && v<=maxZoom);
+        const pan=link.value('pan',[],v=>v.length===2 && v.every(x=>Math.abs(x)<=1e5*maxZoom));
         const target=link.value('center',''),reference=link.value('reference','')||target;
         const frame=link.value('frame','',v=>['global','local','beamLocal','beamGlobal'].includes(v));
         const rad=Math.PI/180;

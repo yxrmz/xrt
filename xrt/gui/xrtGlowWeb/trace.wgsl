@@ -7,7 +7,7 @@
 struct Element {
     center:vec4f, x:vec4f, y:vec4f, z:vec4f,
     bounds:vec4f, outer:vec4f, curve:vec4f, overBounds:vec4f,
-    thickness:f32,
+    thickness:f32, overEdges:f32,
 }
 struct Optics {
     widths:vec4f, profile:vec4f,
@@ -173,6 +173,20 @@ fn outside(p:vec2f,box:vec4f) -> bool {
     return any(p<box.xz) || any(p>box.yw);
 }
 
+fn bypassEdge(e:Element,p:vec2f) -> bool {
+    let mask=u32(e.overEdges);
+    if mask==15u {return true;}
+    if e.z.w==1 {return false;}
+    return ((mask & 1u)!=0u && p.x<e.bounds.x) ||
+           ((mask & 2u)!=0u && p.x>e.bounds.y) ||
+           ((mask & 4u)!=0u && p.y<e.bounds.z) ||
+           ((mask & 8u)!=0u && p.y>e.bounds.w);
+}
+
+fn outsideAperture(e:Element,p:vec2f) -> bool {
+    return outside(p,e.bounds) || (e.z.w==1 && dot(p,p)>e.bounds.y*e.bounds.y);
+}
+
 // Test only the closest rectangle in the finite grid. A beam stop
 // inverts the whole result, including points beyond the outer cells.
 fn passesGrid(e:Element, p:vec2f) -> bool {
@@ -310,6 +324,9 @@ fn intercept(e:Element, ray:Ray, surface:ptr<function,vec3f>,display:bool) -> Ra
         if abs(d.y)<1e-8 {return missed;}
         var q=p-d*(p.y/d.y);
         q.y=0;
+        // A detector samples its own branch. The next optic still reads
+        // the input beam after the frame, including rays outside the sensor.
+        if e.center.w==3 && outside(q.xz,e.bounds) {return missed;}
         return Ray(q,ray.previous,ray.direction,ray.state);
     }
     let hit=mirrorHit(e,p,d,ray,surface);
@@ -458,9 +475,31 @@ fn trace(i:u32,alignAt:u32,display:bool) -> Hit {
             continue;
         }
         if e.center.w==1 {
-            if outside(hit.origin.xz,e.outer) {beams[k]=ray;continue;}
-            if outside(hit.origin.xz,e.bounds) ||
-                (e.z.w==1 && dot(hit.origin.xz,hit.origin.xz)>e.bounds.y*e.bounds.y) {
+            let clear=outside(hit.origin.xz,e.outer);
+            if clear && e.overEdges==0. {beams[k]=ray;continue;}
+            let missFront=outsideAperture(e,hit.origin.xz);
+            if e.overEdges!=0. {
+                // Plate and holder share the entrance plane. Only rays
+                // clearing the holder and both faces can bypass the filter.
+                let local=transpose(axes(e))*ray.direction;
+                let back=hit.origin.xz+local.xz*(e.thickness/local.y);
+                let missBack=outsideAperture(e,back);
+                if clear && missFront && missBack &&
+                   bypassEdge(e,hit.origin.xz) && bypassEdge(e,back) {
+                    h.over|=1u<<k;
+                    h.points[k]=vec4f(hit.origin,-parent);
+                    h.power[k]=h.power[ray.previous];
+                    h.divergence[k]=h.divergence[ray.previous];
+                    polarization[k]=polarization[ray.previous];
+                    beams[k]=Ray(ray.origin,k,ray.direction,ray.state);
+                    continue;
+                }
+                if missBack {
+                    h.points[k]=vec4f(hit.origin,-parent);
+                    continue;
+                }
+            }
+            if missFront {
                 h.points[k]=vec4f(hit.origin,-parent);
                 continue;
             }
@@ -476,7 +515,7 @@ fn trace(i:u32,alignAt:u32,display:bool) -> Hit {
             let s=e.outer.x+(e.outer.y-e.outer.x*h.angles.w)/(model.start.w+h.angles.w);
             hit.direction=gratingExit(ray.direction,surface,e.y.xyz,2.*s*e.outer.z);
         }
-        // A bypass is retained only in the display pilot. Keep its entire
+        // A mirror bypass is retained only in the display pilot. Keep its entire
         // continuation out of plots, color references and wave windows,
         // even if it later reflects or passes through an open slit.
         let bypass=ray.state==OVER || hit.state==OVER;
@@ -642,6 +681,15 @@ fn addRGB(i:u32,value:f32) {
         old=r.old_value;
     }
 }
+fn addCoordinate(i:u32,value:f32) {
+    var old=atomicLoad(&counts[i]);
+    loop {
+        let next=bitcast<u32>(bitcast<f32>(old)+value);
+        let r=atomicCompareExchangeWeak(&counts[i],old,next);
+        if r.exchanged {break;}
+        old=r.old_value;
+    }
+}
 fn moments(group:u32,index:u32,w:f32) {
     let addr=(4u+2u*group)*MAP_BINS+2u*index;
     addMoment(addr,w);
@@ -664,9 +712,9 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
                 if (*paint).eligible>=7u {moments(2u,index,w);}
                 if (*paint).eligible==AXES {moments(3u,index,w);}
             }
-            for(var a=0u;a<min((*paint).eligible,XZPRIME);a++) {
+            for(var a=0u;a<5u;a++) {
                 let rgb=(*paint).rgb[a];
-                let base=3u*(index*XZPRIME+a);
+                let base=3u*(index*5u+a);
                 if weighted {
                     addRGB(base,f32(rgb.r)*w);
                     addRGB(base+1u,f32(rgb.g)*w);
@@ -677,19 +725,22 @@ fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
                     atomicAdd(&sums[base+2u],rgb.b);
                 }
             }
-            // Every hit has divergence, even if it never reaches the detector.
-            for(var a=XZPRIME;a<max(XZPRIME+1u,(*paint).eligible);a++) {
+            // Mirror and screen coordinates share the counts buffer.
+            for(var a=5u;a<(*paint).eligible;a++) {
+                if a==XZPRIME {continue;}
                 let rgb=(*paint).rgb[a];
-                let base=12u*MAP_BINS+3u*((AXES-XZPRIME)*index+a-XZPRIME);
-                if weighted {
-                    addMoment(base,f32(rgb.r)*w);
-                    addMoment(base+1u,f32(rgb.g)*w);
-                    addMoment(base+2u,f32(rgb.b)*w);
-                } else {
-                    atomicAdd(&bins[base],rgb.r);
-                    atomicAdd(&bins[base+1u],rgb.g);
-                    atomicAdd(&bins[base+2u],rgb.b);
+                let base=3u*MAP_BINS+3u*(4u*index+a-5u-select(0u,1u,a>XZPRIME));
+                for(var j=0u;j<3u;j++) {
+                    if weighted {addCoordinate(base+j,f32(rgb[j])*w);}
+                    else {atomicAdd(&counts[base+j],rgb[j]);}
                 }
+            }
+            // Every hit has divergence, even if it never reaches the detector.
+            let base=12u*MAP_BINS+3u*index;
+            for(var j=0u;j<3u;j++) {
+                let value=(*paint).rgb[XZPRIME][j];
+                if weighted {addMoment(base+j,f32(value)*w);}
+                else {atomicAdd(&bins[base+j],value);}
             }
         }
         let rgba=(*paint).selected;

@@ -55,7 +55,7 @@ export async function simulation(device) {
     const histogram=buffer((axes.length*256+256+1)*4,STORAGE|COPY_SRC|COPY_DST);
     const read=buffer(Math.max(stats.size+513*4,alignment.size),MAP_READ|COPY_DST);
     const mapBytes=maxMaps*4*65536;
-    const counts=buffer(3*mapBytes,STORAGE|COPY_DST|COPY_SRC);
+    let counts;
     const partials=buffer(256*32*maxMaps,STORAGE);
     const tmp=buffer(4*mapBytes,STORAGE);
     const texture=device.createTexture({size:[512,128*maxMaps],format:'rgba32float',
@@ -188,16 +188,17 @@ export async function simulation(device) {
                 throw Error('Project material table is too large.');
             device.queue.writeBuffer(optical,coefficients.byteLength,config.coefficients);
         }
-        // Split RGB before axial divergence so both bindings fit in
-        // 128 MiB, even with 20 elements and two caustic sections.
+        // Distribute RGB across three bindings, each at most 15 words per
+        // bin (120 MiB for 30 elements plus two caustic maps).
         const rgbBytes=(line.count+2)*65536*3*4;
-        const bytes=rgbBytes*xzprimeIndex;
+        const bytes=rgbBytes*5;
         if(sums?.size!==bytes) {
             sums?.destroy();
             bins?.destroy();
-            sums=buffer(bytes,STORAGE|COPY_DST);
-            // Selection, four pairs of weight moments, then divergence and screen RGB.
-            bins=buffer(12*mapBytes+(axes.length-xzprimeIndex)*rgbBytes,STORAGE|COPY_DST);
+            counts?.destroy();
+            sums=buffer(bytes,STORAGE|COPY_DST); // Source axes
+            bins=buffer(12*mapBytes+rgbBytes,STORAGE|COPY_DST); // Selection, moments and divergence
+            counts=buffer(3*mapBytes+4*rgbBytes,STORAGE|COPY_DST|COPY_SRC); // Hit counts, mirror and screen RGB
         }
         for(const s of streams.splice(line.emitters.length)) {
             for(const key of ['model','paths','rayColors','magnet','cdf','energyTable']) s[key]?.destroy();
@@ -222,7 +223,7 @@ export async function simulation(device) {
             }
             return submit(cmd,extent);
         }
-        if(line.xmlSteps) {
+        if(line.xmlSteps || config.parts && line.nodes.some(n=>n.autoCenter)) {
             // Apply each pose before tracing up to the next optical element.
             const samples=Math.max(batch,Math.min(maxAlignment,Math.round(config.alignmentRays||0)));
             const groups=Math.ceil(samples/128);
@@ -259,7 +260,7 @@ export async function simulation(device) {
             }
         }
         if(config.jj) {
-            const slit=line.nodes[line.screen-1];
+            const slit=line.nodes[config.jjIndex];
             const [x,z]=config.jj.map(v=>v/2000); // full µm to half mm
             const [cx,cz]=config.jjOffset||[0,0];
             slit.bounds=[cx-x,cx+x,cz-z,cz+z];
@@ -413,7 +414,7 @@ export async function simulation(device) {
         } finally {copy.destroy();}
     }
     const {paths,magnet,cdf,model,rayColors}=streams[0];
-    return {reset,recolor,advance,resolve,screenHistogram,streams,paths,magnet,bessel,cdf,counts,texture,stats,maps,model,style,rayColors,trace,
+    return {reset,recolor,advance,resolve,screenHistogram,streams,paths,magnet,bessel,cdf,get counts(){return counts;},texture,stats,maps,model,style,rayColors,trace,
         get optical(){return optical;},
         get done(){return quality?.done || rays>=Math.min(budget,safeUntil);},
         get canExtend(){return rays===budget && !quality.done && budget<maxLaunches && rays<safeUntil;},

@@ -196,9 +196,13 @@ export function colorControls(recolor,redraw) {
 }
 
 export function energyControls(parent,p,change,link,suffix='') {
-    link.field('distE'+suffix,()=>p.distE,v=>{p.distE=v;},v=>['lines','normal','flat'].includes(v));
-    link.field('energies'+suffix,()=>p.energies,v=>{p.energies=v;});
-    link.field('weights'+suffix,()=>p.energyWeights||[],v=>{p.energyWeights=v.length?v:null;});
+    // The wiggler samples its own spectrum within the requested energy band.
+    if(!p.magnet) {
+        link.field('distE'+suffix,()=>p.distE,v=>{p.distE=v;},v=>['lines','normal','flat'].includes(v));
+        link.field('weights'+suffix,()=>p.energyWeights||[],v=>{p.energyWeights=v.length?v:null;});
+    }
+    link.field('energies'+suffix,()=>p.energies,v=>{p.energies=v;},
+        v=>!p.magnet || v.length===2 && v[0]>0 && v[1]>=v[0]);
     spectrum(p);
     const panel=document.createElement('details');
     panel.id='spectrum'+suffix;
@@ -222,6 +226,7 @@ export function energyControls(parent,p,change,link,suffix='') {
         panel.querySelector('summary').textContent='Energy · '+description;
     }
     summary();
+    if(p.magnet) type.parentElement.remove();
     type.value=p.distE;
     type.onchange=()=>{
         error.textContent='';

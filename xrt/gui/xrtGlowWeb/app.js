@@ -155,7 +155,7 @@ function slider(root,key,title,value,min,max,step,unit,change) {
     return show;
 }
 function jjControls(root,p,update) {
-    const bounds=p.steps.at(-2).bounds;
+    const bounds=p.steps[p.jjIndex].bounds;
     const maximum=[(bounds[1]-bounds[0])*1000,(bounds[3]-bounds[2])*1000];
     const group=document.createElement('div');
     group.className='group jj';
@@ -293,11 +293,13 @@ function parameters(p,update,sync,link) {
     if(multiple) {
         for(const {params,name,k} of sources)
             (params.magnet?magnetic:geometric)(params,name,k?'-'+k:'');
-    } else if(p.parts || p.steps && !p.magnet) {
+    } else if(p.steps && !p.magnet) {
         geometric(p,'Geometric source','');
         return;
-    } else if(p.magnet) magnetic(p,'','');
-    else {
+    } else if(p.magnet) {
+        magnetic(p,'','');
+        if(p.parts) energyControls(root.lastElementChild,p,update,link);
+    } else {
         group('Geometric source',[
             ['size','RMS width',10,350,1,'µm'],
             ['divergence','RMS divergence',.02,.7,.01,'mrad']
@@ -305,7 +307,7 @@ function parameters(p,update,sync,link) {
         energyControls(root.lastElementChild,p,update,link);
     }
     if(p.steps) {
-        if(p.hasJJ) sync.push(jjControls(root,p,update));
+        if(p.jjIndex!=null) sync.push(jjControls(root,p,update));
         const first=p.steps.find(n=>n.bragg);
         if(!first) return;
         group(first.optical?.hkl?crystalName(first.optical)+' DCM':'DCM',[]);

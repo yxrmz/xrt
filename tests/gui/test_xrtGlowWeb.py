@@ -167,7 +167,8 @@ class TestGlowWeb(unittest.TestCase):
         models = {s['name']: s for s in data['models']}
         self.assertEqual({name: model['stages'] for name, model in models.items()},
                          {'06_kb_platform.xml': 7, '07_round_tripod.xml': 5,
-                          'dcm_stages.xml': 5, 'tripod_mirror.xml': 8})
+                          'dcm_stages.xml': 5, 'tripod_mirror.xml': 8,
+                          'bioxas-main-kinematics.xml': 57})
         self.assertEqual(models['tripod_mirror.xml']['steps'][-1]['inputs'], [6, 4])
         self.assertEqual(models['dcm_stages.xml']['steps'][2]['inputs'], [1])
         for model in models.values():
@@ -190,10 +191,14 @@ class TestGlowWeb(unittest.TestCase):
             for i, step in enumerate(steps[1:], 1):
                 self.assertTrue(step['inputs'])
                 self.assertTrue(all(0 <= parent < i for parent in step['inputs']))
-                if step['kind'] != 'screen':
-                    self.assertIn(step['name'], model['targets'])
+                if step['name'] in model['targets']:
                     self.assertIn(model['targets'][step['name']]['mount'], parents)
-            self.assertEqual({p['name'] for p in model['parts']}, set(model['targets']))
+                else:
+                    self.assertTrue(np.isfinite(step['center']).all())
+            # A framed plate has static rim meshes as well as its live optical face.
+            dynamic = {s['name'] for s in steps if s['kind'] == 'screen' or
+                       (s.get('finish') and not s.get('outer'))}
+            self.assertEqual({p['name'] for p in model['parts']}, set(model['targets']) - dynamic)
             for item in model['targets'].values():
                 self.assertTrue(np.isfinite(item['center']).all())
                 if 'axes' in item:
@@ -206,6 +211,60 @@ class TestGlowWeb(unittest.TestCase):
                 transform = np.reshape(part['model'], (3, 4))
                 self.assertTrue(np.isfinite(transform).all())
                 self.assertGreater(abs(np.linalg.det(transform[:, :3])), 1e-9)
+        bio = models['bioxas-main-kinematics.xml']
+        self.assertEqual(len(bio['steps']), 29)
+        self.assertEqual(bio['steps'][bio['jjIndex']]['name'], 'JJslits')
+        filters = [(i, s) for i, s in enumerate(bio['steps']) if s.get('overEdge') == 'all']
+        self.assertEqual([i for i, _ in filters], [2, 3, 21, 22, 23, 24])
+        self.assertEqual([s['thickness'] for _, s in filters], [.7, .05, .25, .5, 1, 10])
+        stages = {s['name']: s for s in bio['kinematics']}
+        indices = {s['name']: i for i, s in enumerate(bio['steps'])}
+        for name in ('PreDBHRScreen', 'EndstationExitScreen'):
+            drive = stages[name + '_X']
+            self.assertEqual((drive['axis'], drive['position'], drive['min'],
+                              drive['max'], drive['direction']), ('x', 0, 0, 50, 1))
+            frame = name + 'Frame'
+            mask = bio['steps'][indices[frame]]
+            sensor = bio['steps'][indices[name]]
+            self.assertEqual(sensor['inputs'], [indices[frame]])
+            self.assertEqual(sensor['bounds'], [-7.5, 7.5, -5, 5])
+            self.assertEqual((sensor['width'], sensor['height']), (15, 10))
+            self.assertEqual(mask['bounds'], sensor['bounds'])
+            self.assertEqual(mask['outer'], [-10.5, 10.5, -8, 8])
+            rim = [p for p in bio['parts'] if p['name'] == frame]
+            self.assertEqual(len(rim), 4)
+            self.assertEqual({p['material'] for p in rim}, {'Aluminum (machined)'})
+            for target in (name, frame):
+                self.assertEqual(bio['targets'][target]['mount'], drive['name'])
+            for key in ('center', 'axes'):
+                np.testing.assert_allclose(bio['targets'][name][key],
+                                           bio['targets'][frame][key], atol=1e-7)
+        self.assertEqual(bio['steps'][indices['DBHR1']]['inputs'],
+                         [indices['PreDBHRScreenFrame']])
+        for i, s in filters:
+            self.assertEqual(s['inputs'], [i-1])
+            stage = stages[bio['targets'][s['name']]['mount']]
+            self.assertEqual((stage['min'], stage['max']), (0, 12 if i < 4 else 20))
+            self.assertEqual(s['bounds'], [-5, 5, -5, 5])
+            self.assertEqual(s['outer'], [-17, 17, -9, 9])
+            # Check the exported blades against the actual clear opening
+            # and outside edges, including the default stage position.
+            center = bio['targets'][s['name']]['center']
+            blades = [np.reshape(p['model'], (3, 4)) for p in bio['parts']
+                      if p['name'] == s['name']]
+            self.assertEqual(len(blades), 4)
+            edges = []
+            for blade in blades:
+                half = np.abs(blade[:, :3]).sum(axis=1) / 2
+                mid = blade[:, 3] - center
+                edges.append([*(mid-half)[::2], *(mid+half)[::2]])
+            np.testing.assert_allclose(edges, [
+                [-17, -5, -5, 5], [5, -5, 17, 5],
+                [-17, -9, 17, -5], [-17, 5, 17, 9]], atol=1e-5)
+            if i >= 21:
+                self.assertEqual(s['optical']['element'], 'Al')
+                y = bio['targets'][s['name']]['center'][1] + s['thickness']/2
+                self.assertAlmostEqual(y, 30240 + 20*(i-21))
         # The first DCM crystal pivots on the optical reference, not its backing.
         x1 = models['dcm_stages.xml']['targets']['X1']
         np.testing.assert_allclose(x1['center'], [0, 10000, 0], atol=1e-6)

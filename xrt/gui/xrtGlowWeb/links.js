@@ -92,7 +92,7 @@ export class Settings {
     }
     elements(tree,config) {
         const defaults=tree.describe();
-        const slit=config.hasJJ && defaults.at(-2);
+        const slit=defaults[config.jjIndex];
         if(slit && this.params.has('jj')) {
             const size=parse('jj',this.params.get('jj'),0);
             if(!Number.isInteger(size) || size<1 || size>400) throw Error('Expected JJ opening from 1 to 400 µm.');

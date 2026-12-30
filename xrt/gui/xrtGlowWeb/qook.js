@@ -179,11 +179,14 @@ function project(text) {
     const nodes=children(line).filter(type).map(node=>{
         const p=props(node),method=children(node).find(type);
         const name=missing(p.name)?node.localName:p.name;
+        const kind=type(node);
         const center=items(p.center);
         if(center.length!==3) throw Error('Invalid center for '+name);
-        const {beam:input,fixedEnergy}=values(child(method,'parameters'));
+        const {beam:input,fixedEnergy,withHistogram}=values(child(method,'parameters'));
+        const detector=kind==='DetectorScreen' && withHistogram==='True';
         const waveBlaze=node.getAttribute('waveBlaze'),waveAntiblaze=node.getAttribute('waveAntiblaze');
-        return {id:node.localName,name,type:type(node),p,waveBlaze,waveAntiblaze,center:center.map(v=>auto(v)?0:number(v)),
+        return {id:node.localName,name,type:kind==='DetectorScreen'?'Screen':kind,detector,p,
+            waveBlaze,waveAntiblaze,center:center.map(v=>auto(v)?0:number(v)),
             autoCenter:center.map(auto),autoZ:auto(center[2]),input,fixedEnergy,
             output:values(child(method,'output')).beamGlobal,method:type(method)};
     });
@@ -684,13 +687,22 @@ function traceable(project,data) {
         } else if(type==='RectangularAperture') {
             Object.assign(step,{kind:'slit',bounds:opening(p),
                 aperture:{style:p.renderStyle||'mask',...renderOptions(p)}});
+            if(!missing(p.outerLimits)) {
+                const outer=opening({blades:p.outerLimits});
+                if(outer.some(v=>v!=null)) step.outer=outer;
+            }
             if(atSlit && node===last) step.terminal=true;
         } else if(type==='Plate') {
             const thickness=positive(number(p.t),'plate thickness');
             if(Math.abs(Math.cos(angle(p.pitch)))>1e-6) throw Error('Inclined plate');
-            Object.assign(step,{kind:'slit',bounds:bounds(p),thickness},reader.resolve(p.material,thickness));
+            Object.assign(step,{kind:'slit',bounds:bounds(p),round:p.shape==='round',
+                thickness,overEdge:missing(p.overEdge) || p.overEdge==='none'?'':p.overEdge},reader.resolve(p.material,thickness));
         } else if(type==='Screen') {
             step.kind='screen';
+            if(node.detector) {
+                const x=limits(p.limPhysX),y=limits(p.limPhysY);
+                if(x && y) step.bounds=[...x,...y];
+            }
         } else if(type==='LauePlate') {
             const info=reader.resolve(p.material);
             const autoPitch=auto(p.pitch),theta=reader.bragg(info,energy);
@@ -733,13 +745,18 @@ function traceable(project,data) {
             const autoPitch=auto(p.pitch);
             const pitch=autoPitch?reader.bragg({...info,alpha:step.alpha},energy):angle(p.pitch);
             const face=bounds(p);
+            if(p.shape==='round') {
+                if(step.grating || type==='EllipticalMirrorParam')
+                    throw Error('Unsupported round aperture on '+name);
+                step.round=true;
+            }
             const depth=face.every(v=>Math.abs(v)===1000) ? .6 : 6;
             Object.assign(step,info,{kind:'mirror',bounds:face,pitch,autoPitch,
                 crystal:!!info.braggEnergy,thickness:type==='OE'?depth:20});
             // Only a finite physical end can be cleared. The polished area
             // can be much shorter than the substrate (e.g. BioXAS M2).
             const ends=limits(p.limPhysY);
-            if(ends && p.shape!=='round' && !step.crystal && !step.grating &&
+            if(ends && !step.round && !step.crystal && !step.grating &&
                 (missing(p.overEdge) || /ymax/i.test(p.overEdge))) {
                 step.overBounds=[...(limits(p.limPhysX)||face.slice(0,2)),...ends];
             }
@@ -760,7 +777,8 @@ function traceable(project,data) {
             }
         } else throw Error(type);
         steps.push(step);
-        beams.set(current,{parent:steps.length-1,path});
+        // A finite detector samples the beam without restricting its next consumer.
+        beams.set(current,{parent:node.detector?parent:steps.length-1,path});
     }
     for(const [i,s] of steps.entries()) {
         if(!s.lens || s.exit) continue;
@@ -769,12 +787,19 @@ function traceable(project,data) {
             throw Error('Lens extends into the next element');
     }
     const linear=branches.length===1 && steps.every((s,k)=>!k || s.inputs[0]===k-1);
-    const simple=linear && !steps.some(s=>s.grating || s.axes?.[1][1]!==undefined && s.axes[1][1]!==1) && toroid(nodes,src);
+    const simple=linear && !last.detector && !steps.some(s=>s.outer || s.grating ||
+        s.axes?.[1][1]!==undefined && s.axes[1][1]!==1) && toroid(nodes,src);
     if(simple) return {...simple,...surfaces.config(),figureIndex:steps.at(-2).figureIndex,
-        overBounds:steps.at(-2).overBounds};
+        round:steps.at(-2).round,overBounds:steps.at(-2).overBounds};
     if(steps.length>maxElements) throw Error('More than '+maxElements+' propagation steps');
-    if(!steps.some(s=>s.kind==='mirror'||s.lens) && steps.some(s=>s.inputs && s.center[1]<=steps[s.inputs[0]].center[1]))
-        throw Error('Expected forward aperture and screen positions');
+    if(!steps.some(s=>s.kind==='mirror'||s.lens)) {
+        for(const s of steps) if(s.inputs) {
+            const parent=steps[s.inputs[0]],dy=s.center[1]-parent.center[1];
+            // The frame and its detector can occupy the same plane.
+            if(dy<0 || (dy===0 && !(parent.outer && s.kind==='screen' && s.bounds)))
+                throw Error('Expected forward aperture and screen positions');
+        }
+    }
     const coefficients=new Float32Array(reader.extra);
     if(!coefficients.every(Number.isFinite)) throw Error('Invalid material coefficients');
     const lastOptic=steps[steps.at(-1).inputs[0]];
@@ -787,7 +812,8 @@ function traceable(project,data) {
         xml,stream,...traceable({...project,nodes:xml},data)
     })):undefined;
     return {...src,...surfaces.config(),steps,coefficients,alignmentRays,sourcePaths,
-        hasJJ:linear && !!lastOptic.aperture && !lastOptic.bounds.includes(null) && /^JJ\s*slits$/i.test(lastOptic.name),
+        jjIndex:linear && lastOptic.aperture && !lastOptic.bounds.includes(null) &&
+            /^JJ\s*slits$/i.test(lastOptic.name)?steps.length-2:undefined,
         singleCrystal:steps.length===3 && steps[1].crystal};
 }
 

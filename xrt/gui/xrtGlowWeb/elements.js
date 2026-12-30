@@ -19,7 +19,8 @@ function properties(p,element,rows) {
     function add(path,label,unit,get,set,limits=()=>[-1e6,1e6],span,integer=false) {
         fields.push({path,label,unit,get,set,limits,span,integer});
     }
-    if(stage||mount) {
+    const jj=p.jjIndex!=null && p.jjIndex===k;
+    if(stage || mount && !jj) {
         if(stage?.axis) add('position','Position',stage.unit,()=>stage.position,
             v=>{stage.position=v;},()=>[stage.min,stage.max]);
         const target=()=>p.targets[node.name];
@@ -84,10 +85,9 @@ function properties(p,element,rows) {
     }
     if(node.kind==='slit' && node.round && editable) {
         add('r','Radius','mm',()=>step.bounds[1],r=>{step.bounds=[-r,r,-r,r];},()=>[1e-6,1e4]);
-    } else if(node.kind==='slit' && !node.thickness && !node.grid && (simple || editable)) {
-        const jj=p.hasJJ && k===p.steps.length-2;
+    } else if(node.kind==='slit' && !node.thickness && !node.grid && (simple || editable || jj)) {
         const opening=()=>{
-            if(editable && !(jj && p.jj)) return step.bounds.slice();
+            if(step && !(jj && p.jj)) return step.bounds.slice();
             const [x,z]=(simple?p.slitOffset:p.jjOffset)||[0,0];
             const [w,h]=simple?[p.width/2,p.height/2]:p.jj.map(v=>v/2000);
             return [x-w,x+w,z-h,z+h];

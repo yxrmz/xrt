@@ -1154,7 +1154,8 @@ async function run(browser) {
             '06_kb_platform.xml':[1,.0112,.0335],
             '07_round_tripod.xml':[.348,1.067,.276],
             'dcm_stages.xml':[.109,.62,.574],
-            'tripod_mirror.xml':[.413]
+            'tripod_mirror.xml':[.413],
+            'bioxas-main-kinematics.xml':[.114]
         };
         const {models}=await (await fetch('./assemblies.json')).json();
         for(const m of models) {
@@ -1186,17 +1187,131 @@ async function run(browser) {
                 detected.selected>=detected.accepted[screen],m.name+' detector replay');
             check((await read(sim.paths)).every((v,i)=>v===paths[i]),m.name+' changed pilot paths');
         }
+        // A plate that misses on both faces passes the original beam on to
+        // the next plate. Check the combined transmission at the exit screen.
+        {
+            const {kinematics}=await import('./kinematics.js');
+            const {rows}=await (await import('./qook.js')).opticsData();
+            const model=models.find(m=>m.name==='bioxas-main-kinematics.xml');
+            const rig=kinematics(model,rows);
+            async function insert(...names) {
+                for(const stage of rig.stages) if(names.includes(stage.name)) stage.position=0;
+                rig.update();
+                await sim.reset(model);
+                return sim.resolve('raw');
+            }
+            const base=await insert(),exit=sim.line.screen;
+            const ratio=p=>p.quality[exit].power/base.quality[exit].power;
+            check(!base.accepted[2] && base.accepted[3]>0 && base.accepted[exit]>0 &&
+                !base.accepted.slice(21,25).some(Boolean),'BioXAS default filter positions');
+            const index=name=>model.steps.findIndex(s=>s.name===name);
+            const sample=index('SampleScreen');
+            for(const name of ['PreDBHRScreen','EndstationExitScreen']) {
+                const stage=rig.stages.find(s=>s.name===name+'_X');
+                const sensor=index(name);
+                stage.position=50;
+                const out=await insert();
+                check(base.accepted[sensor]>0 && !out.accepted[sensor] &&
+                    out.accepted[sample]===base.accepted[sample],name+' withdrawn');
+                stage.position=5.3;
+                const partial=await insert();
+                check(partial.accepted[sensor]>0 && partial.accepted[sensor]<base.accepted[sensor],
+                    name+' partial image');
+                check(sensor<sample ? partial.accepted[sample]<base.accepted[sample] :
+                    partial.accepted[sample]===base.accepted[sample],name+' frame interception');
+                stage.position=0;
+            }
+            // A raised mask clears the full beam. Partway down, its lower
+            // rim covers the beam. At zero, only the opening transmits.
+            const thin=rig.stages.find(s=>s.name==='Diamond50um_Z');
+            thin.position=thin.max;
+            const clear=await insert();
+            thin.position=7;
+            const rim=await insert();
+            check(clear.accepted[4]>1.5*base.accepted[4] && !clear.accepted[3] &&
+                !rim.accepted[4] && !rim.accepted[exit],'Diamond holder travel');
+            const both=await insert('Diamond700um_Z','Diamond50um_Z');
+            check(both.accepted[2]>0 && both.accepted[3]>0 && Math.abs(ratio(both)-.341)<.005,
+                'Serial diamond filters');
+            const stack=await insert('Al250um_Z','Al500um_Z');
+            check(stack.accepted[21]>0 && stack.accepted[22]>0 && !stack.accepted[23] &&
+                !stack.accepted[24] && Math.abs(ratio(stack)/ratio(both)/.00004728-1)<.02,
+                'Aluminum attenuation or bypass');
+
+            // Read the plate property from a regular Qook XML as well. A pencil
+            // beam crosses x=1.00 at entry and x=1.10 at the second face.
+            const raw=await catalog.files.find(f=>f.path==='BioXAS_Main.xml').read();
+            const optional=await readQook(raw.replace('<t type="param">0.05</t>',
+                '<overEdge type="param">all</overEdge>$&'),'optional.xml');
+            const plate=optional.steps.find(s=>s.thickness && s.kind==='slit');
+            check(plate.overEdge==='all','Qook plate overEdge');
+            // A coplanar sensor observes the aperture output, and the next
+            // element still sees that same beam when the sensor moves away.
+            const toroidXML=await catalog.files.find(f=>f.path==='glow_toroid.xml').read();
+            const frame=toroidXML.replace('<renderSize type="param">',
+                '<outerLimits type="param">{"left":-4,"right":4,"bottom":-3,"top":3}</outerLimits>$&')
+                .replace('</slit>',`</slit>
+                    <monitor><properties><center>[0,2500,0]</center>
+                    <limPhysX>[-1,1]</limPhysX><limPhysY>[-2,2]</limPhysY></properties>
+                    <_object>xrt.backends.raycing.detectors.DetectorScreen</_object>
+                    <expose><parameters><beam>sourceBeam</beam><withHistogram>True</withHistogram>
+                    </parameters><_object>DetectorScreen.expose</_object></expose></monitor>`);
+            const sampleXML=await readQook(frame,'frame.xml');
+            check(sampleXML.steps[1].outer.join()==='-4,4,-3,3' && sampleXML.steps[2].bounds.join()==='-1,1,-2,2'
+                && sampleXML.steps[2].inputs[0]===1 && sampleXML.steps[3].inputs[0]===1,'Qook framed detector');
+            const pencil={angleX:10,widths:[0,0,0,0],distE:'flat',energies:[8000,8000],
+                steps:[{name:'point',kind:'source',center:[0,0,0]},
+                    {name:'plate',kind:'slit',center:[0,100,0],inputs:[0],thickness:10,overEdge:'all'},
+                    {name:'screen',kind:'screen',center:[0,200,0],inputs:[1]}]};
+            for(const [l,r,front,exit] of [[0,2,batch,batch],[0,1.05,0,0],[1.05,2,0,0],[2,3,0,batch]]) {
+                pencil.steps[1].bounds=[l,r,-1,1];
+                await sim.reset(pencil);
+                const {accepted}=await sim.resolve('raw');
+                check(accepted[1]===front && accepted[2]===exit,'Plate edge '+l+' to '+r);
+            }
+            for(const [edge,hits] of [['xMin',batch],['xMax',0],['none',0]]) {
+                pencil.steps[1].overEdge=edge;
+                await sim.reset(pencil);
+                check((await sim.resolve('raw')).accepted[2]===hits,'Plate overEdge '+edge);
+            }
+            pencil.steps[1].overEdge='all';
+            // Aim just beside the plate, at the frame, then raise the stage
+            // past the beam. Check both the pilot and accumulated rays.
+            const al=model.steps.find(s=>s.name==='AlFilter250um');
+            Object.assign(pencil.steps[1],{bounds:al.bounds,outer:al.outer});
+            pencil.angleX=0;
+            for(const [x,z,hits] of [[6,0,0],[-6,0,0],[6,20,1],[18,0,1],[0,0,1]]) {
+                pencil.steps[1].center=[x,100,z];
+                await sim.reset(pencil);
+                const pilot=await sim.resolve('raw');
+                await sim.advance(batch);
+                const next=await sim.resolve('raw');
+                check(pilot.accepted[2]===hits*batch && next.accepted[2]===hits*2*batch &&
+                    pilot.accepted[1]===(x===0?batch:0),'Filter holder at '+x+','+z);
+            }
+        }
         const twin=models.find(m=>m.name==='tripod_mirror.xml');
         twin.widths[2]=.004;
+        await sim.reset({...twin,angleX:4});
+        const sensor=await sim.resolve('raw');
+        // Both branches reach the detector plane, but the second spot is
+        // outside the XML sensor. Widen just the test sensor to count both.
+        const [left,right]=twin.steps[7].bounds;
+        twin.steps[7].bounds=[-120,120,-20,20];
         await sim.reset({...twin,angleX:4});
         const {accepted}=await sim.resolve('raw');
         check(accepted[4]>1000 && accepted[6]>1000 && accepted[7]===accepted[4]+accepted[6],
             'Two disjoint inputs must both reach the screen exactly once');
         const joined=await read(sim.paths);
+        let onSensor=0;
         for(let i=0;i<batch;i++) {
+            const x=joined[pathFloats*i+4*8];
+            if(joined[pathFloats*i+4*8+3]>0 && x>=left && x<=right) onSensor++;
             const w=k=>joined[pathFloats*i+4*(k+1)+3];
             check(w(7)===(w(6)>0?7:w(4)>0?5:0),'Invalid detector ray segment');
         }
+        check(onSensor>0 && onSensor<accepted[7] && sensor.accepted[7]===onSensor,
+            'The detector counts only hits inside its physical X limits');
         const lensRays=[];
         const prescription=await catalog.files.find(f=>f.path==='lens1.xml').read();
         for(const kind of ['lens1.xml','lens3.xml','ParaboloidFlatLens',
@@ -1475,7 +1590,7 @@ async function run(browser) {
         const {assembly,camera,centerView,home}=await import('./scene.js');
         const {kinematics,angles}=await import('./kinematics.js');
         const {rows}=await (await import('./qook.js')).opticsData();
-        // Desktop xrt f0c054db. Set the named positions on the XML
+        // Set the named positions on the desktop XML
         // BeamLine, then read the optic's center and pitch, roll, yaw.
         const moves={
             '06_kb_platform.xml':[{Base_upstream:14,HFM_downstream:.15},'HFM',
@@ -1484,6 +1599,8 @@ async function run(browser) {
                 [.7169096114,1000.84328391,.44065749794,-.08340504129,.07946507685,-.00663611258]],
             'dcm_stages.xml':[{Bragg_disk:10000,X2_longitudinal:12,X2_cradle:5,Base_height:3.2},'X2',
                 [-.00009183013,10041.75777828,16.724126932,-.11178317762,-3.14158905291,-.00000072633]],
+            'bioxas-main-kinematics.xml':[{Al250um_Z:0},'AlFilter250um',
+                [0,30239.875,77.52353688157,0,0,0]],
             'tripod_mirror.xml':[{Xstage1:-15,Xstage2:10,Upstream_right:-2},'Toroid33',
                 [26.89265371386,9998.48191973,1083.51547776,.00499584839,-.00979997354,-.04168997467]]
         };
@@ -1498,6 +1615,7 @@ async function run(browser) {
             const {data,solidCount,hardwareCount}=scene;
             const view=home(scene,[1,1,1],false);
             for(const [name,item] of Object.entries(scene.targets)) {
+                if(item.beam && !(Math.hypot(...item.beam)>0)) throw Error('Invalid outgoing axis '+name);
                 centerView(view,name,item.axes?'local':'center');
                 const cam=camera(scene,view,920,680,false,[1,1,1]);
                 const [x,y]=cam.project(item.center);
@@ -1511,6 +1629,29 @@ async function run(browser) {
                 if(Math.abs(Math.hypot(data[i+10],data[i+11],data[i+12])-1)>1e-5 ||
                     data[i+13]<1 || data[i+13]>Object.keys(ids).length)
                     throw Error('Invalid surface normal or material '+model.name);
+            }
+            if(model.name==='bioxas-main-kinematics.xml') {
+                // Compare the actual triangles in mm, independently of camera fit.
+                const source=scene.parts.findIndex(p=>p.index===0);
+                const half=[0,0,0];
+                let gap=Infinity;
+                for(let i=scene.parts[source].start;i<scene.parts[source+1].start;i++) {
+                    for(let j=0;j<3;j++) {
+                        const d=Math.abs(data[stride*i+j]-scene.labels[0][j])/scene.scale[j];
+                        half[j]=Math.max(half[j],d);
+                        if(j===2) gap=Math.min(gap,2*d);
+                    }
+                }
+                if(Math.abs(gap-10)>.01 || [20,815.625,15].some((d,j)=>Math.abs(d-half[j])>.01))
+                    throw Error('Incorrect wiggler pole dimensions or gap');
+                for(const name of ['BeWindowFlange','DiamondWindowCF40']) {
+                    const k=scene.parts.findIndex(p=>p.name===name);
+                    // A triangle belongs entirely to a flat face or a cylindrical wall.
+                    for(let i=scene.parts[k].start;i<scene.parts[k+1].start;i+=3) {
+                        const y=j=>data[stride*(i+j)+11];
+                        if(y(0)!==y(1) || y(0)!==y(2)) throw Error('Mixed flange surfaces '+name);
+                    }
+                }
             }
             const [positions,optic,expected]=moves[model.name];
             for(const s of rig.stages) if(s.name in positions) s.position=positions[s.name];
@@ -1580,7 +1721,15 @@ async function run(browser) {
         await page.mouse.move(400,360);
         await frame();
         assert.ok((await scenePixels()).equals(original),name+' did not reset');
-        if(name==='07_round_tripod.xml') {
+        if(name==='bioxas-main-kinematics.xml') {
+            await page.goto(url+'#bioxas-main-kinematics?stage.Al250um_Z.position=0&jj=100&detector=SampleScreen&center=BeWindowFlange&zoom=128');
+            await page.waitForFunction(()=>webGlow.results()?.screen.name==='SampleScreen' &&
+                webGlow.results().maps.find(m=>m.name==='AlFilter250um')?.hits>0);
+            assert.equal(await page.inputValue('#jjWidth'),'100');
+            assert.equal(await page.inputValue('#jjHeight'),'100');
+            assert.equal(await page.locator('#stages [data-stage]').count(),57);
+            assert.equal(await page.inputValue('#energies'),'7998');
+        } else if(name==='07_round_tripod.xml') {
             await page.click('#openScan');
             assert.equal(await page.locator('#scanTracks select').count(),2);
             const travel=page.locator('#scanTracks input');
@@ -1644,6 +1793,8 @@ async function run(browser) {
                 .find(s=>s.name==='Xstage2')?.properties.position.value===-30);
             const [first,second]=await hits();
             assert.ok(!first && second>0);
+        }
+        if(new URL(page.url()).hash) {
             await page.evaluate(()=>{location.hash='';});
             await page.waitForFunction(()=>window.webGlow?.beamline().scene==='glow_toroid.xml' && webGlow.results());
             assert.ok(!await page.isVisible('#kinematics'));
@@ -1753,6 +1904,7 @@ async function run(browser) {
     assert.equal(await compatibilityOf('BioXAS_Main_figerr.xml'),'trace');
     assert.equal(await compatibilityOf('Balder.xml'),'trace');
     assert.equal(await compatibilityOf('tripod_mirror.xml'),'mounted');
+    assert.equal(await compatibilityOf('bioxas-main-kinematics.xml'),'mounted');
     assert.match(await page.getAttribute('#scene option[value="4crystals.xml"]','aria-label'),/Ray tracing/);
     assert.equal(await page.getAttribute('#scene','data-compatibility'),'trace');
     for(const name of ['lens1.xml','lens3.xml']) {
