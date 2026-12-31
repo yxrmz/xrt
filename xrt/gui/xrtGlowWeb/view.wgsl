@@ -47,6 +47,10 @@ struct Hit {
 @group(0) @binding(8) var<storage,read> materials: array<Material>;
 @group(0) @binding(9) var shadowMap: texture_depth_2d;
 @group(0) @binding(10) var shadowSampler: sampler_comparison;
+// The two rows map normalized chart coordinates to the original footprint.
+// The last components select the enlarged map (one-based) and brightness law.
+struct Chart { u:vec4f, v:vec4f }
+@group(0) @binding(11) var<uniform> chart: Chart;
 
 fn texel(i:i32) -> vec4f {
     return textureLoad(atlas,vec2i(i%512,i/512),0);
@@ -57,7 +61,8 @@ fn sampleMap(k: u32, uv: vec2f) -> vec4f {
     let size = maps[k].zw;
     let pos = clamp(uv*size-0.5,vec2f(0),size-1.001);
     let width=i32(size.x);
-    let a=i32(k)*65536+i32(pos.y)*width+i32(pos.x);
+    let tile=select(i32(k),0,textureDimensions(atlas).y==128u);
+    let a=tile*65536+i32(pos.y)*width+i32(pos.x);
     let f=fract(pos);
     let lo=mix(texel(a),texel(a+1),f.x);
     let hi=mix(texel(a+width),texel(a+width+1),f.x);
@@ -118,7 +123,16 @@ struct Vertex {
     return Vertex(vec4f(xy[index],0,1),vec4f(1),0.5+0.5*xy[index],i32(k),vec3f(0),0,vec3f(0));
 }
 @fragment fn heatmap(v: Vertex) -> @location(0) vec4f {
-    return vec4f(plotColor(sampleMap(u32(v.kind),v.uv),view.whitePlots!=0),1);
+    let k=u32(v.kind);
+    let enlarged=k+1u==u32(chart.u.w);
+    let p=vec3f(v.uv,1);
+    let uv=select(v.uv,vec2f(dot(chart.u.xyz,p),dot(chart.v.xyz,p)),enlarged);
+    var data=sampleMap(k,uv);
+    if enlarged && chart.v.w!=0. {
+        let t=data.w*data.w;
+        data.w=select(t,log(1.+1000.*t)/log(1001.),chart.v.w==2.);
+    }
+    return vec4f(plotColor(data,view.whitePlots!=0),1);
 }
 
 fn project(p: vec3f) -> vec4f {

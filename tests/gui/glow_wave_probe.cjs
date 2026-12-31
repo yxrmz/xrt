@@ -323,6 +323,25 @@ async function run(browser,site) {
         for(const w of measured) assert.ok(Math.abs(w/expected-1)<.12,title);
         widths[a]=measured;
         if(a===2) {
+            await card.locator('.plot').click();
+            assert.match(await $('plotInfo').textContent(),/Wave footprint · 8000 eV/);
+            assert.ok(await $('plotColorAxis').isHidden());
+            assert.ok(await $('plotAccumulate').isHidden());
+            assert.ok(await $('plotProfiles').isChecked());
+            const width=await $('plotPaper').evaluate(el=>el.clientWidth);
+            await $('plotProfiles').uncheck();
+            assert.ok(await $('plotPaper').evaluate(el=>el.clientWidth)>width);
+            await $('plotProfiles').check();
+            await $('plotLeft').click();
+            assert.match(await $('plotTicks').getAttribute('aria-label'),/^Z .* × X /);
+            await $('plotScale').selectOption('linear');
+            const image=card.locator('.plot canvas');
+            assert.ok(await image.evaluate(el=>{
+                const b=el.getBoundingClientRect(),p=el.parentElement.getBoundingClientRect();
+                return b.left<=p.left+1 && b.top<=p.top+1 && b.right>=p.right-1 && b.bottom>=p.bottom-1;
+            }),'Rotated wave must fill the labeled frame');
+            await $('plotClose').click();
+            assert.equal(await image.evaluate(el=>el.style.transform),'');
             const cards=page.locator('#wavePlots article');
             const gridChange=async i=>parseFloat((await cards.nth(i).locator('.meta span').last()
                 .innerText()).replace('Grid Δ ',''));

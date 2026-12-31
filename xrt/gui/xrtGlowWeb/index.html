@@ -32,6 +32,65 @@
             <label>Copy this link<input id="shareUrl" type="text" readonly></label>
         </form>
     </dialog>
+    <dialog id="plotViewer" aria-labelledby="plotName" title="">
+        <div class="chartHeader">
+            <div><h2 id="plotName"></h2><span id="plotInfo"></span></div>
+            <canvas id="plotKey" width="488" height="88" role="img"></canvas>
+            <div class="chartTools">
+                <button id="plotLeft" title="Rotate left 90°" aria-label="Rotate left 90°">
+                    <svg viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+                </button>
+                <button id="plotRight" title="Rotate right 90°" aria-label="Rotate right 90°">
+                    <svg viewBox="0 0 24 24"><path d="M21 4v6h-6M21 10a9 9 0 1 0-2 8"/></svg>
+                </button>
+                <button id="plotFit" title="Show full range on both axes">
+                    <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>Fit
+                </button>
+                <button id="plotSave" title="Save this view with axes as a PNG">
+                    <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>PNG
+                </button>
+                <button id="plotClose" aria-label="Close footprint" title="Close (Esc)" autofocus>
+                    <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </div>
+        </div>
+        <div class="chartBody">
+            <div class="chartMain">
+                <div id="plotFrame">
+                    <div id="plotPaper"></div>
+                    <canvas id="plotTicks" role="img"></canvas>
+                    <div id="plotCursor" hidden></div>
+                </div>
+                <div class="chartFooter">
+                    <output id="plotReadout"></output>
+                    <span id="plotStats"></span>
+                    <button id="plotAccumulate" aria-pressed="false" title="Keep refining this footprint past its target while the plot is open.">Keep accumulating</button>
+                </div>
+            </div>
+            <div class="chartSettings">
+                <div id="plotAxes"></div>
+                <div class="chartDisplay">
+                    <h3>Display</h3>
+                    <label id="plotColorRow" title="Follow the scene and its selected range, or choose a full color axis for this footprint only.">Color axis
+                        <select id="plotColorAxis"></select>
+                    </label>
+                    <label>Intensity
+                        <select id="plotScale">
+                            <option value="sqrt">Square root</option>
+                            <option value="linear">Linear</option>
+                            <option value="log">Logarithmic</option>
+                        </select>
+                    </label>
+                    <label><input type="checkbox" id="plotProfiles" checked> 1D histograms</label>
+                    <div>
+                        <label><input type="checkbox" id="plotGrid" checked> Grid</label>
+                        <label><input type="checkbox" id="plotCross" checked> Crosshair</label>
+                    </div>
+                    <button id="plotReset">Reset view</button>
+                </div>
+            </div>
+        </div>
+    </dialog>
     <dialog id="waveDetails" aria-labelledby="waveHeading">
         <form method="dialog">
             <div class="title"><h2 id="waveHeading">Wave convergence</h2><button>Close</button></div>

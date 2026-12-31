@@ -25,6 +25,7 @@ class TestGlowWeb(unittest.TestCase):
 
     def test_export(self):
         for name in ('index.html', 'app.js', 'scene.js', 'renderer.js', 'simulation.js',
+                     'plotView.js', 'plotProfiles.js',
                      'propagation.js', 'figures.js', 'convergence.js', 'radiation.wgsl', 'bessel.bin',
                      'waveView.js', 'wavefront.js', 'waveGeometry.js', 'waveComparison.js',
                      'waveGPU.js', 'waveConvergence.js', 'waveFocus.js', 'laue.js', 'kirchhoff.wgsl',

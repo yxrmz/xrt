@@ -32,11 +32,11 @@ struct Color {
 // Each axis has its own RGB sums. Axes defined at the same reference
 // surface share a count (source, reference plane, or screen).
 struct Paint {
-    rgb: array<vec3u,AXES>,
+    rgb: array<vec4u,AXES>, // quantized RGB and color-axis bin
     eligible: u32,
     selected: vec4u,
 }
-const MAP_BINS=65536u*MAX_MAPS;
+const MAP_BINS=TILE*MAX_MAPS;
 @group(0) @binding(0) var<uniform> model: Optics;
 @group(0) @binding(1) var<storage,read_write> paths: array<Hit>;
 @group(0) @binding(2) var<storage,read_write> extent: array<atomic<u32>>;
@@ -658,6 +658,9 @@ fn surveyExit(@builtin(global_invocation_id) id:vec3u) {
 }
 
 fn accumulating(k: u32, i: u32) -> bool {
+    // 0 appends new launches, 1 replays a range, k+2 fills a frozen
+    // footprint's missing interval without depositing anywhere else.
+    if color.replay>=2u {return k+2u==color.replay;}
     return i<color.ends[k/4u][k%4u];
 }
 
@@ -698,15 +701,19 @@ fn moments(group:u32,index:u32,w:f32) {
 
 fn deposit(k: u32, uv: vec2f, paint: ptr<function,Paint>, w:f32) {
     let m = maps[k];
-    if all(uv>=vec2f(0)) && all(uv<vec2f(1)) {
-        let ij = vec2u(uv*m.zw);
-        let index=k*65536u + ij.y*u32(m.z)+ij.x;
+    // Like xrt.plotter, accept X and Y independently. Store the rare
+    // one-coordinate hits after the image, using the same RGB accumulators.
+    let inside=(uv>=vec2f(0)) & (uv<vec2f(1));
+    if any(inside) {
+        let ij=vec2u(uv*m.zw);
+        var index=k*TILE+ij.y*u32(m.z)+ij.x;
+        if !all(inside) {index=k*TILE+65536u+select(512u+ij.y,ij.x,inside.x);}
         let weighted=k>=u32(model.nodes[0].curve.w);
         // Each ray contributes at most once per bin, including caustics.
-        if color.replay==0u {
+        if color.replay!=1u {
             atomicAdd(&counts[index],1u);
-            if (*paint).eligible>=7u {atomicAdd(&counts[MAX_MAPS*65536u+index],1u);}
-            if (*paint).eligible==AXES {atomicAdd(&counts[2u*MAX_MAPS*65536u+index],1u);}
+            if (*paint).eligible>=7u {atomicAdd(&counts[MAP_BINS+index],1u);}
+            if (*paint).eligible==AXES {atomicAdd(&counts[2u*MAP_BINS+index],1u);}
             if weighted {
                 moments(1u,index,w);
                 if (*paint).eligible>=7u {moments(2u,index,w);}
@@ -791,8 +798,7 @@ fn caustic(h: Hit, i: u32, paint: ptr<function,Paint>) {
 
 // A second energy histogram shows the accepted spectrum in the same
 // energy coordinates as the source, independent of the current selection.
-fn detectedEnergy(index:u32,w:f32) {
-    let addr=256u*AXES+index;
+fn addFlux(addr:u32,w:f32) {
     var old=atomicLoad(&histogram[addr]);
     loop {
         let next=bitcast<u32>(bitcast<f32>(old)+w);
@@ -800,6 +806,16 @@ fn detectedEnergy(index:u32,w:f32) {
         if r.exchanged {break;}
         old=r.old_value;
     }
+}
+
+// Independent color histograms per footprint, including each segment's
+// own xzprime. Stripe the counters to spread collisions on narrow lines.
+fn spectrumHit(k:u32,i:u32,axis:u32,index:u32,w:f32) {
+    let base=256u*(AXES+1u)+1u;
+    let stripe=(axis*MAX_MAPS+k)*STRIPES+i%STRIPES;
+    let addr=base+256u*stripe+index;
+    if k>=u32(model.nodes[0].curve.w) {addFlux(addr,w);}
+    else {atomicAdd(&histogram[addr],1u);}
 }
 
 fn bin(h: Hit, i: u32) -> vec4f {
@@ -814,22 +830,23 @@ fn bin(h: Hit, i: u32) -> vec4f {
             let t=clamp((v-color.limits.x)/(color.limits.y-color.limits.x),0.,1.);
             rgba=vec4f(xrtRGB(t),1);
             if color.filtered!=0u {
-                atomicAdd(&histogram[256u*(AXES+1u)],1u);
+                if color.replay<2u {atomicAdd(&histogram[256u*(AXES+1u)],1u);}
                 paint.selected=vec4u(round(rgba*vec4f(255,255,255,1)));
+                paint.rgb[color.axis].w=min(255u,u32(t*256.));
             }
         }
     }
-    if color.replay==0u {
+    if color.replay!=1u {
         for(var a=0u;a<paint.eligible;a++) {
             let limits=color.domains[a].xy;
             let t=clamp((colorValue(h,a)-limits.x)/(limits.y-limits.x),0.,1.);
             let index=min(255u,u32(t*256.));
-            atomicAdd(&histogram[256u*a+index],1u);
+            if color.replay==0u {atomicAdd(&histogram[256u*a+index],1u);}
             let screen=u32(model.info.z);
             if a==4u && reached && color.domains[a].z>0. && accumulating(screen,i) {
-                detectedEnergy(index,h.power[screen]);
+                addFlux(256u*AXES+index,h.power[screen]);
             }
-            paint.rgb[a]=vec3u(round(255.*xrtRGB(t)));
+            paint.rgb[a]=vec4u(vec3u(round(255.*xrtRGB(t))),index);
         }
     } else if color.filtered==0u || (rgba.w==0. && color.axis!=XZPRIME) {
         // A switch to a full axis only has to recolor the display rays.
@@ -840,14 +857,23 @@ fn bin(h: Hit, i: u32) -> vec4f {
     if reached { caustic(h,i,&paint); }
     for(var k=0u;k<u32(model.info.x);k++) {
         if h.points[k].w<=0 || !accumulating(k,i) { continue; }
-        if color.replay==0u || color.axis==XZPRIME {
+        if color.replay!=1u || color.axis==XZPRIME {
             let col=divergenceColor(h.divergence[k]);
             let rgb=vec3u(round(255.*col.rgb));
-            paint.rgb[XZPRIME]=rgb;
+            let limits=color.domains[XZPRIME].xy;
+            let t=(h.divergence[k]-limits.x)/(limits.y-limits.x);
+            paint.rgb[XZPRIME]=vec4u(rgb,min(255u,u32(t*256.)));
             if color.axis==XZPRIME && color.filtered!=0u {
                 paint.selected=vec4u(rgb,u32(col.a));
             }
         }
+        if color.replay!=1u {
+            for(var a=0u;a<paint.eligible;a++) {
+                if a!=XZPRIME {spectrumHit(k,i,a,paint.rgb[a].w,h.power[k]);}
+            }
+            spectrumHit(k,i,XZPRIME,paint.rgb[XZPRIME].w,h.power[k]);
+        }
+        if paint.selected.w!=0u {spectrumHit(k,i,AXES,paint.rgb[color.axis].w,h.power[k]);}
         deposit(k,0.5+0.5*(coordinates(h,k)-maps[MAX_MAPS+k].xy)/maps[k].xy,&paint,h.power[k]);
     }
     return rgba;

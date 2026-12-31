@@ -272,7 +272,8 @@ screen for approximate widths through its peak. Check the spans below each
 plot. The wave source shows angular intensity, and a narrow slit can require
 a wider screen window than the ray footprint.
 
-Each wave image shows √(I / peak) for that surface. **Grid Δ** compares
+Each wave preview shows √(I / peak) for that surface. In the enlarged
+view you can also choose linear or logarithmic intensity. **Grid Δ** compares
 two runs with both surface integration orders doubled, keeping screen pixels
 fixed. It is half the sum of absolute differences between the two intensity
 maps on common nodes, each normalized to unit sum. The tooltip also gives
@@ -628,8 +629,8 @@ steps therefore appear at unequal angular intervals.
   source sequence makes successive settings comparable. Edits reset the
   statistics. Changing the camera, smoothing or display palette preserves them.
 * Pause near the beginning of a run. Compare **Raw**, **Adaptive** and
-  **Fixed** on the same counts. Click a footprint to enlarge it. Click
-  again or press Escape to return. The labels show the plotted spans and
+  **Fixed** on the same counts. Click a footprint to enlarge it. Press
+  Escape or use the close button to return. The labels show the plotted spans and
   Gaussian standard deviation in bins. Screen and source axes are X and Z.
   Aperture maps show transmitted rays in X and Z. The mirror map uses
   longitudinal Y horizontally and sagittal X vertically. Each image uses
@@ -637,6 +638,42 @@ steps therefore appear at unequal angular intervals.
   use the arrows, wheel or trackpad to scroll through the plots. The screen
   stays on the right. Hover over a plot for the number of hits, or over its
   dimensions to see the coordinates of its center.
+* In an enlarged ray or wave footprint, scroll over the point of interest
+  to zoom, drag to pan and double-click to fit the entire map. The crosshair
+  reads out local coordinates. The arrow buttons rotate the view by 90°.
+  Selecting the other **Horizontal** or **Vertical** coordinate swaps the
+  axes. **Reverse** changes the direction of one axis. Units and numeric
+  limits follow their coordinate when the axes move.
+* **1D histograms** shows the horizontal profile above the image and the
+  vertical profile on the right. Heights use linear intensity, normalized
+  to each profile's peak. Bars mark the outer half-maximum crossings.
+  The corner shows the full widths (FWHM) when there is room. A dash
+  means that the full width cannot be measured in the sampled range.
+  Each ray profile accepts hits within its own coordinate limits even
+  when the other coordinate falls outside the image. Wave profiles
+  integrate the sampled intensity across the other coordinate.
+* For ray plots, **Color axis** defaults to **Follow scene**, including
+  the selected range. Pick a full axis or **Intensity** for this plot
+  alone. The histogram above the color bar shows the distribution at
+  this element, weighted by transmitted intensity. **Center** is the
+  weighted mean and **RMS** is the standard deviation about that mean.
+  **FWHM** spans the outer half-height crossings and shows a dash for
+  a clipped peak or a single occupied bin. All three use the color-axis
+  units. A monochromatic source uses its line energy as the center.
+  Intensity-only and monochromatic wave views have no color-axis histogram.
+* **Keep accumulating** lets the open ray footprint pass its normal
+  quality target. A frozen plot first fills in the launches it missed.
+  Once caught up, new batches also refine other unfinished maps.
+  **Stop accumulating** or closing the plot restores normal convergence
+  and the previous pause setting. Existing samples are retained. The
+  sequence limit and RGB overflow protection still apply. This control
+  is unavailable during scans.
+* **Grid**, **Crosshair** and the intensity scale apply to this view only.
+  **Center** and **RMS** describe the full selected ray distribution before
+  smoothing, even when zoomed. Changing the view preserves all accumulated
+  counts. **Fit** restores both ranges and **Reset view** restores all
+  defaults. Each footprint remembers its settings until the scene reloads.
+  **PNG** includes the visible histograms, title, ticks and axis labels.
 * Check **Caustic** to see two crossing slices in the beamline. **View
   caustic** opens a rotatable view with separate transverse magnification
   and a line marking the screen. Try increasing the sagittal radius or
@@ -1042,6 +1079,11 @@ Mirror and screen axes each share their own count of eligible rays.
 Switching axes or clearing a band
 uses these cached sums and recolors the retained paths without retracing.
 Each axis also has a 256-bin histogram over the full launch sequence.
+Each footprint keeps its own 256-bin distributions up to its freeze point.
+The inspector sums columns and rows on the GPU before smoothing, adding
+the hits that fell outside the other coordinate's range. A private image
+tile lets it display a different color axis without changing the atlas
+used by the beamline, plot strip or scan monitors.
 
 An exact subrange needs the original ray values. The viewer keeps the
 last image visible and replays deterministic ray indices for the selected

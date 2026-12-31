@@ -3,6 +3,16 @@ import {axes,spectrum,defaultAxis} from './color.js';
 const $=id=>document.getElementById(id);
 const format=x=>String(+x.toPrecision(12));
 
+// Reuse the live reference plane names in the footprint inspector.
+export function axisKey(id,[lo,hi]) {
+    const [name,unit]=$('colorAxis').querySelector('[value="'+id+'"]').textContent.split(' · ');
+    const light=$('histogramBackground').value==='white';
+    const stops=Array.from({length:52},(_,i)=>'hsl('+306*i/51+' 100% '+(light?42.5:57.5)+'%)');
+    const digits=Math.max(0,3-Math.floor(Math.log10(hi-lo)));
+    const label=x=>format(+x.toFixed(digits));
+    return {name,unit,limits:[lo,hi],low:label(lo),high:label(hi),stops};
+}
+
 export function colorControls(recolor,redraw) {
     const axis=$('colorAxis'), canvas=$('histogram'), ctx=canvas.getContext('2d');
     for(const [key,name,unit] of axes) axis.add(new Option(name+' · '+unit,key));
@@ -13,7 +23,7 @@ export function colorControls(recolor,redraw) {
     const background=$('histogramBackground');
     // xrt's negative + invertColorMap preserves hue and mirrors lightness.
     const hue=t=>'hsl('+306*t+' 100% '+(background.value==='white'?42.5:57.5)+'%)';
-    let limits,selection=null,intensity=false,drag,distribution,referencePlane;
+    let limits,selection=null,intensity=false,drag,distribution,referencePlane,colorKey;
     function reference(name) {
         referencePlane=name;
         const transverse=!['Lens','Mirror','Grating'].includes(name);
@@ -28,13 +38,13 @@ export function colorControls(recolor,redraw) {
     function legend() {
         if(!limits) return;
         const [lo,hi]=limits;
-        const [name,unit]=axis.selectedOptions[0].textContent.split(' · ');
-        const stops=Array.from({length:52},(_,i)=>hue(i/51));
+        const axisLegend=axisKey(axis.value,limits),{name,unit,stops}=axisLegend;
         const label=x=>format(+x.toFixed(digits()));
         key.children[0].textContent=intensity?'0':label(lo);
         key.children[1].style.background=intensity?'':'linear-gradient(to right,'+stops.join(',')+')';
         key.children[2].textContent=intensity?'Peak':label(hi)+' '+unit;
         key.title=intensity?'Relative intensity':name+' · contrast encodes intensity';
+        colorKey=intensity?null:axisLegend;
         const labels=$('bounds').children;
         labels[0].textContent=label(lo);
         labels[1].textContent=label((lo+hi)/2)+' '+unit;
@@ -192,7 +202,7 @@ export function colorControls(recolor,redraw) {
         draw();
     }
     return {reset,configure,clear,update,reference,setLimits,redrawPlots(){legend(); draw();},get axis(){return axis.value;},
-        get selection(){return selection;},get intensity(){return intensity;}};
+        get selection(){return selection;},get intensity(){return intensity;},get colorKey(){return colorKey;}};
 }
 
 export function energyControls(parent,p,change,link,suffix='') {

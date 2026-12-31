@@ -9,6 +9,7 @@ import {maxElements,maxMaps,detectors,referenceIndex,referenceName} from './prop
 import {renderer} from './renderer.js';
 import {colorControls,energyControls} from './colorControls.js';
 import {waveView} from './waveView.js';
+import {bindPlot,describePlot,plotMetrics,resetPlots} from './plotView.js';
 
 const $=id=>document.getElementById(id);
 const appearance=document.documentElement.dataset;
@@ -51,20 +52,7 @@ function makePlot(strip) {
         (strip===bar?'<div class="quality"><span></span><b></b></div>':'')+
         '<div class="meta"><span></span><span></span></div>';
     strip.append(plot);
-    const panel=plot.querySelector('.plot');
-    // Focusing the sticky screen can scroll the strip to its logical end.
-    // Keep the same upstream plots in view when the overlay closes.
-    let scroll;
-    panel.onpointerdown=()=>{if(!plot.classList.contains('expanded')) scroll=strip.scrollLeft;};
-    panel.onclick=()=>{
-        if(plot.classList.toggle('expanded')) {
-            plot.dataset.scroll=scroll??strip.scrollLeft;
-            scroll=undefined;
-        } else strip.scrollLeft=+plot.dataset.scroll;
-    };
-    panel.onkeydown=e=>{
-        if(e.key==='Enter'||e.key===' ') {e.preventDefault();panel.click();}
-    };
+    bindPlot(plot);
     return plot;
 }
 const waveBar=$('wavePlots');
@@ -105,7 +93,6 @@ for(const [button,section] of [['foldScene','viewport'],['foldRays','footprints'
     $(button).onclick=()=>{
         const folded=$(section).classList.toggle('folded');
         $(button).setAttribute('aria-expanded',String(!folded));
-        $(section).querySelector('.expanded .plot')?.click();
         sizeStrip();
         if(!folded && bar.clientWidth && waveBar.clientWidth) {
             if(section==='footprints') bar.scrollLeft=waveBar.scrollLeft;
@@ -118,15 +105,12 @@ for(const [button,section] of [['foldScene','viewport'],['foldRays','footprints'
 for(const bar of [$('plots'),waveBar]) {
     new ResizeObserver(()=>sizeRow(bar,$(bar===waveBar?'waveScroll':'plotScroll'))).observe(bar);
     bar.addEventListener('wheel',e=>{
-        if(e.ctrlKey || e.shiftKey || e.deltaX || bar.querySelector('.expanded')) return;
+        if(e.ctrlKey || e.shiftKey || e.deltaX || $('plotViewer').open) return;
         const before=bar.scrollLeft;
         bar.scrollLeft+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?bar.clientWidth:1);
         if(before!==bar.scrollLeft) e.preventDefault();
     },{passive:false});
 }
-document.addEventListener('keydown',e=>{
-    if(e.key==='Escape') document.querySelector('.expanded .plot')?.click();
-});
 $('names').onchange=()=>$('viewport').classList.toggle('noLabels',!$('names').checked);
 
 function slider(root,key,title,value,min,max,step,unit,change) {
@@ -330,7 +314,7 @@ function parameters(p,update,sync,link) {
     group('Screen',[['distance','From mirror',...(p.slitY?[1,6,.01]:[4,16,.01]),'m']]);
 }
 
-function ranges(maps,line) {
+function ranges(maps,line,display,sim,keep) {
     const length=x=>x>=1 ? +x.toFixed(2)+' mm' : +(1000*x).toFixed(1)+' µm';
     plots.forEach((plot,k)=>{
         const node=line.nodes[k];
@@ -346,6 +330,8 @@ function ranges(maps,line) {
         const text=plot.querySelector('.meta span');
         text.textContent=length(2*x)+' × '+length(2*y);
         const [cx,cy]=maps.subarray(4*(maxMaps+k));
+        describePlot(plot,node,{span:[2*x,2*y],center:[cx,cy],nx,ny,
+            inspect:(axis,show)=>sim.inspect(k,axis,show),keep:on=>keep(k,on)},view=>display.inspectMap(k,view));
         text.title=(node.kind==='mirror'?'Y × X':node.lens?'X × Y':'X × Z')+' · full span, centered at '+
             (+cx.toPrecision(4))+', '+(+cy.toPrecision(4))+' mm';
     });
@@ -368,6 +354,13 @@ async function start() {
     let dirty=true,busy=false,scheduled=0,changed=0;
     let latest=null,waiting=null,notify=()=>{},automatic=true,staged=false,launches=0;
     let recolor=false,wavePending=false;
+    let continuous=-1;
+    function keep(k,on) {
+        if(on && (staged || applied!==revision || tree.scan.running || waiting)) return;
+        if(!on && k!==continuous) return;
+        continuous=on?k:-1;
+        request();
+    }
     const colors=colorControls(()=>{tree?.scan.stop();recolor=true;request();},
         ()=>{tree?.scan.stop();dirty=true;request();});
     // Redraw directly from the existing atlas, even when paused or complete.
@@ -402,6 +395,7 @@ async function start() {
     }
     function change(scanning=false,force=false,rays=0) {
         cancel();
+        continuous=-1;
         waves.invalidate(config);
         wavePending=false;
         if(config.magnet?.undulator || config.steps?.some(n=>n.emission?.magnet?.undulator)) {
@@ -425,6 +419,7 @@ async function start() {
     }
     let original,link;
     function reset(project,params,path=0) {
+        resetPlots();
         cancel();
         link=new Settings(params);
         const picker=$('sourcePath'),paths=project.sourcePaths||[];
@@ -541,6 +536,7 @@ async function start() {
         }
         tree.scan.stop();
         paused=command==='pause';
+        if(paused) continuous=-1;
         if(command==='restart' || (!paused && staged)) return change(false,true);
         if(!paused && sim.canExtend) sim.extend();
         else if(!paused && sim.done) return change(false,true);
@@ -626,6 +622,11 @@ async function start() {
             plot.style.setProperty('--complete',100*m.progress+'%');
             plot.querySelector('.quality span').textContent=fmt(accepted[k])+(accepted[k]===1?' hit':' hits');
             plot.querySelector('.quality b').textContent=percent(m);
+            const limit=sim.done && !sim.canExtend && !m.stop;
+            plotMetrics(plot,m,colors.colorKey,result.changed.includes(k),{
+                continuous:k===sim.held,catchUp:sim.catchUp,limit,
+                get disabled(){return tree.scan.running || staged || limit;}
+            });
             plot.title=fmt(accepted[k])+' visible hits from '+fmt(launches[k])+' launches'+
                 (weighted?'\n'+flux(k)+' of launched flux · '+fmt(Math.round(m.visibleEffective))+' effective hits':'')+
                 '\n'+fmt(m.hits)+' unfiltered hits · Target ≥ '+fmt(m.goal)+(weighted?' effective':'')+
@@ -639,6 +640,11 @@ async function start() {
     async function work() {
         busy=true;
         const current=revision;
+        if(applied===current && sim.held!==continuous) {
+            sim.keep(continuous);
+            dirty=true;
+        }
+        if(continuous>=0 && sim.canExtend) sim.extend();
         if(applied!==current) {
             const maps=await sim.reset(config,colors.axis,colors.selection);
             if(current===revision && launches>sim.rays) await sim.advance(launches-sim.rays);
@@ -647,7 +653,7 @@ async function start() {
                 currentMaps=maps;
                 tree.sync(sim.line);
                 display.update(config,maps,sim.line);
-                ranges(maps,sim.line);
+                ranges(maps,sim.line,display,sim,keep);
                 if(config.jj && applied<0) bar.scrollLeft=bar.scrollWidth;
                 if(!recolor) colors.setLimits(sim.limits,sim.selection);
                 applied=current;
@@ -665,7 +671,7 @@ async function start() {
         } else if(!dirty && tree.scan.more) {
             await sim.advance(tree.scan.more);
             dirty=true;
-        } else if(!dirty && !tree.scan.running && !paused && !sim.done && performance.now()-changed>=200) {
+        } else if(!dirty && !tree.scan.running && (!paused || continuous>=0) && !sim.done && performance.now()-changed>=200) {
             // With fewer active maps amortize the readback over larger batches.
             await sim.advance((sim.rays>=target?64:sim.rays>=target/4?16:4)*batch);
             dirty=true;
@@ -676,6 +682,10 @@ async function start() {
             dirty=false;
             const result=await sim.resolve(mode,sigma,colors.intensity,tree.scan.monitors);
             if(current===revision && !dirty && !recolor) {
+                if(sim.held>=0 && sim.done) {
+                    if(sim.canExtend) sim.extend();
+                    else {continuous=-1;sim.keep(-1);}
+                }
                 metrics(result);
                 display.draw(result.changed);
                 latest=summary(result,sim.line,revision);
@@ -698,8 +708,8 @@ async function start() {
         }
         status();
         busy=false;
-        if(waiting || applied!==revision || dirty || recolor || sim.remaining || tree.scan.more) request();
-        else if(!tree.scan.running && !paused && !sim.done) setTimeout(request,85);
+        if(waiting || applied!==revision || dirty || recolor || sim.remaining || tree.scan.more || sim.held!==continuous) request();
+        else if(!tree.scan.running && (!paused || continuous>=0) && !sim.done) setTimeout(request,85);
     }
     await library(models,reset,preference,()=>link.snapshot());
     if(tree) {

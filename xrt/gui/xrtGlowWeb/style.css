@@ -142,8 +142,6 @@ article{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 .plot{position:relative;min-height:0;flex:1;border:1px solid #304258;border-radius:5px;overflow:hidden;background:#060c18;cursor:zoom-in}
 .plot canvas{position:absolute;inset:0}
 .plot:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent calc(50% - .5px),var(--crosshair) 50%,transparent calc(50% + .5px)),linear-gradient(transparent calc(50% - .5px),var(--crosshair) 50%,transparent calc(50% + .5px));pointer-events:none}
-article.expanded{position:fixed;inset:10% 14%;z-index:3;padding:20px;background:var(--bg);box-shadow:0 0 0 100vmax #020813cc;border:1px solid #405773;border-radius:8px}
-.expanded .plot{cursor:zoom-out}
 [data-histograms=white] :is(#histogram,.plot){background:#fff}
 [data-histograms=white] #histogram{outline:1px solid var(--rule)}
 [data-theme=light] .brand svg path:first-child{stroke:#0083ab}
@@ -162,7 +160,7 @@ article.expanded{position:fixed;inset:10% 14%;z-index:3;padding:20px;background:
 [data-theme=light] #viewport{background:#fff}
 [data-theme=light] .label,[data-theme=light] #sectionLabels .label{color:#124f93;text-shadow:0 0 4px white,0 0 3px white,0 0 2px white}
 [data-theme=light] .label:after{border-color:#46647f}
-[data-theme=light] .plot,[data-theme=light] article.expanded{border-color:#aabed1}
+[data-theme=light] .plot{border-color:#aabed1}
 [hidden]{display:none!important}
 @media(max-height:880px){
 .group{padding:10px 0}h3{margin-bottom:6px}
@@ -190,7 +188,7 @@ header{flex-wrap:wrap;height:auto;gap:10px;padding:10px 14px}
 #footprints,#waveStrip{order:1}
 aside{order:2;border:0;padding-bottom:20px}
 #plots,#wavePlots{display:grid;grid-template-columns:1fr 1fr}
-article{height:220px}article.expanded{height:auto;inset:12% 3%}
+article{height:220px}
 .scene{border:0;padding-left:0;font-size:0;margin-left:auto}
 select{font-size:13px;min-width:130px}
 }
@@ -229,8 +227,8 @@ select{font-size:13px;min-width:130px}
 @media(min-width:921px){
     :is(#plots,#wavePlots){overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--track) transparent;
         scroll-padding-right:var(--step)}
-    :is(#plots,#wavePlots).scrollable article:not(.expanded){flex:0 0 var(--slot)}
-    :is(#plots,#wavePlots).scrollable .detector:not(.expanded){order:1;position:sticky;right:0;background:var(--bg);
+    :is(#plots,#wavePlots).scrollable article{flex:0 0 var(--slot)}
+    :is(#plots,#wavePlots).scrollable .detector{order:1;position:sticky;right:0;background:var(--bg);
         z-index:1;box-shadow:-8px 0 var(--bg)}
 }
 article{container-type:inline-size}
@@ -245,6 +243,101 @@ article{container-type:inline-size}
 .plot.empty:before{content:"No hits";position:absolute;inset:0;display:grid;place-items:center;
     z-index:1;font-size:12px;color:#8192a6}
 .plot.empty:after{display:none}
+
+/* The modal reuses the live footprint. Keep its slot in the strip. */
+.plotSlot{flex:1}
+#plotViewer{background:var(--bg);color:var(--ink);padding:0;border:1px solid var(--outline);
+    width:min(1470px,94vw);height:min(960px,90dvh);max-width:none;max-height:none;
+    border-radius:10px;box-shadow:0 18px 80px #02081355;font-size:13px}
+#plotViewer[open]{display:flex;flex-direction:column}
+#plotViewer::backdrop{background:#020813b8}
+.chartHeader,.chartTools,.chartFooter,.chartDisplay>label,.chartDisplay>div,.chartAxis>div{display:flex;align-items:center}
+.chartHeader,.chartFooter,.chartDisplay>label,.chartAxis>div{justify-content:space-between}
+.chartHeader{gap:12px;border-bottom:1px solid var(--rule);padding:13px 19px}
+.chartHeader>div:first-child{min-width:0}
+#plotKey{width:300px;height:44px;flex:none}
+#plotName{font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#plotInfo,.chartFooter{font-size:12px;color:var(--muted)}
+.chartTools{flex:none;gap:6px}
+.chartTools button{padding:6px 9px}
+#plotClose{margin-left:8px;background:transparent;border-color:transparent;color:var(--secondary)}
+#plotClose:hover{border-color:var(--outline);background:var(--field)}
+.chartBody{min-height:0;flex:1;display:grid;grid-template-columns:minmax(0,1fr) 256px}
+.chartMain{display:flex;flex-direction:column;min-width:0;min-height:0}
+#plotFrame{position:relative;flex:1;min-height:0}
+#plotPaper{position:absolute;display:flex}
+#plotViewer .plot{min-width:0;border:none;border-radius:0;touch-action:none;cursor:crosshair;outline:none}
+#plotViewer .plot canvas{transform-origin:0 0}
+#plotViewer .plot:after{display:none}
+#plotViewer .plot:active{cursor:grabbing}
+#plotTicks,#plotCursor{pointer-events:none;position:absolute;inset:0}
+#plotCursor{overflow:hidden;--hair:#fff9}
+[data-histograms=white] #plotCursor{--hair:#051b30aa}
+#plotCursor:before,#plotCursor:after{content:"";position:absolute;background:var(--hair)}
+#plotCursor:before{left:var(--x);width:1px;height:100%}
+#plotCursor:after{top:var(--y);width:100%;height:1px}
+.chartFooter{min-height:37px;padding:7px 18px;border-top:1px solid var(--rule);gap:10px;flex-wrap:wrap}
+#plotReadout{color:var(--caption)}
+#plotStats{margin-left:auto}
+#plotAccumulate{font-size:12px;padding:5px 9px}
+#plotAccumulate:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+#plotAccumulate[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--field)}
+#plotAccumulate[aria-pressed=true]:before{border-radius:1px}
+.chartSettings{border-left:1px solid var(--rule);overflow:auto;overscroll-behavior:contain;color:var(--secondary)}
+.chartSettings h3{color:var(--ink);margin:0}
+.chartAxis,.chartDisplay{padding:16px 18px;display:grid;gap:10px}
+.chartAxis{border-bottom:1px solid var(--rule)}
+.chartAxis>div{gap:9px}
+.chartAxis label{flex:1;min-width:0;font-size:12px;color:var(--caption)}
+.chartSettings select,.chartAxis input[type=number]{min-width:0;width:100%;font-size:13px;padding:5px 6px}
+.chartAxis select{flex:1}
+.chartAxis input[type=number]{margin-top:4px;background:var(--field);border:1px solid var(--outline);
+    border-radius:5px;font-variant-numeric:tabular-nums;appearance:textfield;color:var(--ink)}
+.chartAxis input::-webkit-inner-spin-button{appearance:none}
+.chartAxis .axisStats{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.chartSettings label:has(input[type=checkbox]){display:flex;align-items:center;gap:5px;cursor:pointer;flex:none}
+.chartSettings input[type=checkbox]{margin:0}
+.chartDisplay select{width:auto}
+#plotColorAxis{width:145px;text-overflow:ellipsis}
+.chartDisplay>label:has(input[type=checkbox]){justify-content:flex-start}
+.chartDisplay>div{gap:19px}
+#plotReset{margin-top:6px}
+@media(min-width:761px) and (max-height:730px){
+    .chartAxis,.chartDisplay{padding-block:8px;gap:6px}
+    #plotReset{margin-top:0}
+}
+@media(max-width:870px){
+    .chartHeader{flex-wrap:wrap;gap:6px}
+    #plotKey{order:3;margin:auto;width:min(300px,100%)}
+}
+@media(max-width:760px){
+    #plotViewer{width:98vw;height:96dvh}
+    .chartHeader{padding:9px 10px;flex-wrap:wrap;gap:6px}
+    .chartTools{gap:4px}
+    .chartTools button{padding:5px 7px}
+    .chartBody{display:flex;overflow:auto;flex-direction:column}
+    .chartMain{min-height:310px;flex:1 0 auto}
+    .chartSettings{border:0;border-top:1px solid var(--rule);overflow:visible}
+    #plotAxes{display:grid;grid-template-columns:1fr 1fr}
+    .chartAxis,.chartDisplay{padding:10px;gap:6px}
+    .chartAxis>div{gap:4px}
+    .chartAxis h3{font-size:12px}
+    .chartDisplay{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px}
+    .chartDisplay h3{display:none}
+    .chartDisplay>label{gap:6px}
+    .chartFooter{padding:6px 10px;gap:4px;font-size:11px}
+    #plotReset{margin:0}
+}
+@media(max-width:510px){
+    .chartTools{width:100%}
+    #plotClose{margin-left:auto}
+    .chartAxis>div:first-child{flex-wrap:wrap}
+    .chartAxis>div:first-child label{font-size:11px}
+    .chartAxis select,.chartAxis input[type=number]{font-size:12px;padding:4px}
+    .chartAxis{min-width:0;padding:9px 6px}
+    .chartAxis select:last-child{flex:1.5}
+    .chartAxis .axisStats{font-size:11px;gap:1px}
+}
 @media(max-width:920px){
 #hardware{top:96px;right:10px}
 }

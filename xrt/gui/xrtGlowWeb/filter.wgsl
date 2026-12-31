@@ -19,7 +19,7 @@ struct Tile {
     spatial: vec4f,
 }
 @group(0) @binding(10) var<storage,read_write> partials:array<Tile>;
-const MAP_BINS=MAX_MAPS*65536u;
+const MAP_BINS=MAX_MAPS*TILE;
 const SUMMARY=267u;
 
 fn population() -> u32 {
@@ -68,9 +68,14 @@ fn tally(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i
     let columns=width/16u;
     let x=group.x%columns*16u+i%16u;
     let y=group.x/columns*16u+i/16u;
-    let index=k*65536u+y*width+x;
+    let index=k*TILE+y*width+x;
     let raw=counts[index];
     let visible=hits(index,population());
+    // Include spill bins in the RGB overflow guard, never in map statistics.
+    if group.x<4u {
+        let spill=counts[k*TILE+65536u+group.x*256u+i];
+        if spill!=0u {atomicMax(&stats[3u*MAX_MAPS+SUMMARY*k+1u],spill);}
+    }
     var pair=vec4f(f32(raw),f32(raw),f32(visible),f32(visible));
     if job.z!=0. {pair=vec4f(moments(index,1u),moments(index,population()));}
     power[i]=pair;
@@ -149,7 +154,7 @@ fn horizontal(@builtin(global_invocation_id) id: vec3u) {
     let radius = i32(kernels[16u*k+15u]);
     var sum = vec4f(0);
     for (var j=max(-radius,-x); j<=min(radius,width-x-1); j++) {
-        sum += sampleBin(u32(index+j),jobs[id.y].z!=0.)*kernels[16u*k+u32(abs(j))];
+        sum += sampleBin(k*TILE+u32(i32(id.x)+j),jobs[id.y].z!=0.)*kernels[16u*k+u32(abs(j))];
     }
     tmp[index] = sum/vec4f(255,255,255,1);
 }
@@ -169,11 +174,41 @@ fn vertical(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_
     }
     // Every map has 65,536 bins, independent of its logical aspect.
     // Pack them in contiguous 512 x 128 blocks in one texture.
-    textureStore(outputMap,vec2i(index%512,index/512),sum);
+    // The inspector has a private single-tile atlas for local coloring.
+    let dest=select(index,i32(id.x),jobs[id.y].w!=0.);
+    textureStore(outputMap,vec2i(dest%512,dest/512),sum);
     peak[i]=sum.w;
     for(var stride=64u;stride>0u;stride/=2u) {
         workgroupBarrier();
         if i<stride {peak[i]=max(peak[i],peak[i+stride]);}
     }
     if i==0u {atomicMax(&stats[k],bitcast<u32>(peak[0]));}
+}
+
+// Only reduce the inspected footprint. One workgroup sums each column
+// or row plus its off-image hits, before applying any display smoothing.
+@group(0) @binding(11) var<storage,read_write> profiles:array<vec4f>;
+var<workgroup> strip:array<vec4f,128>;
+@compute @workgroup_size(128)
+fn projectBins(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) i:u32) {
+    let k=u32(jobs[0].x);
+    let weighted=jobs[0].z!=0.;
+    let size=vec2u(maps[k].zw);
+    let vertical=group.x>=size.x;
+    let bin=select(group.x,group.x-size.x,vertical);
+    let offset=select(bin,bin*size.x,vertical);
+    let stride=select(size.x,1u,vertical);
+    let outBin=select(bin,512u+bin,vertical);
+    var sum=vec4f(0);
+    for(var j=i;j<select(size.y,size.x,vertical);j+=128u) {
+        sum+=sampleBin(k*TILE+offset+j*stride,weighted);
+    }
+    strip[i]=sum;
+    for(var d=64u;d>0u;d/=2u) {
+        workgroupBarrier();
+        if i<d {strip[i]+=strip[i+d];}
+    }
+    if i==0u {
+        profiles[outBin]=(strip[0]+sampleBin(k*TILE+65536u+outBin,weighted))/vec4f(255,255,255,1);
+    }
 }

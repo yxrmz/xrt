@@ -451,6 +451,12 @@ async function run(browser) {
         const {readQook}=await import('./qook.js');
         const {scanURL,compatibility}=await import('./library.js');
         const check=(ok,why)=>{if(!ok)throw Error(why);};
+        const {spectrumStats}=await import('./plotProfiles.js');
+        const shape=spectrumStats([0,1,4,2,0],[7997.5,8002.5]);
+        check(Math.abs(shape.center-(8000+1/7))<1e-10 && Math.abs(shape.rms-Math.sqrt(20)/7)<1e-10 &&
+            Math.abs(shape.fwhm-5/3)<1e-10,'Weighted color histogram statistics');
+        check(!spectrumStats([0,0],[0,1]) && spectrumStats([3,1,0],[0,1]).fwhm===null,
+            'Empty or clipped color histogram');
         const catalog=await scanURL('./templates/catalog.json');
         const projects=await Promise.all(catalog.files.map(async item=>readQook(await item.read(),item.path)));
         const scenes=['glow_toroid.xml','toroid_focus.xml','toroid_focus_lips.xml','BioXAS_Main.xml']
@@ -750,6 +756,9 @@ async function run(browser) {
         await sim.reset(pair);
         const pairStats=await sim.resolve('raw');
         check(pairStats.histogram[0]===batch && pairStats.histogram[255]===batch,'Shared physical energy axis');
+        const lineProfile=await sim.inspect(1,'energy',true);
+        const mono=spectrumStats(lineProfile.spectrum,lineProfile.limits,lineProfile.lineEnergy);
+        check(mono.center===9000 && mono.rms===0 && mono.fwhm===null,'Monochromatic line statistics');
         const highEnergy=await recolor('energy',[8999,9001]);
         check(highEnergy.accepted.slice(0,4).join()===[0,batch,0,batch].join(),'Cross-source energy filtering');
         // Exercise the actual scene shader with a known material. The green
@@ -794,6 +803,19 @@ async function run(browser) {
             const raw=await sim.resolve('raw');
             const exact=await screenMap(maps);
             check(sum(raw.histogram)===raw.rays && raw.selected===raw.rays,'Missing angular samples');
+            // Source outliers can land outside just one image bound.
+            // Each marginal must include every hit on its own axis.
+            const src=await sim.inspect(0,'xp',true);
+            const weights=bins=>bins.filter((_,i)=>i%4===3);
+            check(src.spectrum.every((v,i)=>v===raw.histogram[i]) && src.hits===raw.accepted[0] &&
+                src.profiles.every((row,i)=>row.length===4*maps[i+2] &&
+                    sum(weights(row))>=src.hits && sum(weights(row))<=raw.rays),'Independent source profiles');
+            const image=await sim.inspect(3,'energy',true);
+            const [columns,rowTotals]=image.profiles.map(weights);
+            exact.forEach((v,i)=>{columns[i%columns.length]-=v;rowTotals[Math.floor(i/columns.length)]-=v;});
+            check(columns.every(n=>n>=0) && rowTotals.every(n=>n>=0) &&
+                image.hits===raw.accepted[3] && sum(image.spectrum)>=image.hits,'Screen profile orientation');
+            check((await screenMap(maps)).every((v,i)=>v===exact[i]),'Local color changed the scene atlas');
             const pilotColors=await read(sim.rayColors);
             for(let i=0;i<1024;i++) {
                 const t=Math.min(1,Math.max(0,.5+initial[pathFloats*i]*1000/(2*sim.limits[1])));
@@ -819,6 +841,10 @@ async function run(browser) {
             }
             const full=await read(sim.counts);
             const positive=await recolor('xp',[0,sim.limits[1]]);
+            const filtered=await sim.inspect(0,'',true);
+            check(sum(filtered.spectrum)===positive.selected &&
+                (await sim.inspect(0,'energy',true)).hits===src.hits,
+                'Follow scene and full color axes must keep separate populations');
             check(positive.selected===sum(raw.histogram.slice(128)) &&
                 positive.histogram.every((n,i)=>n===raw.histogram[i]),'Selection biased the 1D histogram');
             check(positive.accepted.every((n,k)=>n===0 && !raw.accepted[k] ||
@@ -922,6 +948,10 @@ async function run(browser) {
         const source=await read(sim.paths);
         const front=await sim.resolve('raw');
         const close=(x,y,tolerance)=>Math.abs(x-y)<tolerance;
+        const footprint=await sim.inspect(sim.line.screen,'energy',true);
+        const flux=front.quality[sim.line.screen].visiblePower;
+        check(footprint.profiles.every(row=>close(sum(row.filter((_,i)=>i%4===3)),flux,flux*1e-4)) &&
+            close(sum(footprint.spectrum),flux,flux*1e-4),'BioXAS intensity-weighted histograms');
         check(front.accepted[0]===batch && close(front.accepted[1]/batch,.675,.02) &&
             close(front.accepted[2]/batch,.25,.015) && close(front.accepted[3]/batch,.13,.015) &&
             close(front.accepted[6]/batch,.123,.015),'BioXAS front end transmission');
@@ -1087,6 +1117,7 @@ async function run(browser) {
             await sim.resolve('adaptive');
         }
         const later=await sim.resolve('adaptive');
+        check(sum((await sim.inspect(0,'energy',true)).spectrum)===cutoff,'Frozen spectrum drift');
         check(later.changed.length===0 && later.launches[0]===cutoff &&
             later.accepted[0]===frozen.accepted[0] && later.peaks[0]===frozen.peaks[0] &&
             later.sigmas[0]===frozen.sigmas[0] && later.launches[screen]===sim.rays &&
@@ -1137,6 +1168,28 @@ async function run(browser) {
         check(extra.rays===target+4*batch && extra.launches[screen]===extra.rays &&
             extra.launches[0]===cutoff && extra.accepted[0]===frozen.accepted[0],
             'Extending a sparse run restarted frozen maps');
+
+        // The source stopped well before the screen. Backfill only its next
+        // interval. Releasing halfway must preserve a replayable prefix.
+        sim.keep(0);
+        await sim.advance(batch);
+        const resumed=await sim.resolve('adaptive');
+        check(resumed.rays===extra.rays && resumed.launches[0]===cutoff+batch,'Catch-up launch count');
+        // The source spectrum includes outliers beyond either image limit.
+        const added=resumed.accepted[0]-extra.accepted[0];
+        check(added>0 && added<=batch && sum((await sim.inspect(0,'energy',true)).spectrum)===cutoff+batch,
+            'Catch-up did not append a complete source batch ('+added+' in the image)');
+        check(resumed.accepted.slice(1).every((n,i)=>n===extra.accepted[i+1]) &&
+            sum(resumed.histogram)===sum(extra.histogram),'Catch-up changed other maps or the global histogram');
+        sim.keep(-1);
+        check(resumed.quality[0].stop===cutoff+batch,'Interrupted catch-up lost its cutoff');
+        const resumedPixels=await screenMap(tight,3,0);
+        await sim.reset({...bio,materials:false,jj:[5,5]});
+        await sim.advance(cutoff);
+        const uninterrupted=await sim.resolve('adaptive');
+        check(uninterrupted.accepted[0]===resumed.accepted[0] &&
+            (await screenMap(tight,3,0)).every((v,i)=>v===resumedPixels[i]),
+            'Catch-up differs from an uninterrupted prefix');
 
         const lines={...scenes[0],energies:[9000,9000.0001,9000.0002],energyWeights:[1,2,1]};
         await sim.reset(lines,'energy');
@@ -1679,7 +1732,6 @@ async function run(browser) {
             document.querySelector('#status').textContent==='Refining',count);
         await page.click('#toggle');
         await page.waitForFunction(()=>document.querySelector('#status').textContent==='Paused');
-        const total=await page.textContent('#total');
         assert.equal(await page.inputValue('#projection'),'perspective');
         assert.ok(await page.isVisible('#footprints') && await page.isVisible('#inspect'));
         if(name==='tripod_mirror.xml') {
@@ -1695,10 +1747,61 @@ async function run(browser) {
             // fully visible sticky element to its unpinned layout position.
             await page.mouse.click(position.x+position.width/2,position.y+position.height/2);
             assert.ok((await detector.boundingBox()).width>2*position.width);
+            const plot=page.locator('#plotViewer');
+            assert.ok(await plot.isVisible());
+            const axis=direction=>plot.getByLabel(direction+' coordinate');
+            const limits=()=>plot.locator('input[type=number]').evaluateAll(list=>list.map(n=>n.valueAsNumber));
+            const before=await limits(),result=await page.evaluate(()=>webGlow.results());
+            assert.match(await plot.locator('#plotTicks').getAttribute('aria-label'),/^X .* × Z /);
+            const sceneColor=await page.inputValue('#colorAxis');
+            const area=await detector.boundingBox();
+            assert.ok(await page.isChecked('#plotProfiles'));
+            await page.uncheck('#plotProfiles');
+            await page.waitForFunction(w=>document.querySelector('#plotPaper').clientWidth>w+10,area.width);
+            await page.check('#plotProfiles');
+            await page.selectOption('#plotColorAxis','xp');
+            await page.waitForFunction(()=>document.querySelector('#plotKey').getAttribute('aria-label').startsWith('Source X′'));
+            assert.match(await page.getAttribute('#plotKey','aria-label'),/Center .* · FWHM .* · RMS /);
+            assert.equal(await page.inputValue('#colorAxis'),sceneColor);
+            await page.click('#plotRight');
+            assert.deepEqual(await limits(),[...before.slice(2),...before.slice(0,2)]);
+            assert.equal(await axis('Horizontal').inputValue(),'1');
+            assert.ok(await plot.getByLabel('Reverse vertical axis').isChecked());
+            await page.click('#plotLeft');
+            assert.deepEqual(await limits(),before);
+            const unit=plot.getByLabel('Horizontal unit');
+            const ratio=(await unit.inputValue())==='mm'?1000:.001;
+            await unit.selectOption(ratio===1000?'µm':'mm');
+            assert.ok(Math.abs((await limits())[0]-ratio*before[0])<1e-6*Math.max(1,Math.abs(ratio*before[0])));
+            await axis('Vertical').selectOption('0');
+            assert.equal(await axis('Horizontal').inputValue(),'1');
+            await page.click('#plotReset');
+            assert.equal(await page.inputValue('#plotColorAxis'),'');
+            const low=plot.getByLabel('Horizontal minimum');
+            await low.fill(String((before[0]+before[1])/2));
+            await low.press('Enter');
+            assert.ok((await limits())[0]>before[0]);
+            await page.click('#plotFit');
+            assert.deepEqual(await limits(),before);
+            await page.selectOption('#plotScale','log');
+            await page.uncheck('#plotGrid');
+            await detector.hover();
+            assert.match(await page.textContent('#plotReadout'),/X .* · .*Z /);
+            assert.deepEqual(await page.evaluate(()=>webGlow.results()),result);
+            await page.click('#plotAccumulate');
+            await page.waitForFunction(n=>webGlow.results().screen.rays>n,result.screen.rays);
+            assert.equal(await page.getAttribute('#plotAccumulate','aria-pressed'),'true');
+            await page.click('#plotAccumulate');
+            await page.waitForFunction(()=>document.querySelector('#plotAccumulate').getAttribute('aria-pressed')==='false');
+            assert.equal(await page.evaluate(()=>webGlow.results().revision),result.revision);
+            assert.ok(await page.evaluate(()=>webGlow.beamline().paused));
             await page.keyboard.press('Escape');
+            assert.ok(await plot.isHidden());
+            assert.equal((await detector.boundingBox()).width,position.width);
             await page.click('#prevPlot');
             await page.waitForFunction(()=>document.querySelector('#plots').scrollLeft<1);
         }
+        const total=await page.textContent('#total');
         await page.click('#hardware');
         await page.click('#inspect');
         await page.waitForSelector('#sectionLabels .label');

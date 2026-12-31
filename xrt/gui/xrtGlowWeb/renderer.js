@@ -199,7 +199,7 @@ export async function renderer(device,sim,presets,reveal) {
         });
         const groups=new WeakMap();
         return (pass,stream=sim.streams[0])=>{
-            if(!groups.has(stream)) groups.set(stream,bindings(device,pipeline,ray?resources(stream):resources));
+            if(!groups.has(stream)) groups.set(stream,bindings(device,pipeline,typeof resources==='function'?resources(stream):resources));
             pass.setPipeline(pipeline);
             pass.setBindGroup(0,groups.get(stream));
         };
@@ -214,13 +214,14 @@ export async function renderer(device,sim,presets,reveal) {
     });
     const solids=[atlas,sim.stats,sim.maps,uniform,null,null,sim.style,null,table,shadowMap,shadowSampler];
     const paths=s=>[null,null,null,uniform,s.paths,s.model,sim.style,s.rayColors];
+    const chart=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     // Additive rays saturate on a white background. Both pipelines share
     // the same paths and color buffer so a theme change is just a redraw.
     const [mesh,rays,lightRays,monitor,sections]=await Promise.all([
         pipeline('mesh','surface',solids),
         pipeline('rays','glow',paths,{additive:true}),
         pipeline('rays','glow',paths),
-        pipeline('monitor','heatmap',[atlas,sim.stats,sim.maps,uniform,null,null,sim.style]),
+        pipeline('monitor','heatmap',s=>[s.atlas,s.stats,sim.maps,uniform,null,null,s.style,null,null,null,null,chart]),
         pipeline('mesh','surface',solids,{transparent:true})
     ]);
     const canvas=document.querySelector('#world');
@@ -388,15 +389,30 @@ export async function renderer(device,sim,presets,reveal) {
             }
         });
         if(includeMaps && !scene.layout) plots.forEach((el,k)=>{
-            if(!el.clientWidth || (includeMaps!==true && !includeMaps.includes(k))) return;
-            resize(el);
-            const pass=cmd.beginRenderPass({colorAttachments:[{
-                view:contexts[k+1].getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'
-            }]});
-            monitor(pass);
-            pass.draw(3,1,0,k);
-            pass.end();
+            if(includeMaps===true || includeMaps.includes(k)) drawMap(cmd,k);
         });
+        device.queue.submit([cmd.finish()]);
+    }
+    let localMap=-1;
+    function drawMap(cmd,k) {
+        const el=plots[k];
+        if(!el.clientWidth) return;
+        resize(el);
+        const pass=cmd.beginRenderPass({colorAttachments:[{
+            view:contexts[k+1].getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'
+        }]});
+        monitor(pass,k===localMap?sim.detail:sim.scene);
+        pass.draw(3,1,0,k);
+        pass.end();
+    }
+    // Resample just the open map on the GPU, even while acquisition is paused.
+    function inspectMap(k,view) {
+        localMap=view?.local?k:-1;
+        const data=new Float32Array(8);
+        if(view) data.set([...view.u,k+1,...view.v,{sqrt:0,linear:1,log:2}[view.scale]]);
+        device.queue.writeBuffer(chart,0,data);
+        const cmd=device.createCommandEncoder();
+        drawMap(cmd,k);
         device.queue.submit([cmd.finish()]);
     }
     function redraw() {
@@ -633,5 +649,5 @@ export async function renderer(device,sim,presets,reveal) {
             device.queue.submit([cmd.finish()]);
         }
     }
-    return {update,draw,redraw,shadows,centerElement,resetView};
+    return {update,draw,redraw,shadows,centerElement,resetView,inspectMap};
 }

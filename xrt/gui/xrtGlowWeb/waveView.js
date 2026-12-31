@@ -2,6 +2,7 @@
 import {unsupported,propagate,kirchhoffMode,polarized,focusAnchor} from './wavefront.js';
 import {mirrorPair} from './waveGeometry.js';
 import {assessPath,errorSize} from './waveConvergence.js';
+import {describePlot,clearPlot} from './plotView.js';
 const $=id=>document.getElementById(id);
 const length=x=>x>=1 ? +x.toPrecision(4)+' mm' : +(1000*x).toPrecision(4)+' µm';
 const percent=x=>(100*x).toFixed(1)+'%';
@@ -113,20 +114,47 @@ function widths({intensity,peak,nx,ny,span}) {
     }).join(' × ');
 }
 
-function draw(canvas,result) {
+function draw(canvas,result,scale='sqrt') {
     const {nx,ny,intensity,peak}=result;
     canvas.width=nx;
     canvas.height=ny;
     const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(nx,ny);
     const ramp=[[38,46,130],[20,115,224],[10,207,224],[97,240,135],[250,232,61],[255,125,28],[250,33,23]];
     for(let i=0;i<intensity.length;i++) {
-        const value=Math.sqrt(intensity[i]/peak);
+        const t=intensity[i]/peak;
+        const value=scale==='linear'?t:scale==='log'?Math.log1p(1000*t)/Math.log(1001):Math.sqrt(t);
         const s=value*(ramp.length-1),j=Math.min(Math.floor(s),ramp.length-2);
         const dest=4*((ny-1-Math.floor(i/nx))*nx+i%nx);
         for(let k=0;k<3;k++) pixels.data[dest+k]=ramp[j][k]+(s-j)*(ramp[j+1][k]-ramp[j][k]);
         pixels.data[dest+3]=255*Math.min(1,5*value);
     }
     ctx.putImageData(pixels,0,0);
+}
+
+// Wave maps are already CPU images. Use the inverse of the same UV transform
+// as the ray shader, accounting for the top-left origin of a canvas.
+function waveImage(canvas,{nx,ny,intensity,peak,detector}) {
+    let scale;
+    function render(view) {
+        const next=view?.scale??'sqrt';
+        if(scale!==next) {
+            draw(canvas,{nx,ny,intensity,peak},next);
+            scale=next;
+        }
+        if(!view) {
+            canvas.style.transform='';
+            return;
+        }
+        // Field samples include both endpoints. Integrated detector pixels
+        // already describe cells spanning the full window.
+        const row=(r,n)=>detector?r:r.map((x,i)=>(x*(n-1)+(i===2 ? .5 : 0))/n);
+        const u=row(view.u,nx),v=row(view.v,ny);
+        const m=new DOMMatrix([u[0],-v[0],-u[1],v[1],u[1]+u[2],1-v[1]-v[2]]).inverse();
+        const w=canvas.clientWidth,h=canvas.clientHeight;
+        canvas.style.transform='matrix('+[m.a,m.b*h/w,m.c*w/h,m.d,m.e*w,m.f*h]+')';
+    }
+    render();
+    return render;
 }
 
 export function waveView(device,sim,makePlot,sizeStrip) {
@@ -141,6 +169,7 @@ export function waveView(device,sim,makePlot,sizeStrip) {
     const strip=$('waveStrip'),bar=$('wavePlots'),reason=$('waveReason');
     let snapshot,version=0,timer,cards=[],running=Promise.resolve();
     const message=(card,text)=>{
+        clearPlot(card);
         const panel=card.querySelector('.plot');
         card.title='';
         const tag=card.querySelector('.waveCheck');
@@ -288,7 +317,9 @@ export function waveView(device,sim,makePlot,sizeStrip) {
             if(result.check) checks[k]=result.check;
             if(!peak) return message(card,'No transmitted field');
             delete panel.dataset.message;
-            draw(panel.querySelector('canvas'),result);
+            describePlot(card,line.nodes[k],{nx,ny,span,center,wave:true,angular:result.angular,energy:E,
+                intensity:result.intensity,detector:result.detector},
+                waveImage(panel.querySelector('canvas'),result));
             const resolution=card.querySelector('.plotTitle span');
             resolution.classList.remove('sensitive');
             resolution.textContent=nx+' × '+ny;
