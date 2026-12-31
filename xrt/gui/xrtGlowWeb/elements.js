@@ -224,7 +224,7 @@ function sceneControls(root,p,element,line,dispatch) {
     if(options.footprint) layer('Footprint','footprint');
     layer('Label','label');
     layer('Local axes','axes');
-    if(element.stage) return;
+    if(element.stage) return bind;
     for(const from of indices) line.nodes.forEach((to,k)=>{
         if(to.kind==='skip' || !to.inputs?.includes(from)) return;
         check('Rays → '+to.name,'rays.'+k,true,show=>{
@@ -260,23 +260,59 @@ function sceneControls(root,p,element,line,dispatch) {
     }
 }
 
-function stageSlider(root,stage,field,apply,refresh,readout) {
-    const {axis,unit,min,max}=stage;
+function stageControl(root,stage,field,apply,refresh,readout,bind,unitsChanged) {
+    const {axis,display}=stage;
+    const row=create('div',root);
+    row.className='property motor';
+    create('span',row,field.label);
+    const control=create('input',row),units=create('select',row);
+    Object.assign(control,{type:'number',step:'any',required:true});
+    control.dataset.path=field.path;
+    units.setAttribute('aria-label',stage.name+' position unit');
+    units.title='Position and travel units';
+    for(const [key,label] of display.choices) units.add(new Option(label,key));
     const slider=create('input',root);
     const name=axis.length===1?axis.toUpperCase():axis;
-    Object.assign(slider,{type:'range',min,max,step:'any'});
-    slider.setAttribute('aria-label',stage.name+' '+name+' position in '+unit);
+    Object.assign(slider,{type:'range',step:'any'});
     const limits=create('div',root);
     limits.className='travel';
-    for(const value of [min,max]) create('span',limits,+value.toPrecision(6)+' '+unit);
-    slider.oninput=()=>apply(field,+slider.value);
-    refresh.push(()=>{
-        const v=stage.position;
+    const low=create('span',limits),high=create('span',limits);
+    const current=()=>display.value(stage.position);
+    function show() {
+        const [min,max]=display.limits,v=current();
+        if(document.activeElement!==control) control.value=v;
         slider.value=v;
         slider.style.setProperty('--pct',100*(v-min)/(max-min)+'%');
-        readout.textContent=name+' · '+(+v.toPrecision(6))+' '+unit;
+        readout.textContent=name+' · '+display.label(stage.position);
         slider.setAttribute('aria-valuetext',readout.textContent);
+    }
+    function travel() {
+        const [min,max]=display.limits;
+        for(const el of [control,slider]) {
+            el.min=min;
+            el.max=max;
+            el.setAttribute('aria-label',stage.name+' '+name+' position in '+display.unit);
+        }
+        low.textContent=(+min.toPrecision(7))+' '+display.unit;
+        high.textContent=(+max.toPrecision(7))+' '+display.unit;
+        show();
+    }
+    bind('positionUnit',units,'value',stage.unit,v=>display.choices.some(([key])=>key===v),v=>{
+        display.select(v);
+        travel();
+        unitsChanged();
     });
+    travel();
+    refresh.push(show);
+    slider.oninput=()=>apply(field,display.toMotor(slider.valueAsNumber));
+    control.onchange=()=>{
+        if(!control.checkValidity()) {control.reportValidity();control.value=current();return;}
+        if(control.valueAsNumber!==current()) apply(field,display.toMotor(control.valueAsNumber));
+    };
+    control.onkeydown=e=>{
+        if(e.key==='Escape') control.value=current();
+        if(e.key==='Enter'||e.key==='Escape') control.blur();
+    };
 }
 
 // The desktop navigator nests each stage under its first support. Keep
@@ -386,9 +422,13 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement,wake) {
                 button.onclick=()=>reveal(mounts.get(id).index);
             }
         }
-        sceneControls(details,p,element,line,dispatch);
+        const bind=sceneControls(details,p,element,line,dispatch);
         const fields=element.fields=properties(p,element,rows);
         for(const field of fields) {
+            if(stage && field.path==='position') {
+                stageControl(details,stage,field,apply,refresh,readout,bind,()=>scan.unitsChanged(stage));
+                continue;
+            }
             const row=create('label',details,field.label);
             row.className='property';
             row.title=field.path;
@@ -432,7 +472,6 @@ export function inspector(p,rows,dispatch,edit,redraw,centerElement,wake) {
                 } else control.value=fmt(v);
             });
             create('small',row,field.unit);
-            if(stage && field.path==='position') stageSlider(details,stage,field,apply,refresh,readout);
         }
         element.details=details;
     }

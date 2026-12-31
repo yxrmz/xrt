@@ -356,9 +356,12 @@ article[data-frozen=true] .quality{--accent:#68e2b3}
 #stages .layers{padding:6px;gap:6px 3px}
 #stages .layers label{font-size:11px;gap:4px}
 #stages .property{grid-template-columns:1fr minmax(72px,45%) 24px;gap:3px}
+#stages .property.motor{grid-template-columns:auto minmax(0,1fr) 62px;gap:5px}
+#stages .motor select{min-width:0;width:100%;padding:3px 2px;font-size:12px}
+#stages .motor input{min-width:0}
 #stages .property:has(output){grid-template-columns:1fr auto 24px}
 #stages output{padding-right:0;font-variant-numeric:tabular-nums}
-#stages .travel{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin:-3px 0 5px}
+#stages .travel{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin:-3px 0 5px}
 #openScan{margin-left:auto;margin-right:7px;color:var(--accent)}
 #scanPanel{border-top:1px solid var(--rule);padding:10px 18px 14px;font-size:12px;min-height:0;overflow:auto;scrollbar-width:thin}
 #scanPanel .title,.scanOptions,.scanScale{display:flex;align-items:center;gap:7px}

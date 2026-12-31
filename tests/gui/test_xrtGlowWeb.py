@@ -33,7 +33,7 @@ class TestGlowWeb(unittest.TestCase):
                      'undulator.js', 'source/constants.js', 'source/sources.js',
                      'source/orbit.js', 'source/orbit-gpu.js', 'source/orbit.wgsl',
                      'color.js', 'colorControls.js', 'optics.js', 'navigation.js', 'assemblies.json',
-                     'kinematics.js',
+                     'kinematics.js', 'stageUnits.js',
                      'qook.js', 'library.js', 'links.js', 'elements.js', 'scan.js', 'scanPlan.js',
                      'commands.js', 'bridge.js',
                      'optics.json', 'optics.bin', 'interfaces.wgsl', 'response.wgsl',

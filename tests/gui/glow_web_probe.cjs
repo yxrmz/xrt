@@ -1734,6 +1734,10 @@ async function run(browser) {
             assert.equal(await page.locator('#scanTracks select').count(),2);
             const travel=page.locator('#scanTracks input');
             const revision=await page.evaluate(()=>webGlow.beamline().revision);
+            const upstream=page.locator('[data-stage="Upstream__X"]');
+            await upstream.locator('summary').click();
+            await upstream.locator('select').selectOption('um');
+            assert.deepEqual(await travel.evaluateAll(inputs=>inputs.map(el=>el.valueAsNumber)),[-50,50,-.05,.05]);
             await travel.nth(3).fill('6');
             await page.click('#scanRun');
             assert.match(await page.textContent('#scanStatus'),/between/);
@@ -1747,6 +1751,9 @@ async function run(browser) {
             const heights=await page.locator('#scanMonitors title').evaluateAll(dots=>
                 dots.map(dot=>Number(dot.textContent.split(' · ')[1])));
             assert.ok(heights[0]>heights[1] && heights[1]>heights[2]);
+            await upstream.locator('select').selectOption('nm');
+            assert.equal(await travel.first().inputValue(),'-50000');
+            assert.equal(await page.evaluate(()=>webGlow.beamline().revision),revision+3);
             await page.click('#scanMonitors circle[data-point="1"]');
             const jacks=()=>page.evaluate(()=>webGlow.beamline().stages
                 .filter(s=>s.name.startsWith('Upstream')).map(s=>s.properties.position.value));
@@ -1771,7 +1778,12 @@ async function run(browser) {
             await assert.rejects(move(6),/between/);
             const state=()=>page.evaluate(()=>webGlow.beamline());
             const before=await state();
-            await stage.locator('[data-path=position]').fill('-1');
+            await stage.locator('select').selectOption('um');
+            assert.equal(await stage.locator('[data-path=position]').inputValue(),'500');
+            assert.equal(await stage.locator('input[type=range]').getAttribute('max'),'5000');
+            assert.equal((await state()).revision,before.revision);
+            assert.deepEqual((await state()).elements,before.elements);
+            await stage.locator('[data-path=position]').fill('-1000');
             await stage.locator('[data-path=position]').press('Enter');
             await page.waitForFunction(rev=>webGlow.results()?.revision>rev,before.revision);
             const after=await state();
@@ -1780,7 +1792,24 @@ async function run(browser) {
             assert.equal(after.elements[1].properties.pitch.writable,false);
             assert.notEqual(after.elements[1].properties.pitch.value,before.elements[1].properties.pitch.value);
             await move(.5);
+            assert.equal(await stage.locator('[data-path=position]').inputValue(),'500');
             assert.deepEqual((await state()).elements,before.elements);
+        } else if(name==='dcm_stages.xml') {
+            const disk=page.locator('[data-stage="Bragg_disk"]');
+            await disk.locator('summary').click();
+            const units=disk.locator('select'),input=disk.locator('[data-path=position]');
+            const revision=await page.evaluate(()=>webGlow.beamline().revision);
+            await units.selectOption('keV');
+            assert.equal(await input.inputValue(),'11.5');
+            await units.selectOption('deg');
+            assert.ok(Math.abs(+await input.inputValue()-9.900976066)<1e-7);
+            assert.deepEqual(await input.evaluate(el=>[+el.min,+el.max]),[5,35]);
+            assert.equal(await page.evaluate(()=>webGlow.beamline().revision),revision);
+            await input.fill('35');
+            await input.press('Enter');
+            await page.waitForFunction(rev=>webGlow.results()?.revision>rev,revision);
+            await units.selectOption('eV');
+            assert.ok(Math.abs(+await input.inputValue()-3447.4564049)<1e-6);
         } else if(name==='tripod_mirror.xml') {
             // Both carriages move by -70 mm. This brings the second
             // toroid onto the source axis and moves the first out of it.

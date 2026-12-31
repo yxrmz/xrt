@@ -28,7 +28,7 @@ function bounds({field}) {
     const v=field.get(),[min,max]=field.limits();
     const delta=field.span??(field.path==='position'?
         Math.min((max-min)/20,field.unit==='eV'?2:.05):Math.max(Math.abs(v)*.2,.001));
-    return [Math.max(min,v-delta),Math.min(max,v+delta)].map(fmt);
+    return [Math.max(min,v-delta),Math.min(max,v+delta)].map(v=>v===min||v===max?v:+fmt(v));
 }
 
 // One panel and one scan per beamline. The renderer calls sample only
@@ -98,32 +98,57 @@ export function scanPanel(p,line,elements,prepare,wake) {
             '<input type="number" required step="any" aria-label="To">'+
             '<button aria-label="Remove parameter">×</button>';
         const picker=row.querySelector('select'),[a,b]=row.querySelectorAll('input');
-        const track={get parameter(){return parameters[+picker.value];},
-            get from(){return a.valueAsNumber;},get to(){return b.valueAsNumber;}};
+        // Store endpoints in the motor's original unit. Reformatting a track
+        // never changes the physical trajectory, including after a scan.
+        const track={get parameter(){return parameters[+picker.value];},refresh};
+        function refresh(stage) {
+            if(stage) parameters.forEach((item,i)=>{
+                if(item.element.stage===stage) picker.options[i].text=item.label;
+            });
+            const p=track.parameter;
+            picker.title=p.label;
+            if(stage && p.element.stage!==stage) return;
+            for(const [input,key] of [[a,'from'],[b,'to']]) {
+                const v=track[key];
+                input.value=Number.isFinite(v)?p.element.stage?.display.value(v)??v:'';
+            }
+        }
         select(picker,parameters.map((item,i)=>[i,item.label]),parameters.indexOf(parameter));
         function range() {
-            picker.title=track.parameter.label;
-            [a.value,b.value]=bounds(track.parameter);
+            [track.from,track.to]=bounds(track.parameter);
+            refresh();
             clear();
         }
         tracks.push(track);
         $('Tracks').append(row);
         picker.onchange=range;
-        a.oninput=b.oninput=clear;
+        for(const [input,key] of [[a,'from'],[b,'to']]) input.oninput=()=>{
+            const v=input.valueAsNumber,display=track.parameter.element.stage?.display;
+            track[key]=display?display.toMotor(v):v;
+            clear();
+        };
         row.querySelector('button').onclick=()=>{
             tracks.splice(tracks.indexOf(track),1);
             row.remove();
             clear();
         };
-        range();
-        if(from!=null) a.value=from;
-        if(to!=null) b.value=to;
+        if(from==null) range();
+        else {Object.assign(track,{from,to});refresh();clear();}
         return picker;
+    }
+    function unitsChanged(stage) {
+        tracks.forEach(t=>t.refresh(stage));
+        if(samples.length) {
+            monitors.forEach((m,j)=>m.draw(j));
+            describe(position);
+        }
     }
     function describe(i) {
         const row=samples[i];
-        $('Readout').textContent=row?number(row.rays)+' rays · '+row.values.map((v,j)=>
-            fmt(v)+' '+tracks[j].parameter.field.unit).join(' / '):'';
+        $('Readout').textContent=row?number(row.rays)+' rays · '+row.values.map((v,j)=>{
+            const p=tracks[j].parameter;
+            return fmt(p.display(v))+' '+p.unit;
+        }).join(' / '):'';
         monitors.forEach((m,j)=>m.read(i,row?.measurements[j]));
         if(row) $('Cursor').value=i+1;
         $('Seek').querySelector('output').textContent=row?(i+1)+' / '+samples.length:'—';
@@ -163,9 +188,10 @@ export function scanPanel(p,line,elements,prepare,wake) {
                 svg.querySelector('[data-point="'+i+'"]')?.classList.add('current');
             },
             draw(j) {
-                const track=tracks.find(t=>t.from!==t.to),unit=track.parameter.field.unit;
-                left.textContent=fmt(track.from)+' '+unit;
-                right.textContent=fmt(track.to)+' '+unit;
+                const index=tracks.findIndex(t=>t.from!==t.to),track=tracks[index];
+                const {unit,display}=track.parameter,start=display(track.from),end=display(track.to);
+                left.textContent=fmt(start)+' '+unit;
+                right.textContent=fmt(end)+' '+unit;
                 const ys=samples.map(row=>row.measurements[j].value);
                 const valid=ys.filter(Number.isFinite);
                 const lo=Math.min(...valid),hi=Math.max(...valid);
@@ -179,7 +205,8 @@ export function scanPanel(p,line,elements,prepare,wake) {
                 svg.replaceChildren(path);
                 let d='',move=true;
                 ys.forEach((y,i)=>{
-                    const x=6+308*i/(plan.frames.length-1);
+                    // Equally spaced energies are not equally spaced angles.
+                    const x=6+308*(display(samples[i].values[index])-start)/(end-start);
                     const h=y==null?86:hi===lo?46:83-74*(y-lo)/(hi-lo);
                     if(y!=null) d+=(move?'M':'L')+x+' '+h;
                     move=y==null;
@@ -206,8 +233,15 @@ export function scanPanel(p,line,elements,prepare,wake) {
         map.onchange=()=>options('flux');
         quantity.onchange=clear;
         // Nearest point works even when hundreds of markers overlap.
-        const nearest=e=>Math.min(samples.length-1,Math.max(0,Math.round(
-            (e.offsetX/svg.clientWidth*320-6)/308*((plan?.frames.length||1)-1))));
+        const nearest=e=>{
+            const x=e.offsetX/svg.clientWidth*320;
+            let closest=0,distance=Infinity;
+            svg.querySelectorAll('circle').forEach((dot,i)=>{
+                const d=Math.abs(dot.cx.baseVal.value-x);
+                if(d<distance) {closest=i;distance=d;}
+            });
+            return closest;
+        };
         svg.onpointermove=e=>{if(samples.length) describe(nearest(e));};
         svg.onpointerleave=()=>describe(position);
         svg.onclick=e=>{if(samples.length) seek(nearest(e));};
@@ -232,6 +266,13 @@ export function scanPanel(p,line,elements,prepare,wake) {
 
     function build() {
         if(!monitors.length) throw Error('Add a monitor.');
+        for(const {parameter,from,to} of tracks) {
+            const s=parameter.element.stage;
+            if(s && [from,to].some(v=>!Number.isFinite(v)||v<s.min||v>s.max)) {
+                const [lo,hi]=s.display.limits;
+                throw Error(s.name+' position must be between '+lo+' and '+hi+' '+parameter.unit);
+            }
+        }
         if($('Mode').value==='adaptive' && !$('Hits').checkValidity())
             throw Error('Choose a positive whole number of effective hits up to '+number(budgets.at(-1))+'.');
         return compileScan(tracks,$('Points').valueAsNumber,prepare);
@@ -319,15 +360,18 @@ export function scanPanel(p,line,elements,prepare,wake) {
         const headers=['Point','Launched per source',...tracks.map(t=>t.parameter.label),
             ...monitors.flatMap(m=>[m.label,m.label+' effective hits']),'Ray limit'];
         const rows=[headers.map(text=>'"'+text.replace(/^([=+\-@])/,"'$1").replaceAll('"','""')+'"')];
-        samples.forEach((s,i)=>rows.push([i+1,s.rays,...s.values,
+        samples.forEach((s,i)=>rows.push([i+1,s.rays,...s.values.map((v,j)=>tracks[j].parameter.display(v)),
             ...s.measurements.flatMap(m=>[m.value,m.effective]),Number(s.limited)]));
         download('scan.csv',rows.map(row=>row.join(',')).join('\r\n'),'text/csv');
     }
 
     if(!p.layout) for(const element of elements) {
         const choices=element.fields.filter(f=>f.set && !f.integer && !f.text).map(field=>({
-            element,field,label:(element.xml?.name||element.node.name)+' · '+field.label+
-                (field.unit?' ('+field.unit+')':'')
+            element,field,
+            display:element.stage?.display.toDisplay??(v=>v),
+            get unit(){return element.stage?.display.unit??field.unit;},
+            get label(){return (element.xml?.name||element.node.name)+' · '+field.label+
+                (this.unit?' ('+this.unit+')':'');}
         }));
         if(!choices.length) continue;
         parameters.push(...choices);
@@ -394,7 +438,7 @@ export function scanPanel(p,line,elements,prepare,wake) {
     $('Save').onclick=()=>attempt(save);
     $('CSV').onclick=csv;
     resetRows();
-    return {stop,sample,dispose(){disposed=true;show(false);resetRows();},
+    return {stop,sample,unitsChanged,dispose(){disposed=true;show(false);resetRows();},
         get running(){return !!active;},get paused(){return !!active?.paused;},
         get rays(){return active?.mode==='fixed'?active.budget:batch;},
         get more(){return active && !active.paused?active.delta:0;},

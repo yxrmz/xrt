@@ -34,7 +34,8 @@ preserves the current measurement.
 
 Mounted beamlines also expose a `stages` array. Each entry lists its
 supports, axis and properties. Set `position` in the controller unit shown
-in `properties.position.unit` (mm, deg or eV). For example, this command
+in `properties.position.unit`, regardless of the display unit selected
+under **Stages**. For example, this command
 moves one jack in `07_round_tripod.xml`.
 
 ```js
@@ -212,6 +213,7 @@ a unique case-insensitive name. Include the folder for duplicate filenames.
 | `#BioXAS_Main?jj=2&waves=1&kirchhoff=auto` | Repeat with automatic short-gap transport |
 | `#canted_undulators?source=undulator02` | The second undulator's beam path |
 | `#07_round_tripod?stage.Downstream.position=0.75&scene.Downstream.motion=1` | The downstream jack at 0.75 mm with its travel indicator |
+| `#dcm_stages?scene.Bragg_disk.positionUnit=deg&scene.Bragg_disk.motion=1` | The Bragg disk with its travel and position in degrees |
 | `#canted_undulators?detector=screen02&oe.undulator02.yaw=0.04` | All sources, with screen02 selected and a 40 mrad yaw on undulator02 |
 | `#glow_toroid?oe.mirror.pitch=0.0032&scene.mirror.axes=1&scale=100,1,60` | A 3.2 mrad mirror pitch, local axes and custom X, Y, Z scales |
 
@@ -582,6 +584,11 @@ are converted to the inspector units. Stage targets use `Stage: <name>`
 and values in the motor's own unit. Desktop events, staggered tracks,
 movie output and desktop plot targets are outside this subset.
 
+Scan endpoints, plots and CSV columns follow the unit selected for each
+stage. Changing units preserves the scan points and the saved recipe.
+Steps are uniform in the motor's own unit. On a Bragg disk, equal energy
+steps therefore appear at unequal angular intervals.
+
 ## Try it
 
 * Select a Qook scene from the header or append its name to the URL
@@ -685,15 +692,18 @@ with several supports appears under the first one. **Mounted on** links
 lead to all its supports. Click a stage in the viewport to reveal its row,
 or use the crosshair beside its name to center the camera on its base.
 
-* Set **Position** with the slider or number field. The travel limits and
-  units come from the desktop stage. Each move updates the hardware and
+* Choose a unit beside **Position** for each motor. The number field,
+  slider limits and motion label update together. Switching units keeps
+  the motor in place and preserves the accumulated histograms.
+* Set **Position** with the slider or number field. Each move updates the hardware and
   downstream optical poses and restarts propagation. **Reset** restores the
-  exported settings. **Share** includes changed positions and visibility.
+  exported settings. **Share** includes positions, display units and visibility.
 * **Motion** shows the travel range and current setting. **Surface**,
   **Label** and **Local axes** control the stage independently of the
   optics it carries. Display changes preserve the accumulated histograms.
-* On the DCM, **Bragg disk** uses eV and **X2 cradle** uses degrees about
-  its pivot. Adjust the X2 translations separately to set the exit beam.
+* On the DCM, **Bragg disk** accepts eV, keV or an angle. The angle includes
+  the crystal's refraction correction. Higher energies give smaller angles.
+  Adjust the X2 translations separately to set the exit beam.
   The geometric source energy distribution remains independent.
 
 The source controls show RMS values for Gaussian distributions and full

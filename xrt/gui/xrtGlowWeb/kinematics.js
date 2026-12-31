@@ -1,4 +1,5 @@
 import {braggAngle} from './qook.js';
+import {stageDisplay} from './stageUnits.js';
 
 // The desktop exporter stores row-major 3x4 affine matrices. Evaluate the
 // mounting chain in double precision, before centering the mesh for WebGPU.
@@ -71,6 +72,7 @@ export function kinematics(model,rows) {
         const crystal=s.crystal && steps.find(step=>step.name===s.crystal);
         s.travel=value=>s.direction*(crystal?braggAngle(rows,crystal,value):(value-s.offset)*s.factor);
         s.range=[s.travel(s.min),s.travel(s.max)].sort((a,b)=>a-b);
+        s.display=stageDisplay(s);
     }
     // Keep each part's native mesh, including its scale. Apply the change
     // from the exported pose, never the previous frame, to avoid drift.
@@ -87,7 +89,7 @@ export function kinematics(model,rows) {
             s.moving=multiply(s.attachment,s.initial.attachment);
             next[s.name]={center:origin(s.base),axes:axes(s.base)};
             if(s.axis) next[s.name].motion={axis:s.axisIndex,pivot:s.pivot,range:s.range,
-                current:s.current,label:(+s.position.toPrecision(6))+' '+s.unit};
+                current:s.current,get label(){return s.display.label(s.position);}};
         }
         for(const [name,t] of Object.entries(targets)) {
             if(!t.mount) continue;

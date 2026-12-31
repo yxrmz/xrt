@@ -1,6 +1,8 @@
 import {editCommand} from './commands.js';
+import {convertUnit} from './stageUnits.js';
 
-// Tracks use inspector units. Group simultaneous edits per object *before*
+// Tracks use field units, independent of the stage display unit.
+// Group simultaneous edits per object *before*
 // validating: two moving blades can translate past the original opening.
 function messages(tracks,values) {
     const grouped=new Map();
@@ -72,19 +74,12 @@ export function recipe(tracks,frames,webGlow) {
     return {version:1,kind:'timeline_recipe',frames,items,webGlow};
 }
 
-const unitScale={mm:['length',1],m:['length',1000],um:['length',.001],'µm':['length',.001],
-    rad:['angle',1],mrad:['angle',.001],urad:['angle',1e-6],'µrad':['angle',1e-6],deg:['angle',Math.PI/180],
-    eV:['energy',1],keV:['energy',1000]};
-
 function convert(raw,{element,field}) {
-    const match=String(raw).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµ]*)$/i);
+    const match=String(raw).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ°Å]*)$/i);
     if(!match || !Number.isFinite(+match[1])) throw Error('Invalid endpoint '+raw);
     const unit=field.unit;
     const source=match[2] || (!element.stage && unit==='mrad'?'rad':!element.stage && unit==='m'?'mm':unit);
-    if(source===unit) return +match[1];
-    const a=unitScale[source],b=unitScale[unit];
-    if(!a || !b || a[0]!==b[0]) throw Error('Expected '+unit+' for '+field.path);
-    return +match[1]*a[1]/b[1];
+    return convertUnit(+match[1],source,unit);
 }
 
 export function readRecipe(data,parameters) {
